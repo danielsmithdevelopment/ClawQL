@@ -90,7 +90,7 @@ function ctaSubheadline(industry: Industry) {
   }
   return (
     <p>
-      Join the waitlist to get notified when {industry.packageName} ships — or self-host ClawQL Core with the IDP
+      Join the waitlist to get notified when {industry.packageName} ships — or self-host Ontologiql Core with the IDP
       pipeline and vault today. {site.waitlistPromise}
     </p>
   )
@@ -110,7 +110,7 @@ function PlannedIndustryStub({ industry }: { industry: Industry }) {
         <p className="max-w-3xl text-sm/7 text-mist-700 dark:text-mist-400">{industry.overview}</p>
         <p className="mt-4 max-w-3xl text-sm/7 text-mist-600 dark:text-mist-600">
           Lending is the most developed vertical today — with W-2 intake, HITL review, and a shipped Docker Compose
-          stack. Other industries share the same ClawQL Core (search, execute, memory, IDP) and will register domain
+          stack. Other industries share the same Ontologiql Core (search, execute, memory, IDP) and will register domain
           tools via modularization v2.1 as each package ships.
         </p>
       </Section>
@@ -139,7 +139,7 @@ function PlannedIndustryStub({ industry }: { industry: Industry }) {
         headline="Need lending or document automation today?"
         subheadline={
           <p>
-            Explore the lending vertical or self-host ClawQL Core with the full IDP pipeline while {industry.name} tools
+            Explore the lending vertical or self-host Ontologiql Core with the full IDP pipeline while {industry.name} tools
             are in development.
           </p>
         }
@@ -196,7 +196,7 @@ export function IndustryPage({ industry }: { industry: Industry }) {
       <Section
         id="overview"
         eyebrow="Overview"
-        headline={industry.overviewHeadline ?? `ClawQL for ${industry.name.toLowerCase()}`}
+        headline={industry.overviewHeadline ?? `Ontologiql for ${industry.name.toLowerCase()}`}
       >
         <p className="max-w-3xl text-sm/7 text-mist-700 dark:text-mist-400">{industry.overview}</p>
         {industry.productionReference ? (
@@ -287,11 +287,11 @@ export function IndustryPage({ industry }: { industry: Industry }) {
       {industry.stackPlacement && industry.stackPlacement.length > 0 && !industry.audiences?.length ? (
         <Section
           id="stack"
-          eyebrow="Where ClawQL fits"
+          eyebrow="Where Ontologiql fits"
           headline="Works alongside your existing stack"
           subheadline={
             <p>
-              ClawQL is not a CRM or transaction management replacement — it is the intelligent document layer that
+              Ontologiql is not a CRM or transaction management replacement — it is the intelligent document layer that
               connects contacts, files, and deal context.
             </p>
           }
@@ -322,7 +322,7 @@ export function IndustryPage({ industry }: { industry: Industry }) {
         subheadline={
           <p>
             {industry.painPointsSubheadline ??
-              `These are the operational friction points ${industry.packageName} targets — on top of ClawQL Core search, execute, memory, audit, and the IDP pipeline.`}
+              `These are the operational friction points ${industry.packageName} targets — on top of Ontologiql Core search, execute, memory, audit, and the IDP pipeline.`}
           </p>
         }
       >
@@ -339,7 +339,7 @@ export function IndustryPage({ industry }: { industry: Industry }) {
       <Section
         id="platform"
         eyebrow="Platform"
-        headline="Shared ClawQL capabilities"
+        headline="Shared Ontologiql capabilities"
         subheadline={
           <p>
             {industry.platformSubheadline ??
@@ -369,7 +369,7 @@ export function IndustryPage({ industry }: { industry: Industry }) {
             {industry.domainToolsSubheadline ?? (
               <>
                 Planned or shipping MCP tools from{' '}
-                <Link href="https://docs.clawql.com/vision/modularization">modularization v2.1</Link> — registered when
+                <Link href="https://docs.ontologiql.com/vision/modularization">modularization v2.1</Link> — registered when
                 the vertical package is enabled via <code className="text-sm">CLAWQL_INSTANCE_SPEC</code> /{' '}
                 <code className="text-sm">CLAWQL_TIER</code> composition (with <code className="text-sm">CLAWQL_ENABLE_*</code>{' '}
                 or Operator flags where the instance allows).
@@ -446,7 +446,7 @@ export function IndustryPage({ industry }: { industry: Industry }) {
       <Section
         id="use-cases"
         eyebrow="Use cases"
-        headline={`Why ClawQL for ${industry.name.toLowerCase()}`}
+        headline={`Why Ontologiql for ${industry.name.toLowerCase()}`}
         subheadline={
           <p>
             {industry.useCasesSubheadline ?? (
@@ -529,7 +529,7 @@ export function IndustryPage({ industry }: { industry: Industry }) {
             {industry.complianceSubheadline ?? (
               <>
                 Industry pages summarize platform capabilities — your legal, compliance, and security teams should
-                review <Link href={`${site.urls.docs}/security`}>docs.clawql.com/security</Link> before production data.
+                review <Link href={`${site.urls.docs}/security`}>docs.ontologiql.com/security</Link> before production data.
               </>
             )}
           </p>
@@ -564,7 +564,7 @@ export function IndustryPage({ industry }: { industry: Industry }) {
 
       <CallToActionSimple
         id="cta"
-        headline={industry.ctaHeadline ?? `Ready to demo ClawQL for ${industry.name.toLowerCase()}?`}
+        headline={industry.ctaHeadline ?? `Ready to demo Ontologiql for ${industry.name.toLowerCase()}?`}
         subheadline={ctaSubheadline(industry)}
         cta={
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center">

@@ -6,7 +6,7 @@ import { pageMetadata } from '@/lib/seo'
 export const metadata = pageMetadata({
   title: 'Audit Trail',
   description:
-    'ClawQL append-only audit trail: hash chain integrity, Merkle batch verification, dual-ack replication, and external anchoring.',
+    'Ontologiql append-only audit trail: hash chain integrity, Merkle batch verification, dual-ack replication, and external anchoring.',
   path: '/audit',
 })
 
@@ -17,10 +17,10 @@ export default function Page() {
       headline="Audit Trail"
       subheadline={
         <p>
-          Every consequential action ClawQL takes — a tool call, an authentication event, a scope denial, a document
+          Every consequential action Ontologiql takes — a tool call, an authentication event, a scope denial, a document
           extraction, a payment, a model inference — is written to an append-only audit trail before that action is
           considered complete. This is not a logging feature added for compliance checkboxes. It&apos;s the mechanism
-          that makes every other claim ClawQL makes about an agent&apos;s behavior checkable after the fact, rather than
+          that makes every other claim Ontologiql makes about an agent&apos;s behavior checkable after the fact, rather than
           merely asserted at the time.
         </p>
       }
@@ -37,7 +37,7 @@ export default function Page() {
       </p>
       <p>
         <strong>Related:</strong> <Link href="/auth">Authentication</Link> (auth events dual-write into this trail) ·{' '}
-        <Link href="https://docs.clawql.com/learn/audit-tool-and-observability">Audit tool &amp; observability</Link>{' '}
+        <Link href="https://docs.ontologiql.com/learn/audit-tool-and-observability">Audit tool &amp; observability</Link>{' '}
         (in-process MCP <code>audit</code> ring buffer — different surface)
       </p>
 
@@ -94,13 +94,13 @@ export default function Page() {
       <h2>External verification</h2>
       <p>
         Because the trail is Merkle-batched, its integrity doesn&apos;t depend on trusting the operator. A batch root can
-        be published somewhere outside ClawQL&apos;s own infrastructure — anchored across multiple public chains chosen
+        be published somewhere outside Ontologiql&apos;s own infrastructure — anchored across multiple public chains chosen
         for stability and low cost rather than any single one — so that a specific entry&apos;s existence at a specific
         time is checkable by anyone, using only that entry and a short proof, against a root they didn&apos;t get from
-        ClawQL.
+        Ontologiql.
       </p>
       <p>
-        ClawQL computes and exposes those batch roots as the handoff for that external anchoring. Publishing a root onto
+        Ontologiql computes and exposes those batch roots as the handoff for that external anchoring. Publishing a root onto
         public chains is an operator / integrator step on top of the trail (not a single fixed vendor chain).
       </p>
       <p>
@@ -127,9 +127,9 @@ export default function Page() {
         timestamps.
       </p>
       <p>
-        <strong>Standalone use.</strong> The audit trail has no dependency on the rest of ClawQL&apos;s stack. It can be
+        <strong>Standalone use.</strong> The audit trail has no dependency on the rest of Ontologiql&apos;s stack. It can be
         adopted on its own, in front of any agent framework, by a team that wants tamper-evident logging without adopting
-        anything else ClawQL does.
+        anything else Ontologiql does.
       </p>
 
       <h2>Summary</h2>
@@ -163,8 +163,8 @@ export default function Page() {
               <td>Batch roots computed for external anchoring (multi-location publish)</td>
             </tr>
             <tr>
-              <td>Works without the rest of ClawQL</td>
-              <td>No dependency on other ClawQL components</td>
+              <td>Works without the rest of Ontologiql</td>
+              <td>No dependency on other Ontologiql components</td>
             </tr>
           </tbody>
         </table>

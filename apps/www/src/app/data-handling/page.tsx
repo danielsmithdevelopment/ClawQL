@@ -11,7 +11,7 @@ const SECURE_DEFAULTS = `${GH}/blob/main/docs/security/secure-defaults.md`
 export const metadata = pageMetadata({
   title: 'How we handle your data',
   description:
-    'What ClawQL sees, where it lives, how long we keep it, and how it is deleted — in plain language. Not a substitute for the privacy policy.',
+    'What Ontologiql sees, where it lives, how long we keep it, and how it is deleted — in plain language. Not a substitute for the privacy policy.',
   path: '/data-handling',
 })
 
@@ -22,7 +22,7 @@ export default function Page() {
       headline="How we handle your data"
       subheadline={
         <p>
-          What ClawQL sees, where it lives, how long we keep it, and how it&apos;s deleted, in plain language. The{' '}
+          What Ontologiql sees, where it lives, how long we keep it, and how it&apos;s deleted, in plain language. The{' '}
           <Link href={site.urls.privacy}>privacy policy</Link> is the legal version; this page is the practical one.
         </p>
       }
@@ -41,8 +41,8 @@ export default function Page() {
 
       <h2>If you self-host</h2>
       <p>
-        ClawQL running on your own infrastructure sends us nothing by default. There is no phone-home usage reporter.
-        Default installs do not transmit the content of tool calls, documents, memory, or credentials to ClawQL. Any
+        Ontologiql running on your own infrastructure sends us nothing by default. There is no phone-home usage reporter.
+        Default installs do not transmit the content of tool calls, documents, memory, or credentials to Ontologiql. Any
         observability you enable points where you configure it. See the{' '}
         <Link href={site.urls.privacy}>privacy policy</Link> self-host section.
       </p>
@@ -136,15 +136,15 @@ export default function Page() {
           <strong>Sell your data</strong> or use it for advertising.
         </li>
         <li>
-          <strong>Hold your model-provider subscription credentials.</strong> Managed ClawQL uses API keys you bring.
+          <strong>Hold your model-provider subscription credentials.</strong> Managed Ontologiql uses API keys you bring.
         </li>
       </ul>
 
       <h2>Model providers</h2>
       <p>
-        When an agent calls a model through ClawQL using your own API key, that provider processes the request under its
+        When an agent calls a model through Ontologiql using your own API key, that provider processes the request under its
         own terms. If your requests include protected health information, each provider that receives it needs its own
-        business associate agreement with you; ClawQL can redact protected health information before it reaches any
+        business associate agreement with you; Ontologiql can redact protected health information before it reaches any
         provider without one. With sovereign inference on hosted plans, model calls stay inside your tenant boundary.
       </p>
 
@@ -173,7 +173,7 @@ export default function Page() {
         Managed GA region(s) are <strong>not published</strong>. Repo-documented design: Cloudflare for the public sites
         and hosted edge path (Workers + R2/KV/D1); AWS EKS scaffolding for IDP/shared tenancy (GTM/Pulumi) — planned,
         not a confirmed customer residency claim today. EU residency for hosted deployments is planned, not configured
-        in open evidence. Self-hosting and bring-your-own-cloud keep data in infrastructure you control. ClawQL holds no
+        in open evidence. Self-hosting and bring-your-own-cloud keep data in infrastructure you control. Ontologiql holds no
         FedRAMP authorization today.
       </p>
 
@@ -211,7 +211,7 @@ export default function Page() {
             </tr>
             <tr>
               <td>FormSubmit</td>
-              <td>Waitlist and newsletter form submissions to hello@clawql.com</td>
+              <td>Waitlist and newsletter form submissions to hello@ontologiql.com</td>
             </tr>
             <tr>
               <td>PostHog (optional)</td>
@@ -235,20 +235,26 @@ export default function Page() {
 
       <h2>Questions and requests</h2>
       <p>
-        Email <a href={site.urls.contactEmail}>hello@clawql.com</a> to access, correct, export, or delete your data.
+        Email <a href={site.urls.contactEmail}>hello@ontologiql.com</a> to access, correct, export, or delete your data.
         Security reports: same address with a clear security subject (see <Link href={SECURITY_MD}>SECURITY.md</Link>).
       </p>
 
       <h2>How export works</h2>
       <p>
-        <strong>Self-serve (managed console):</strong> Billing admins use Settings → Data &amp; privacy → Export org
-        data after a fresh sign-in (same 5-minute window as org delete). The download is a zip of that org&apos;s home
-        folder with secret fields removed (API key metadata includes id, prefix, scopes, and timestamps only — never raw
-        secrets, secretHash, or salt), plus the console audit log view. Unparseable JSON is skipped and listed in the
-        export manifest rather than copied raw. Self-serve exports are capped at 5,000 files and 100 MiB uncompressed;
-        larger orgs use a support-assisted export. Path resolution uses the same org-id sanitization and containment
-        checks as deletion. Support-assisted export remains available by emailing{' '}
-        <a href={site.urls.contactEmail}>hello@clawql.com</a>.
+        <strong>Self-serve (managed console):</strong> Any organization admin can use Settings → Data &amp; privacy →
+        Export org data. Any member can use Export my data on the same page to export their own private items and the
+        shared items they can read. Starting and downloading an export both require a sign-in within the last 5 minutes.
+        The organization export is a zip of an approved list of data, including notes, chat threads, documents,
+        settings, connection and API key details, and the console audit log view. It leaves out stored secrets, database
+        files, agent workspaces, terminal sessions, and other members&apos; private notes, chat threads, and documents.
+        Chat threads can still contain output from commands an agent ran, and the audit log view can still mention
+        private items, including who acted on them and when. API key details cover each key&apos;s ID, name, prefix,
+        role, scopes, and dates, and the related user, organization, and team IDs — never the key itself, its hash, or
+        its salt. If settings, connection, or API key data cannot be read, the organization export fails instead of
+        leaving it out. A chat thread that cannot be decrypted is left out and listed in the export report. Path
+        resolution uses the same org-id sanitization and containment checks as deletion. Support-assisted export remains
+        available by emailing{' '}
+        <a href={site.urls.contactEmail}>hello@ontologiql.com</a>.
       </p>
 
       <h2>How deletion works</h2>
@@ -262,11 +268,11 @@ export default function Page() {
         success.
       </p>
       <p>
-        <strong>Support-assisted:</strong> Email <a href={site.urls.contactEmail}>hello@clawql.com</a> with subject
+        <strong>Support-assisted:</strong> Email <a href={site.urls.contactEmail}>hello@ontologiql.com</a> with subject
         “Account deletion request.” We acknowledge verified requests and share next steps. A{' '}
         <strong>5 business days</strong> acknowledgment target remains <strong>pending Human confirmation</strong> —
         aspirational only, not measured, and not a contractual SLA. Self-hosted deployments delete data on your
-        infrastructure — ClawQL does not hold a copy by default.
+        infrastructure — Ontologiql does not hold a copy by default.
       </p>
     </DocumentCentered>
   )

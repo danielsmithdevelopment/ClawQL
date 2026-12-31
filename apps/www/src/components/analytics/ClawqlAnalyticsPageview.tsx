@@ -66,7 +66,7 @@ function ClawqlAnalyticsPageviewInner({ site }: ClawqlAnalyticsPageviewProps) {
     const defaultEndpoint =
       site === 'docs'
         ? '/api/analytics/pageview'
-        : 'https://docs.clawql.com/api/analytics/pageview'
+        : 'https://docs.ontologiql.com/api/analytics/pageview'
     const endpoint =
       process.env.NEXT_PUBLIC_CLAWQL_ANALYTICS_ENDPOINT ?? defaultEndpoint
 

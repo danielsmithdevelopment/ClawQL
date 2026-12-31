@@ -5,8 +5,8 @@ import { isSelfServeCheckoutConfigured, selfServeCheckoutRedirectUrls } from './
 describe('self-serve checkout CTA', () => {
   it('exposes billing portal return separate from checkout success', () => {
     const urls = selfServeCheckoutRedirectUrls({
-      NEXT_PUBLIC_SITE_URL: 'https://clawql.com',
-      NEXT_PUBLIC_CLAWQL_CONSOLE_URL: 'https://cloud.clawql.com',
+      NEXT_PUBLIC_SITE_URL: 'https://ontologiql.com',
+      NEXT_PUBLIC_CLAWQL_CONSOLE_URL: 'https://cloud.ontologiql.com',
     })
     expect(urls.successUrl).toContain('checkout%3Dcomplete')
     expect(urls.billingReturnUrl).toContain('%2Fsettings')

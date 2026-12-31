@@ -23,11 +23,11 @@ import { tmpdir } from "node:os";
 const root = join(import.meta.dirname, "..");
 
 /**
- * SHA-256 (hex) of the lowercase stealth ontology product name.
- * The plaintext name is intentionally absent from this file.
+ * SHA-256 (hex) of stealth ontology product name(s) that remain unpublished.
+ * T41b lifts the pre-launch stealth hash for the public Ontologiql brand name;
+ * any other stealth token hashes stay enforced here.
  */
 const ONTOLOGY_PRODUCT_NAME_HASHES = new Set([
-  "0f6daa7236545b0e062c4cfe4eccb1f4ed7216f7cf0934e61d2c3d0239874fb1",
   "6f5b67bf94d2a4f2b4b40f602930cf699d6378e7546eea881181315006f924b4",
 ]);
 
@@ -181,12 +181,12 @@ function expandTokenParts(tok) {
   return parts;
 }
 
-function tokenMatchesOntologyProduct(tok) {
-  return expandTokenParts(tok).some((p) => ONTOLOGY_PRODUCT_NAME_HASHES.has(tokenHash(p)));
+function tokenMatchesOntologyProduct(tok, hashes = ONTOLOGY_PRODUCT_NAME_HASHES) {
+  return expandTokenParts(tok).some((p) => hashes.has(tokenHash(p)));
 }
 
 /** Detect stealth product name via token hashes (never store plaintext here). */
-function findOntologyProductHits(text, rel) {
+function findOntologyProductHits(text, rel, hashes = ONTOLOGY_PRODUCT_NAME_HASHES) {
   const hits = [];
   const lines = text.split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
@@ -194,12 +194,12 @@ function findOntologyProductHits(text, rel) {
     if (lineIsProhibition(line)) continue;
     const tokens = line.match(/[A-Za-z][A-Za-z0-9_-]{3,}/g) || [];
     for (const tok of tokens) {
-      if (tokenMatchesOntologyProduct(tok)) {
+      if (tokenMatchesOntologyProduct(tok, hashes)) {
         hits.push({
           file: rel,
           line: i + 1,
           id: "ontology-product-name",
-          tip: "Never name the ontology product publicly — say ClawQL's ontology layer / graph.",
+          tip: "Never name the ontology product publicly — say Ontologiql's ontology layer / graph.",
           excerpt: line.trim().slice(0, 160),
         });
         break;
@@ -295,17 +295,18 @@ function selfTest() {
     }
     if (badHits < 4) throw new Error(`self-test expected >=4 hits on bad, got ${badHits}`);
     if (goodHits !== 0) throw new Error(`self-test expected 0 hits on good, got ${goodHits}`);
-    const stem = Buffer.from("6f6e746f6c6f6769716c", "hex").toString("utf8");
-    if (!tokenMatchesOntologyProduct(`${stem}-rust`)) {
+    const stem = "stealthprod";
+    const testHashes = new Set([tokenHash(stem)]);
+    if (!tokenMatchesOntologyProduct(`${stem}-rust`, testHashes)) {
       throw new Error("expected hyphenated compound to match ontology-product hash");
     }
-    if (!tokenMatchesOntologyProduct(`${stem.toUpperCase()}_PUBLISHABLE_ROW`)) {
+    if (!tokenMatchesOntologyProduct(`${stem.toUpperCase()}_PUBLISHABLE_ROW`, testHashes)) {
       throw new Error("expected underscored compound to match ontology-product hash");
     }
-    if (tokenMatchesOntologyProduct("unrelated-rust-crate")) {
+    if (tokenMatchesOntologyProduct("unrelated-rust-crate", testHashes)) {
       throw new Error("unexpected match on unrelated compound");
     }
-    const compoundHits = findOntologyProductHits(`See ${stem}-rust adapter.\n`, "tmp.md");
+    const compoundHits = findOntologyProductHits(`See ${stem}-rust adapter.\n`, "tmp.md", testHashes);
     if (!compoundHits.length)
       throw new Error("expected ontology hit from hyphenated form in prose");
     // IdP near IDP

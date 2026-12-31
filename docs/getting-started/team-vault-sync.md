@@ -37,11 +37,11 @@ Sync does **not** treat “every object under the prefix” as the vault. It use
 r2://clawql-team-vault/teams/shared/.clawql/sync/manifest.v1.json
 ```
 
-| Operation                                           | Uses                                        |
-| --------------------------------------------------- | ------------------------------------------- |
-| `clawql sync pull` / `memory_sync` `pull`           | Manifest entries → download                 |
-| `clawql sync status` / `memory_sync` `statusBefore` | Local files vs manifest                     |
-| `clawql sync push` / auto-push after ingest         | Upload local changes, then rewrite manifest |
+| Operation                                               | Uses                                        |
+| ------------------------------------------------------- | ------------------------------------------- |
+| `ontologiql sync pull` / `memory_sync` `pull`           | Manifest entries → download                 |
+| `ontologiql sync status` / `memory_sync` `statusBefore` | Local files vs manifest                     |
+| `ontologiql sync push` / auto-push after ingest         | Upload local changes, then rewrite manifest |
 
 **`remoteCount` / “remote files” = manifest entries**, not the raw object count in the bucket. Orphan objects can remain in R2 if they were never (re)indexed.
 
@@ -90,7 +90,7 @@ If you enable **`CLAWQL_SYNC_AUTO=1`**, leave startup pull enabled (default when
 | `sync status` / `memory_sync` show ~12 remote files but the bucket has ~400 objects | Manifest truncated (historical sparse push before merge) or never rebuilt | Rebuild manifest from object listing (below); upgrade to a build with `mergeManifestFiles`           |
 | `memory_recall` `scannedFiles` tiny on a new VM                                     | Pull never ran or credentials missing                                     | Set sync secrets; `memory_sync` `{ "direction": "pull" }` or enable `CLAWQL_SYNC_AUTO_PULL_ON_START` |
 | Push after empty local vault                                                        | Pre-merge ClawQL rewrote manifest from local only                         | Upgrade; restore via rebuild; keep pull-on-start with auto-push                                      |
-| `Sync bucket not configured`                                                        | No `sync.json`                                                            | `clawql sync ensure --yes` or `sync init`                                                            |
+| `Sync bucket not configured`                                                        | No `sync.json`                                                            | `ontologiql sync ensure --yes` or `sync init`                                                        |
 
 ### Rebuild a truncated manifest (operator)
 
@@ -100,7 +100,7 @@ When objects exist under `{prefix}Memory/` but the manifest lists far fewer file
 2. Download every `Memory/**` object into `CLAWQL_HOME`.
 3. Rebuild `manifest.v1.json` from the local `Memory/` tree (sha256 + size + mtimeMs per relative path).
 4. Upload the manifest to `{prefix}.clawql/sync/manifest.v1.json`.
-5. Verify: `clawql sync status` → local ≈ remote ≈ expected note count; `memory_recall` → `scannedFiles` matches.
+5. Verify: `ontologiql sync status` → local ≈ remote ≈ expected note count; `memory_recall` → `scannedFiles` matches.
 
 Until that rebuild, `memory_sync` pull alone cannot “discover” orphan objects — it only reads the manifest.
 
@@ -108,9 +108,9 @@ Until that rebuild, `memory_sync` pull alone cannot “discover” orphan object
 
 ## CLI vs MCP
 
-| Surface | Commands / tool                                         |
-| ------- | ------------------------------------------------------- |
-| CLI     | `clawql sync init \| ensure \| push \| pull \| status`  |
-| MCP     | `memory_sync` (`direction`: `auto` \| `pull` \| `push`) |
+| Surface | Commands / tool                                            |
+| ------- | ---------------------------------------------------------- |
+| CLI     | `ontologiql sync init \| ensure \| push \| pull \| status` |
+| MCP     | `memory_sync` (`direction`: `auto` \| `pull` \| `push`)    |
 
 On Cloud Agents prefer **`memory_sync`**. Shell CLI needs a built `dist/` (`npm run build` / install finished).

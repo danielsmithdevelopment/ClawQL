@@ -2,7 +2,9 @@
 
 Spin up ClawQL’s **Agentic Gateway** inference control plane in minutes: OpenAI-compatible `/v1`, bring-your-OpenRouter **or** direct BYOK providers, and a clear path to pair MCP + vault memory.
 
-**Website:** [docs.clawql.com/getting-started/inference](https://docs.clawql.com/getting-started/inference)
+**Website:** [docs.ontologiql.com/getting-started/inference](https://docs.ontologiql.com/getting-started/inference)
+
+> **CLI command note:** The `ontologiql` command ships in `clawql-mcp@8.0.0` and later. On earlier published npm versions, use `clawql` instead of `ontologiql` (or `npx clawql-mcp`).
 
 **Deep reference:** [clawql-inference](/inference/clawql-inference) · **Providers:** [Inference providers](/plugins/inference-providers) · **Fabric:** [Zero-Trust Agentic Fabric](/architecture/agentic-fabric) · **Local onboarding:** [Local inference](./local-inference.md)
 
@@ -40,7 +42,7 @@ On a laptop this is your **Edge Agentic Gateway**. Later you can grow into a Man
   OpenAI SDK / OpenCode / Cursor / curl
               │  OPENAI_BASE_URL=…/v1
               ▼
-     clawql inference serve
+     ontologiql inference serve
               │
      ┌────────┴────────┐
      │  catalog + tiers │  virtual keys / entitlements
@@ -123,8 +125,8 @@ Never commit keys. Local secrets belong in your shell / secret manager — not i
 ### 4. Serve
 
 ```bash
-clawql inference policy show     # policy_source: manifest+env
-clawql inference serve --port 8080
+ontologiql inference policy show     # policy_source: manifest+env
+ontologiql inference serve --port 8080
 # or: npx clawql-inference
 ```
 
@@ -149,7 +151,7 @@ curl -s http://127.0.0.1:8080/v1/chat/completions \
 One-shot without HTTP:
 
 ```bash
-clawql inference complete --model openrouter/deepseek/deepseek-chat --message "hello"
+ontologiql inference complete --model openrouter/deepseek/deepseek-chat --message "hello"
 ```
 
 ---
@@ -169,10 +171,10 @@ Model ids use `provider/model` (e.g. `deepseek/deepseek-chat`, `groq/llama-3.3-7
 
 ```bash
 # terminal 1
-OPENROUTER_API_KEY=sk-or-… clawql inference serve --port 8080
+OPENROUTER_API_KEY=sk-or-… ontologiql inference serve --port 8080
 
 # terminal 2
-CLAWQL_OPENBENCH=1 clawql opencode --non-interactive \
+CLAWQL_OPENBENCH=1 ontologiql opencode --non-interactive \
   --model clawql/openrouter/deepseek/deepseek-chat \
   --inference-url http://127.0.0.1:8080/v1 \
   --message "Say hello" \
@@ -189,7 +191,7 @@ Inference answers **models**. MCP answers **tools + memory**.
 
 ```bash
 # Vault-first MCP (desktop / stdio)
-npx -p clawql-mcp clawql onboard --interactive
+npx -p clawql-mcp@8.0.0 ontologiql onboard --interactive
 
 # Or HTTP MCP for local agents
 PORT=8090 npx -p clawql-mcp clawql-mcp-http
@@ -198,7 +200,7 @@ PORT=8090 npx -p clawql-mcp clawql-mcp-http
 
 | Concern                                  | Where it lives                                          |
 | ---------------------------------------- | ------------------------------------------------------- |
-| Model calls                              | `clawql inference serve` → `/v1`                        |
+| Model calls                              | `ontologiql inference serve` → `/v1`                    |
 | `search` / `execute` / `audit` / `cache` | MCP `/mcp`                                              |
 | Durable notes                            | Vault `Memory/` via `memory_ingest` / `memory_recall`   |
 | Provider API tokens for tools            | `~/.ClawQL/vault/providers.json` (local) or Vault (K8s) |
@@ -226,16 +228,16 @@ Defense-in-depth narrative: [MCP proxy JWT ATR](https://github.com/danielsmithde
 
 ## What “good” looks like next
 
-1. **Local Edge** — `clawql inference serve` alone (models only).
+1. **Local Edge** — `ontologiql inference serve` alone (models only).
 2. **Managed Edge Gateway (go-live)** — one hostname for `/v1` + `/mcp` + memory:
 
 ```bash
 export OPENROUTER_API_KEY=sk-or-…   # or DEEPSEEK_API_KEY / other BYOK
-clawql gateway create --profile process --team demo
+ontologiql gateway create --profile process --team demo
 # → MCP URL, Inference URL, virtual key (shown once)
 ```
 
-Docker variant: `clawql gateway create --profile local-docker --team demo`  
+Docker variant: `ontologiql gateway create --profile local-docker --team demo`  
 Example compose: [`docs/examples/managed-gateway/`](../../docs/examples/managed-gateway/).
 
 Kubernetes (chart defaults **off**): set `inference.enabled=true` and `managedGateway.enabled=true` on `manifests/charts/clawql-mcp` for an in-cluster `/mcp` + `/v1` edge. MCP accepts the same inference virtual key (`tenantId` = `key.team`); optional shared home via `inference.home`.
@@ -256,7 +258,7 @@ GTM narrative: [GTM playbook (internal)](../gtm/clawql-gtm-playbook.md) · Archi
 | OpenRouter model 401 / missing   | Export `OPENROUTER_API_KEY` in the **same shell** as `inference serve`                      |
 | Want direct BYOK later           | Set `DEEPSEEK_API_KEY` (etc.) and use `deepseek/…` / `anthropic/…` model ids                |
 | Client still hits api.openai.com | Set `OPENAI_BASE_URL=http://127.0.0.1:8080/v1` (include `/v1`)                              |
-| Policy looks wrong               | `clawql inference policy show --json` — env overrides YAML                                  |
+| Policy looks wrong               | `ontologiql inference policy show --json` — env overrides YAML                              |
 
 ---
 

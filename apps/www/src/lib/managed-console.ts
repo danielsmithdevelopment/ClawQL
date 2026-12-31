@@ -1,6 +1,6 @@
-/** Managed product console (cloud.clawql.com) — not this marketing app. */
+/** Managed product console (cloud.ontologiql.com) — not this marketing app. */
 
-const DEFAULT_CONSOLE_ORIGIN = 'https://cloud.clawql.com'
+const DEFAULT_CONSOLE_ORIGIN = 'https://cloud.ontologiql.com'
 
 export function managedConsoleOrigin(env: NodeJS.ProcessEnv = process.env): string {
   const raw = env.NEXT_PUBLIC_CLAWQL_CONSOLE_URL?.trim()

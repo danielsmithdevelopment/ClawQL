@@ -17,7 +17,7 @@ function statusLabel(status: (typeof industries)[number]['status'], custom?: str
 export const metadata = pageMetadata({
   title: 'Industries',
   description:
-    'ClawQL vertical packages for lending, real estate, surveillance, government, healthcare, and more — agent-native document, audit, and API workflows on one Agentic Gateway.',
+    'Ontologiql vertical packages for lending, real estate, surveillance, government, healthcare, and more — agent-native document, audit, and API workflows on one Agentic Gateway.',
   path: '/industries',
 })
 
@@ -30,7 +30,7 @@ export default function Page() {
         headline="One Agentic Gateway. Domain-specific workflows."
         subheadline={
           <p>
-            ClawQL modularization v2.1 defines opt-in vertical packages that share security, memory, audit, and the IDP
+            Ontologiql modularization v2.1 defines opt-in vertical packages that share security, memory, audit, and the IDP
             pipeline. <strong>Lending</strong> and <strong>real estate</strong> have shipped reference workflows today;{' '}
             <strong>surveillance</strong> and <strong>government</strong> audit/outcome surfaces are available with
             domain packages progressing; healthcare, legal, and insurance follow.

@@ -34,7 +34,7 @@ const loopSteps = [
   {
     index: '03',
     title: 'Act',
-    kit: 'Full ClawQL tool surface',
+    kit: 'Full Ontologiql tool surface',
     body: 'memory_recall pulls prior context. Structured ontology queries enumerate exact entities — no near-misses. execute acts on connected backends. Every action writes to the WORM trail before acknowledgment.',
   },
   {
@@ -52,8 +52,8 @@ const loopSteps = [
 ] as const
 
 const benchRows = [
-  { arm: 'ClawQL on', score: '3/3 (1.0)', found: '5/5', path: 'structured_predicate' },
-  { arm: 'ClawQL off', score: '0/3', found: '0/5', path: 'could not complete' },
+  { arm: 'Ontologiql on', score: '3/3 (1.0)', found: '5/5', path: 'structured_predicate' },
+  { arm: 'Ontologiql off', score: '0/3', found: '0/5', path: 'could not complete' },
   { arm: 'No memory', score: '0/3', found: '0/5', path: 'could not complete' },
 ] as const
 
@@ -96,7 +96,7 @@ const rylTiers = [
   {
     tier: 'Managed Deployment',
     price: 'Not announced',
-    detail: 'ClawQL-managed infrastructure, direct support channel',
+    detail: 'Ontologiql-managed infrastructure, direct support channel',
   },
   {
     tier: 'Enterprise TEE',
@@ -152,7 +152,7 @@ const securityItems = [
   },
   {
     title: '32-module security curriculum',
-    body: 'Documented, reproducible, publicly available at docs.clawql.com/security.',
+    body: 'Documented, reproducible, publicly available at docs.ontologiql.com/security.',
   },
 ] as const
 
@@ -179,7 +179,7 @@ export function AgentsLanding() {
         <div className="agents-hero__content mx-auto w-full max-w-7xl px-6 sm:px-8">
           <div className="max-w-3xl">
             <h1 id="agents-brand" className="agents-brand">
-              <span>ClawQL</span>
+              <span>Ontologiql</span>
               Agents
             </h1>
             <p className="agents-hero__headline">
@@ -224,7 +224,7 @@ export function AgentsLanding() {
         eyebrow="How it works"
         headline="The agent loop that doesn’t wait for you"
         subheadline={
-          <p>Every other agent platform requires a human to start the session. ClawQL agents start themselves.</p>
+          <p>Every other agent platform requires a human to start the session. Ontologiql agents start themselves.</p>
         }
       >
         <ol className="grid max-w-4xl gap-2 md:gap-3">
@@ -315,7 +315,7 @@ export function AgentsLanding() {
           </table>
         </div>
         <p className="mt-8 max-w-3xl leading-relaxed">
-          CQE — ClawQL&apos;s open entity definition format — is how the decision gets written down. The legal Matter
+          CQE — Ontologiql&apos;s open entity definition format — is how the decision gets written down. The legal Matter
           pack ships with the platform. Lending, government, and surveillance packs follow the same format.
         </p>
         <p className="mt-4">
@@ -330,7 +330,7 @@ export function AgentsLanding() {
         headline="Anything to MCP. MCP to anything."
         subheadline={
           <p>
-            ClawQL Core turns any API into an MCP tool. <Link href={ADAPTER}>mcp-api-adapter</Link> exposes any MCP
+            Ontologiql Core turns any API into an MCP tool. <Link href={ADAPTER}>mcp-api-adapter</Link> exposes any MCP
             server on seven shipped surfaces — including <Link href={MCP_UI}>/mcp-ui</Link>. QR optical transport is
             planned as the eighth surface.
           </p>
@@ -427,14 +427,14 @@ export function AgentsLanding() {
         subheadline={
           <p>
             Hardened OpenClaw, Hermes, Pi, and Goose agents — designed for clawql-tee (software-simulated today;
-            hardware attestation planned), preconfigured with ClawQL&apos;s 32-module security curriculum. Structured
+            hardware attestation planned), preconfigured with Ontologiql&apos;s 32-module security curriculum. Structured
             recall is mechanism-proven on OpenBench mini-firm (B-7); Harvey LAB firm-knowledge remains the next evidence
             tier.
           </p>
         }
       >
         <p className="mb-8 max-w-3xl text-[1.05rem] leading-relaxed font-medium" style={{ color: 'var(--agents-ink)' }}>
-          The security and advanced capabilities are only possible because of ClawQL.
+          The security and advanced capabilities are only possible because of Ontologiql.
         </p>
         <div className="-mx-6 overflow-x-auto px-6 sm:mx-0 sm:px-0">
           <table className="agents-compare min-w-[40rem]">

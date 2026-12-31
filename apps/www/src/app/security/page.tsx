@@ -4,7 +4,7 @@ import { pageMetadata } from '@/lib/seo'
 
 export const metadata = pageMetadata({
   title: 'Security',
-  absoluteTitle: 'Security · ClawQL defense in depth',
+  absoluteTitle: 'Security · Ontologiql defense in depth',
   description: `${securityStackHeadline} ${securityStackSummary}`,
   path: '/security',
 })

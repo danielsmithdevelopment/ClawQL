@@ -135,7 +135,7 @@ export type AuditExportZipResult = {
  */
 export const VERIFY_AUDIT_CHAIN_SCRIPT = `#!/usr/bin/env node
 /**
- * Standalone ClawQL / Ontologiql audit hash-chain verifier.
+ * Standalone Ontologiql audit hash-chain verifier.
  *
  * Usage:
  *   node verify-audit-chain.mjs [path/to/audit-chain.raw.jsonl]

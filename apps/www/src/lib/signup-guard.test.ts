@@ -46,9 +46,9 @@ describe('website production sign-up guard (T34 step 5 / WEB-02)', () => {
         NEXT_PUBLIC_CLAWQL_PRODUCTION_SIGNUP: '1',
         NEXT_PUBLIC_SUPABASE_URL: 'https://proj.supabase.co',
         NEXT_PUBLIC_SUPABASE_ANON_KEY: 'anon-key',
-        NEXT_PUBLIC_CLAWQL_CONSOLE_URL: 'https://cloud.clawql.com',
+        NEXT_PUBLIC_CLAWQL_CONSOLE_URL: 'https://cloud.ontologiql.com',
         NEXT_PUBLIC_CLAWQL_SELF_SERVE_CHECKOUT: '1',
-        NEXT_PUBLIC_CLAWQL_CHECKOUT_API: 'https://api.clawql.com/payments/checkout/session',
+        NEXT_PUBLIC_CLAWQL_CHECKOUT_API: 'https://cloud.ontologiql.com/payments/checkout/session',
       },
       { hostedCheckoutOpen: false },
     )
@@ -62,9 +62,9 @@ describe('website production sign-up guard (T34 step 5 / WEB-02)', () => {
         NEXT_PUBLIC_CLAWQL_PRODUCTION_SIGNUP: '1',
         NEXT_PUBLIC_SUPABASE_URL: 'https://proj.supabase.co',
         NEXT_PUBLIC_SUPABASE_ANON_KEY: 'anon-key',
-        NEXT_PUBLIC_CLAWQL_CONSOLE_URL: 'https://cloud.clawql.com',
+        NEXT_PUBLIC_CLAWQL_CONSOLE_URL: 'https://cloud.ontologiql.com',
         NEXT_PUBLIC_CLAWQL_SELF_SERVE_CHECKOUT: '1',
-        NEXT_PUBLIC_CLAWQL_CHECKOUT_API: 'https://api.clawql.com/payments/checkout/session',
+        NEXT_PUBLIC_CLAWQL_CHECKOUT_API: 'https://cloud.ontologiql.com/payments/checkout/session',
       },
       { hostedCheckoutOpen: true },
     )
@@ -87,7 +87,7 @@ describe('website production sign-up guard (T34 step 5 / WEB-02)', () => {
       shouldShowSignupConsoleSignInLink(
         {
           NEXT_PUBLIC_CLAWQL_SELF_SERVE_CHECKOUT: '1',
-          NEXT_PUBLIC_CLAWQL_CHECKOUT_API: 'https://api.clawql.com/payments/checkout/session',
+          NEXT_PUBLIC_CLAWQL_CHECKOUT_API: 'https://cloud.ontologiql.com/payments/checkout/session',
         },
         { hostedCheckoutOpen: false },
       ),
@@ -98,15 +98,15 @@ describe('website production sign-up guard (T34 step 5 / WEB-02)', () => {
       shouldShowSignupConsoleSignInLink(
         {
           NEXT_PUBLIC_CLAWQL_SELF_SERVE_CHECKOUT: '1',
-          NEXT_PUBLIC_CLAWQL_CHECKOUT_API: 'https://api.clawql.com/payments/checkout/session',
+          NEXT_PUBLIC_CLAWQL_CHECKOUT_API: 'https://cloud.ontologiql.com/payments/checkout/session',
         },
         { hostedCheckoutOpen: true },
       ),
     ).toBe(true)
 
     expect(
-      managedConsoleLoginUrl({ NEXT_PUBLIC_CLAWQL_CONSOLE_URL: 'https://cloud.clawql.com' }),
-    ).toBe('https://cloud.clawql.com/login?next=%2F')
+      managedConsoleLoginUrl({ NEXT_PUBLIC_CLAWQL_CONSOLE_URL: 'https://cloud.ontologiql.com' }),
+    ).toBe('https://cloud.ontologiql.com/login?next=%2F')
   })
 
   it('prebuild script exits non-zero when checkout/sign-up env vars are missing and zero when valid', () => {
@@ -134,9 +134,9 @@ describe('website production sign-up guard (T34 step 5 / WEB-02)', () => {
         NEXT_PUBLIC_CLAWQL_PRODUCTION_SIGNUP: '1',
         NEXT_PUBLIC_SUPABASE_URL: 'https://proj.supabase.co',
         NEXT_PUBLIC_SUPABASE_ANON_KEY: 'anon-key',
-        NEXT_PUBLIC_CLAWQL_CONSOLE_URL: 'https://cloud.clawql.com',
+        NEXT_PUBLIC_CLAWQL_CONSOLE_URL: 'https://cloud.ontologiql.com',
         NEXT_PUBLIC_CLAWQL_SELF_SERVE_CHECKOUT: '1',
-        NEXT_PUBLIC_CLAWQL_CHECKOUT_API: 'https://api.clawql.com/payments/checkout/session',
+        NEXT_PUBLIC_CLAWQL_CHECKOUT_API: 'https://cloud.ontologiql.com/payments/checkout/session',
       },
       encoding: 'utf8',
     })

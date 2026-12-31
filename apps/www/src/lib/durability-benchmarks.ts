@@ -145,7 +145,7 @@ export const durabilityLadderRows: readonly DurabilityLadderRow[] = [
     tier: 'D+',
     name: 'Dual-column comparison',
     status: 'measured',
-    statusLabel: 'ClawQL arms',
+    statusLabel: 'Ontologiql arms',
     detail: 'duplicates + outcome_unknown × idempotent/non_idempotent. Peers pending invite.',
   },
   {
@@ -232,11 +232,11 @@ export const durabilityComparisonArms: readonly DurabilityComparisonArm[] = [
 export const durabilityHonestyNotes: readonly { title: string; body: string }[] = [
   {
     title: 'Not a durable execution engine',
-    body: 'Golem-class mid-function resume of arbitrary agent code is a different product. ClawQL journals programs and governs approved writes.',
+    body: 'Golem-class mid-function resume of arbitrary agent code is a different product. Ontologiql journals programs and governs approved writes.',
   },
   {
     title: 'Execution vs effect durability',
-    body: 'A runtime can make the program survive a crash. Remote POSTs still need upstream idempotency — or at-most-once governance. ClawQL chooses at most once for consequential writes.',
+    body: 'A runtime can make the program survive a crash. Remote POSTs still need upstream idempotency — or at-most-once governance. Ontologiql chooses at most once for consequential writes.',
   },
   {
     title: 'Oct 21 board vs later claim-path boards',
@@ -244,7 +244,7 @@ export const durabilityHonestyNotes: readonly { title: string; body: string }[] 
   },
   {
     title: 'Outcome unknown vs lost intent',
-    body: 'When a cell dies mid-call with a durable write intent, success and “never arrived” look the same from ClawQL’s side — we record outcome unknown and do not blind-retry that intent. If durable intent is missing, resume can re-run the write (double-charge risk); that gap is under active hardening and is not claimed fixed. Recovery when intent is durable: check by unique reference (after the original can no longer land), then decide; or resend with an idempotency key. Person only when neither exists.',
+    body: 'When a cell dies mid-call with a durable write intent, success and “never arrived” look the same from Ontologiql’s side — we record outcome unknown and do not blind-retry that intent. If durable intent is missing, resume can re-run the write (double-charge risk); that gap is under active hardening and is not claimed fixed. Recovery when intent is durable: check by unique reference (after the original can no longer land), then decide; or resend with an idempotency key. Person only when neither exists.',
   },
   {
     title: 'No “exactly once” over HTTP (yet)',
@@ -252,7 +252,7 @@ export const durabilityHonestyNotes: readonly { title: string; body: string }[] 
   },
   {
     title: 'Peer boards pending invite',
-    body: 'Named Golem / Pi Durable numbers wait on maintainer config. ClawQL-only crash evidence is public here.',
+    body: 'Named Golem / Pi Durable numbers wait on maintainer config. Ontologiql-only crash evidence is public here.',
   },
 ] as const
 

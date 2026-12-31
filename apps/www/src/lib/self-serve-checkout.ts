@@ -33,7 +33,7 @@ export function selfServeCheckoutRedirectUrls(
   const origin =
     typeof window !== 'undefined'
       ? window.location.origin
-      : env.NEXT_PUBLIC_SITE_URL?.trim() || 'https://clawql.com'
+      : env.NEXT_PUBLIC_SITE_URL?.trim() || 'https://ontologiql.com'
   const basePath = env.NEXT_PUBLIC_BASE_PATH ?? ''
   return {
     successUrl: checkoutSuccessUrl(env),

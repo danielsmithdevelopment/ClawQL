@@ -9,9 +9,9 @@ export default function NotFound() {
       headline="Page not found"
       subheadline={
         <p>
-          That path is not on clawql.com. Try the{' '}
+          That path is not on ontologiql.com. Try the{' '}
           <Link href="/">home page</Link>, <Link href="/llms.txt">llms.txt</Link>, or{' '}
-          <a href={site.urls.docs}>docs.clawql.com</a>.
+          <a href={site.urls.docs}>docs.ontologiql.com</a>.
         </p>
       }
       cta={

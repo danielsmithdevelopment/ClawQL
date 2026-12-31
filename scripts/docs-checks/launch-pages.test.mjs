@@ -169,7 +169,10 @@ describe("WEB-05 data-handling page", () => {
   });
 
   it("WEB-05 the sign-in window on the page is the one that export and deletion use", () => {
-    const minutes = Number(/same (\d+)-minute window/.exec(textOfPage(DATA_PAGES[0]))?.[1]);
+    const page = textOfPage(DATA_PAGES[0]);
+    const minutes = Number(
+      /same (\d+)-minute window/.exec(page)?.[1] ?? /within the last (\d+) minutes/.exec(page)?.[1]
+    );
     const seconds = (code, name) => Number(new RegExp(`${name} = (\\d+);`).exec(code)?.[1]);
     assert.equal(seconds(exportCode, "ORG_EXPORT_FRESH_SIGN_IN_SECONDS"), minutes * 60);
     assert.equal(seconds(deleteCode, "ORG_DELETE_FRESH_SIGN_IN_SECONDS"), minutes * 60);

@@ -1,25 +1,25 @@
 export const site = {
-  name: 'ClawQL',
+  name: 'Ontologiql',
   tagline: 'Agentic Infrastructure for Regulated Industries',
   description:
-    'ClawQL is agentic infrastructure for production work in regulated industries. Autonomous event-driven agents, structured institutional knowledge recall, optional hardware attestation (clawql-tee; software-simulated today, hardware adapters planned), and a hash-chained WORM audit trail on every action (local trail on by default; remote durable copies default on Cloud paid tiers and the regulated profile). Apache 2.0.',
+    'Ontologiql (built on ClawQL) is agentic infrastructure for production work in regulated industries. Autonomous event-driven agents, structured institutional knowledge recall, optional hardware attestation (clawql-tee; software-simulated today, hardware adapters planned), and a hash-chained WORM audit trail on every action (local trail on by default; remote durable copies default on Cloud paid tiers and the regulated profile). Apache 2.0.',
   earlyAccess: {
     badge: 'Early access waitlist — self-host free today',
     summary:
-      'ClawQL is agentic infrastructure for production work in regulated industries — Protocol Fabric, Streams, structured memory, optional hardware attestation (clawql-tee; software-simulated today), and hash-chained WORM audit. Self-host free on Apache 2.0, or request early access for managed hosting.',
+      'Ontologiql is agentic infrastructure for production work in regulated industries — Protocol Fabric, Streams, structured memory, optional hardware attestation (clawql-tee; software-simulated today), and hash-chained WORM audit. Self-host free on Apache 2.0, or request early access for managed hosting.',
     pricingNote:
       'Self-hosting the open source code is free. Hosted pricing is not announced yet. Request access at /signup.',
   },
   waitlistPromise: 'Request early access or self-host free with npx or Helm — full Apache 2.0 stack, no license fee.',
   urls: {
     home: '/',
-    docs: 'https://docs.clawql.com',
+    docs: 'https://docs.ontologiql.com',
     github: 'https://github.com/danielsmithdevelopment/ClawQL',
     releases: 'https://github.com/danielsmithdevelopment/ClawQL/releases',
     npm: 'https://www.npmjs.com/package/clawql-mcp',
     signup: '/signup',
     /** Managed console (apps/dashboard) — Sign in / post-Checkout handoff. */
-    console: 'https://cloud.clawql.com',
+    console: 'https://cloud.ontologiql.com',
     pricing: '/pricing',
     about: '/about',
     /** Equal-arm multi-gateway + Cloudflare multiturn benchmarks. */
@@ -58,8 +58,8 @@ export const site = {
 
     /** HTML contact page (agents: also /contact.md). */
     contact: '/contact',
-    contactEmail: 'mailto:hello@clawql.com',
-    /** Cost Plus Drugs × ClawQL healthcare governance demo (public pricing MCP + mock writes). */
+    contactEmail: 'mailto:hello@ontologiql.com',
+    /** Cost Plus Drugs × Ontologiql healthcare governance demo (public pricing MCP + mock writes). */
     costPlusDrugsDemo: '/demo/cost-plus-drugs',
   },
   installCommand: 'npx clawql-mcp',

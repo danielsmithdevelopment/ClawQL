@@ -12,7 +12,7 @@ import { site } from '@/lib/site'
 export const metadata = pageMetadata({
   title: 'About',
   description:
-    'ClawQL provides the Agentic Gateway as the Foundational Platform for Auditable Production AI — Regional Hubs, Dedicated Virtual Gateways, and Edge swarm.',
+    'Ontologiql provides the Agentic Gateway as the Foundational Platform for Auditable Production AI — Regional Hubs, Dedicated Virtual Gateways, and Edge swarm.',
   path: '/about',
 })
 
@@ -21,10 +21,10 @@ export default function Page() {
     <>
       <HeroSimpleCentered
         id="hero"
-        headline="ClawQL — the Agentic Gateway for Auditable Production AI"
+        headline="Ontologiql — the Agentic Gateway for Auditable Production AI"
         subheadline={
           <p>
-            ClawQL is the Foundational Platform where agents <strong>search</strong> APIs, <strong>execute</strong>{' '}
+            Ontologiql is the Foundational Platform where agents <strong>search</strong> APIs, <strong>execute</strong>{' '}
             operations, <strong>recall</strong> vault knowledge, <strong>ingest</strong> documents, and{' '}
             <strong>audit</strong> what happened — from multi-tenant Regional Hubs to Dedicated Virtual Gateways and
             Edge Gateways on every laptop.
@@ -34,11 +34,11 @@ export default function Page() {
 
       <Section
         id="story"
-        eyebrow="Why ClawQL exists"
+        eyebrow="Why Ontologiql exists"
         headline="Built from production agent work"
         subheadline={
           <p>
-            ClawQL started as the MCP layer behind real deployments: multi-provider DevOps workflows, document pipelines
+            Ontologiql started as the MCP layer behind real deployments: multi-provider DevOps workflows, document pipelines
             for regulated industries, and cross-session memory that survives when you switch between Cursor, OpenClaw,
             and Kubernetes. The open-source core ships what we run in production.
           </p>
@@ -46,11 +46,11 @@ export default function Page() {
       >
         <div className="grid grid-cols-1 gap-6 text-sm/7 text-mist-700 sm:grid-cols-2 lg:grid-cols-3 dark:text-mist-400">
           <div className="rounded-xl bg-mist-950/2.5 p-6 dark:bg-white/5">
-            <h3 className="font-semibold text-mist-950 dark:text-white">ClawQL and See The Greens</h3>
+            <h3 className="font-semibold text-mist-950 dark:text-white">Ontologiql and See The Greens</h3>
             <p className="mt-2">
               See The Greens is a mortgage-first loan origination system powered by ClawQL — the same IDP pipeline,
-              vault memory, and HITL patterns documented on this site. ClawQL is the horizontal platform; See The Greens
-              is one vertical product built on it. Lenders can self-host ClawQL or build their own LOS on the same
+              vault memory, and HITL patterns documented on this site. Ontologiql is the horizontal platform; See The Greens
+              is one vertical product built on it. Lenders can self-host Ontologiql or build their own LOS on the same
               stack.
             </p>
           </div>
@@ -85,7 +85,7 @@ export default function Page() {
             <p className="mt-2">
               Case studies include tool traces, failure modes, fixes, and token measurements. The{' '}
               <Link href={site.urls.releases}>GitHub release changelog</Link> tracks what ships each version; docs at{' '}
-              <Link href={site.urls.docs}>docs.clawql.com</Link> stay aligned with the codebase.
+              <Link href={site.urls.docs}>docs.ontologiql.com</Link> stay aligned with the codebase.
             </p>
           </div>
         </div>

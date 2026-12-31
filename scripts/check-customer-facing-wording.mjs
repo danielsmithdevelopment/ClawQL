@@ -1,12 +1,15 @@
 #!/usr/bin/env node
 /**
- * CI guard: forbid internal engineering tokens in customer-visible surfaces,
- * and forbid legacy brand copy ("ClawQL" / `clawql <cmd>`) on the console,
- * manifest, transactional emails, payment HTML, Stripe product display names,
- * and CLI help surfaces covered by T41b (PR A).
+ * CI guard: forbid internal engineering tokens and legacy brand copy ("ClawQL",
+ * `clawql.com`, `clawql <cmd>`) across all customer-visible surfaces:
+ * - Marketing site (`apps/www/src`)
+ * - Managed console UI, layout, and manifest (`apps/dashboard`)
+ * - Transactional emails, payment HTML, and Stripe display names (`packages/clawql-payments`)
+ * - CLI help and doctor output (`src/onboarding/cli.ts`, `src/onboarding/doctor.ts`)
+ * - Docs chrome and manifest (`apps/docs-astro`)
  *
- * Public marketing site (`apps/www/src`) stays on the previous public addresses
- * until the public site/docs cutover PR (PR B).
+ * Scans quoted string literals, JSX/Astro text nodes, and manifest text fields.
+ * Comments and non-UI paths (tests, e2e fixtures, dedicated redirect modules) are excluded.
  *
  * Run: npm run check:customer-facing-wording
  * Self-test: node scripts/check-customer-facing-wording.mjs --self-test
@@ -78,16 +81,11 @@ const BANNED = [
   },
 ];
 
-/** Marketing site stays on the previous public addresses until PR B (public site/docs cutover). */
-const WWW_NEW_ADDRESS = {
-  id: "www-new-address",
-  re: /(?:cloud\.)?ontologiql\.com|docs\.ontologiql\.com/i,
-  tip: "Leave apps/www on the previous address until the public site/docs cutover PR. Do not import the new host into the marketing site.",
-};
-
 /**
- * Legacy brand rules for console, manifest, emails, payment HTML, Stripe
- * display names, and CLI help surfaces (PR A).
+ * Legacy brand rules (T41b complete: PR A + PR B): customer-facing pages,
+ * emails, manifests, Stripe display names, docs chrome, and CLI help text must
+ * say "Ontologiql", show `ontologiql` CLI commands, and use `ontologiql.com`
+ * addresses, apart from the explicit technical allowlist below.
  */
 const LEGACY_BRAND_BANS = [
   {
@@ -96,9 +94,14 @@ const LEGACY_BRAND_BANS = [
     tip: 'Use "Ontologiql" in customer-facing text. Only explicit allowlisted tokens ("built on ClawQL", package names, CLAWQL_* settings, ~/.ClawQL paths, and GitHub repo URLs) may retain ClawQL.',
   },
   {
+    id: "legacy-brand-domain",
+    re: /\b(?:cloud\.|docs\.|www\.)?clawql\.com\b/i,
+    tip: "Use ontologiql.com / cloud.ontologiql.com / docs.ontologiql.com in customer-facing text.",
+  },
+  {
     id: "legacy-cli-command",
     re: /\bclawql\s+(?:onboard|init|doctor|security|secrets|mcp-config|sources|toolkit|resume|release|ontology|memory|state|sync|sandbox|network|runner|inference|payments|gateway|streams|operator|surveillance)\b/,
-    tip: 'Show "ontologiql <command>" in customer-facing CLI help text and UI.',
+    tip: 'Show "ontologiql <command>" in customer-facing CLI help text and docs.',
   },
 ];
 
@@ -133,18 +136,27 @@ const SCAN_ROOTS = [
   "apps/dashboard/public/manifest.webmanifest",
   "packages/clawql-payments/src/credits/invite-email.ts",
   "packages/clawql-payments/src/credits/team-invite-email.ts",
+  "packages/clawql-payments/src/credits/transactional-email.ts",
+  "packages/clawql-payments/src/credits/requests.ts",
+  "packages/clawql-observability/src/status-page/server.ts",
   "packages/clawql-payments/src/stripe/stripe-catalog-service.ts",
   "packages/clawql-payments/src/credits/hateoas-html.ts",
   "packages/clawql-payments/src/credits/hateoas-http.ts",
   "packages/clawql-payments/src/provisioning/dashboard-html.ts",
   "src/onboarding/cli.ts",
   "src/onboarding/doctor.ts",
+  "apps/docs-astro/src/layouts/DocsLayout.astro",
+  "apps/docs-astro/src/lib/site.ts",
+  "apps/docs-astro/public/site.webmanifest",
 ];
 
-const SCAN_EXTS = new Set([".ts", ".tsx", ".js", ".jsx", ".webmanifest"]);
+const SCAN_EXTS = new Set([".ts", ".tsx", ".js", ".jsx", ".astro", ".webmanifest"]);
 
-/** Benchmark methodology pages that may discuss a harness by name. */
-const ALLOWLIST_EXACT = new Set([
+/**
+ * Benchmark methodology pages may mention "harness".
+ * Legacy brand ("ClawQL") is STILL enforced on these files.
+ */
+const HARNESS_ALLOWLIST_EXACT = new Set([
   "apps/www/src/lib/harness2-gate-adversarial.ts",
   "apps/www/src/lib/gateway-benchmarks.ts",
   "apps/www/src/lib/governance-benchmarks.ts",
@@ -153,15 +165,26 @@ const ALLOWLIST_EXACT = new Set([
   "apps/www/src/lib/dominance-roadmap.ts",
   "apps/www/src/lib/security-suite-roadmap.ts",
   "apps/www/src/components/sections/benchmarks-landing.tsx",
+  "src/onboarding/cli.ts",
+  "src/onboarding/doctor.ts",
 ]);
 
-/** Console/CLI/payments files where legacy-brand-name & legacy-cli-command apply (PR A). */
+/** Dedicated redirect modules that must reference legacy hostnames by design. */
+const REDIRECT_ALLOWLIST_EXACT = new Set([
+  "apps/www/src/lib/legacy-www-host.ts",
+  "apps/dashboard/src/lib/managed/legacy-cloud-host.ts",
+]);
+
+/** CLI/payments files where only the legacy-brand rules apply. */
 const BRAND_ONLY_FILES = new Set([
   "src/onboarding/cli.ts",
   "src/onboarding/doctor.ts",
   "packages/clawql-payments/src/stripe/stripe-catalog-service.ts",
   "packages/clawql-payments/src/credits/invite-email.ts",
   "packages/clawql-payments/src/credits/team-invite-email.ts",
+  "packages/clawql-payments/src/credits/transactional-email.ts",
+  "packages/clawql-payments/src/credits/requests.ts",
+  "packages/clawql-observability/src/status-page/server.ts",
   "packages/clawql-payments/src/credits/hateoas-html.ts",
   "packages/clawql-payments/src/credits/hateoas-http.ts",
   "packages/clawql-payments/src/provisioning/dashboard-html.ts",
@@ -171,7 +194,7 @@ function isExcludedPath(rel) {
   const n = rel.replace(/\\/g, "/");
   if (n.includes(".test.") || n.includes("/__tests__/") || n.includes("/test-utils/")) return true;
   if (n.includes("/e2e/")) return true;
-  return false;
+  return REDIRECT_ALLOWLIST_EXACT.has(n);
 }
 
 function listFiles() {
@@ -288,10 +311,6 @@ function extractManifestChunks(src) {
   return chunks;
 }
 
-/**
- * Collect customer-visible chunks: quoted literals + JSX text between tags.
- * Handles nested template expressions `${...}` and regex literals cleanly.
- */
 function extractVisibleChunks(src, rel = "") {
   if (extname(rel) === ".webmanifest") {
     return extractManifestChunks(src);
@@ -383,7 +402,7 @@ function extractVisibleChunks(src, rel = "") {
   }
 
   const ext = extname(rel);
-  if (ext === ".tsx" || ext === ".jsx" || !ext) {
+  if (ext === ".tsx" || ext === ".jsx" || ext === ".astro" || !ext) {
     const jsxRe = />([^<{][^<]*?)</g;
     let m;
     while ((m = jsxRe.exec(stripped))) {
@@ -456,15 +475,13 @@ function scanFile(rel) {
   const src = readFileSync(abs, "utf8");
   const chunks = [...extractVisibleChunks(src, n), ...importedStringValues(n, src)];
   const hits = [];
-  const isWww = n.startsWith("apps/www/");
+  const allowHarness = HARNESS_ALLOWLIST_EXACT.has(n);
   const brandOnly = BRAND_ONLY_FILES.has(n);
-
-  if (isWww && ALLOWLIST_EXACT.has(n)) return [];
 
   for (const chunk of chunks) {
     if (!brandOnly) {
-      const bans = isWww ? [...BANNED, WWW_NEW_ADDRESS] : BANNED;
-      for (const ban of bans) {
+      for (const ban of BANNED) {
+        if (ban.skipHarnessAllowlist && allowHarness) continue;
         if (ban.re.test(chunk.text)) {
           hits.push({
             file: n,
@@ -476,18 +493,16 @@ function scanFile(rel) {
         }
       }
     }
-    if (!isWww) {
-      const brandText = stripAllowlistedLegacyBrand(chunk.text);
-      for (const ban of LEGACY_BRAND_BANS) {
-        if (ban.re.test(brandText)) {
-          hits.push({
-            file: n,
-            line: lineNumberAt(src, chunk.index),
-            id: ban.id,
-            tip: ban.tip,
-            excerpt: chunk.text.replace(/\s+/g, " ").trim().slice(0, 160),
-          });
-        }
+    const brandText = stripAllowlistedLegacyBrand(chunk.text);
+    for (const ban of LEGACY_BRAND_BANS) {
+      if (ban.re.test(brandText)) {
+        hits.push({
+          file: n,
+          line: lineNumberAt(src, chunk.index),
+          id: ban.id,
+          tip: ban.tip,
+          excerpt: chunk.text.replace(/\s+/g, " ").trim().slice(0, 160),
+        });
       }
     }
   }

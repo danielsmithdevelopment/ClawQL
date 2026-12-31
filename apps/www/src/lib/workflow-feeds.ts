@@ -20,14 +20,14 @@ export type WorkflowFeed = {
 export const workflowFeeds: readonly WorkflowFeed[] = [
   {
     slug: 'cloudflare-docs',
-    title: 'Ship docs.clawql.com',
+    title: 'Ship docs.ontologiql.com',
     source: 'Cloudflare docs MCP case study',
-    href: 'https://docs.clawql.com/case-studies/cloudflare-docs-mcp',
+    href: 'https://docs.ontologiql.com/case-studies/cloudflare-docs-mcp',
     steps: [
       {
         kind: 'agent',
         title: 'Agent intent',
-        body: 'Deploy the Next.js docs site to docs.clawql.com on Cloudflare Workers and verify custom-domain routing.',
+        body: 'Deploy the Next.js docs site to docs.ontologiql.com on Cloudflare Workers and verify custom-domain routing.',
       },
       {
         kind: 'tool',
@@ -45,7 +45,7 @@ export const workflowFeeds: readonly WorkflowFeed[] = [
         kind: 'tool',
         tool: 'execute',
         title: 'Attach hostname',
-        body: 'workers.domains.update — bind docs.clawql.com to the clawql-docs Worker with account_id, zone_id, and service name.',
+        body: 'workers.domains.update — bind docs.ontologiql.com to the clawql-docs Worker with account_id, zone_id, and service name.',
       },
       {
         kind: 'result',
@@ -64,7 +64,7 @@ export const workflowFeeds: readonly WorkflowFeed[] = [
     slug: 'openclaw-memory-recall',
     title: 'OpenClaw recalls a Cursor roadmap',
     source: 'OpenClaw + memory_recall case study (June 2026)',
-    href: 'https://docs.clawql.com/case-studies/openclaw-clawql-memory-recall-2026-06',
+    href: 'https://docs.ontologiql.com/case-studies/openclaw-clawql-memory-recall-2026-06',
     steps: [
       {
         kind: 'agent',
@@ -98,7 +98,7 @@ export const workflowFeeds: readonly WorkflowFeed[] = [
     slug: 'vault-github-session',
     title: 'Vault ingest → GitHub → audit',
     source: 'Vault memory + GitHub session case study',
-    href: 'https://docs.clawql.com/case-studies/vault-memory-github-session-2026-04',
+    href: 'https://docs.ontologiql.com/case-studies/vault-memory-github-session-2026-04',
     steps: [
       {
         kind: 'tool',

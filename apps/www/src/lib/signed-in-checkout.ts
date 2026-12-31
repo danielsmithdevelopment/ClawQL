@@ -110,7 +110,7 @@ export class CheckoutOrgChoiceRequiredError extends Error {
   readonly orgs: CheckoutOrgOption[]
 
   constructor(orgs: CheckoutOrgOption[]) {
-    super('Choose a ClawQL organization or start a new company.')
+    super('Choose an Ontologiql organization or start a new company.')
     this.name = 'CheckoutOrgChoiceRequiredError'
     this.orgs = orgs
   }

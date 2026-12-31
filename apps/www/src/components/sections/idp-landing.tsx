@@ -56,7 +56,7 @@ const priceRows = [
     highlight: false,
   },
   {
-    vendor: 'ClawQL IDP',
+    vendor: 'Ontologiql IDP',
     model: 'Hosted pricing is not announced yet',
     cost: hostedPricingCopy.body,
     highlight: true,
@@ -66,7 +66,7 @@ const priceRows = [
 const differentiators = [
   {
     title: 'Cross-reference while you process',
-    body: 'Extraction alone is not enough. ClawQL agents can call your CRM, LOS, and APIs mid-pipeline — match a W-2 to the application, flag a missing schedule, update the deal record — without a separate integration project.',
+    body: 'Extraction alone is not enough. Ontologiql agents can call your CRM, LOS, and APIs mid-pipeline — match a W-2 to the application, flag a missing schedule, update the deal record — without a separate integration project.',
   },
   {
     title: 'Close the VDR loop',
@@ -174,7 +174,7 @@ export function IdpLanding() {
         }
         subheadline={
           <p>
-            ClawQL is the document processing platform that closes the full lifecycle — ingest, convert, OCR, redact,
+            Ontologiql is the document processing platform that closes the full lifecycle — ingest, convert, OCR, redact,
             archive, semantic search, and secure distribution — in a single system, orchestrated by AI agents, at a
             price no incumbent can match.
           </p>
@@ -284,7 +284,7 @@ export function IdpLanding() {
           </table>
         </div>
         <p className="mt-4 text-xs text-mist-500">
-          Enterprise platforms typically require 3–12 months and dedicated implementation teams. ClawQL: one Helm chart,
+          Enterprise platforms typically require 3–12 months and dedicated implementation teams. Ontologiql: one Helm chart,
           hours.
         </p>
       </Section>
@@ -441,7 +441,7 @@ export function IdpLanding() {
 
       <Section
         id="hosted-idp"
-        eyebrow="ClawQL IDP"
+        eyebrow="Ontologiql IDP"
         headline="Hosted pricing is not announced yet"
         subheadline={
           <p>

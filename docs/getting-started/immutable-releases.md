@@ -2,7 +2,7 @@
 
 This guide walks through Layer 0 end to end: parallel workspaces → signed artifacts → IPFS staging → optional Lit/x402 encryption → Arweave permanence → verify and pull.
 
-Vision (why): [Immutable releases](https://docs.clawql.com/vision/immutable-releases) · source [`docs/vision/clawql-hybrid-decentralized-github-alternative.md`](https://docs.clawql.com/vision/immutable-releases)
+Vision (why): [Immutable releases](https://docs.ontologiql.com/vision/immutable-releases) · source [`docs/vision/clawql-hybrid-decentralized-github-alternative.md`](https://docs.ontologiql.com/vision/immutable-releases)
 
 CLI package: [`packages/clawql-release`](https://github.com/danielsmithdevelopment/ClawQL/blob/main/packages/clawql-release/README.md)
 
@@ -33,7 +33,7 @@ Day-to-day collaboration stays on Radicle (primary) with GitHub as a mirror. Off
 npm ci
 npm run build -w clawql-core
 npm run build -w clawql-release
-# binary: npx clawql-release …  or  clawql release …
+# binary: npx clawql-release …  or  ontologiql release …
 ```
 
 Optional tools (used when present):
@@ -85,7 +85,7 @@ clawql-release pull local_<…> --rift
 CLAWQL_RELEASE_DRY_RUN=1 node scripts/release/ci-pipeline-e2e.mjs
 ```
 
-Workflow: [`.github/workflows/clawql-release-pipeline.yml`](https://docs.clawql.com/.github/workflows/clawql-release-pipeline.yml)
+Workflow: [`.github/workflows/clawql-release-pipeline.yml`](https://docs.ontologiql.com/.github/workflows/clawql-release-pipeline.yml)
 
 Dry-run stores live under `.clawql/` (gitignored):
 
@@ -190,7 +190,7 @@ clawql-release pull <arweave-tx-id> --rift
 # Paid bundles: present PAYMENT-SIGNATURE / dry-run receipt; Lit releases the CEK
 ```
 
-`clawql release …` is the same surface via the main ClawQL CLI.
+`ontologiql release …` is the same surface via the main ClawQL CLI.
 
 ---
 
@@ -267,7 +267,7 @@ Every publish writes `releases/<tag>/manifest.json` (schema v0.2) including:
 
 Runtime checks:
 
-- `clawql doctor --smoke` resolves `releases/v{version}/manifest.json` when present
+- `ontologiql doctor --smoke` resolves `releases/v{version}/manifest.json` when present
 - `CLAWQL_RELEASE_MANIFEST=/path/to/manifest.json` verifies at MCP startup (strict with `CLAWQL_RELEASE_MANIFEST_STRICT=1` or production)
 
 Container digests are also verified with cosign separately — see [`docs/security/golden-image-pipeline.md`](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/security/golden-image-pipeline.md).
@@ -299,9 +299,9 @@ Container digests are also verified with cosign separately — see [`docs/securi
 
 ## Related docs
 
-- Vision: [Immutable releases](https://docs.clawql.com/vision/immutable-releases)
+- Vision: [Immutable releases](https://docs.ontologiql.com/vision/immutable-releases)
 - Package README: [`packages/clawql-release/README.md`](https://github.com/danielsmithdevelopment/ClawQL/blob/main/packages/clawql-release/README.md)
 - Golden images: [`docs/security/golden-image-pipeline.md`](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/security/golden-image-pipeline.md)
-- Modularization Layer 0: [`docs/vision/clawql-modularization-v2.md`](https://docs.clawql.com/architecture)
+- Modularization Layer 0: [`docs/vision/clawql-modularization-v2.md`](https://docs.ontologiql.com/architecture)
 
 © Copyright 2026. All rights reserved. · [ClawQL on GitHub](https://github.com/danielsmithdevelopment/ClawQL)

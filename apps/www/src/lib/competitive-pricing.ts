@@ -9,7 +9,7 @@ export const executorBenchmark = {
   name: 'executor.sh',
   href: 'https://executor.sh/',
   positioning: 'executor.sh is a separate product. Hosted pricing is not announced yet. Request access.',
-  pricing: [{ tier: 'ClawQL hosted', price: 'Not announced', includes: 'Request access' }],
+  pricing: [{ tier: 'Ontologiql hosted', price: 'Not announced', includes: 'Request access' }],
   clawqlResponse: {
     tiers: 'Hosted pricing is not announced yet',
     advantage: 'Self-hosting the open source code is free.',

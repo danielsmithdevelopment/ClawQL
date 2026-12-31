@@ -5,9 +5,9 @@ import { pageMetadata } from '@/lib/seo'
 import { site } from '@/lib/site'
 
 export const metadata = pageMetadata({
-  title: 'ClawQL Cloud',
+  title: 'Ontologiql Cloud',
   description:
-    'Managed ClawQL: early-access MCP gateway and IDP hosting, governance included, same Apache 2.0 stack you can self-host. Local WORM on by default; remote durable copies on paid and regulated tiers.',
+    'Managed Ontologiql: early-access MCP gateway and IDP hosting, governance included, same Apache 2.0 stack you can self-host. Local WORM on by default; remote durable copies on paid and regulated tiers.',
   path: '/cloud',
 })
 
@@ -15,7 +15,7 @@ export default function Page() {
   return (
     <DocumentCentered
       id="document"
-      headline="ClawQL Cloud"
+      headline="Ontologiql Cloud"
       subheadline={
         <p>
           Managed hosting for the same stack you can run yourself — early access today, with clear built vs planned
@@ -96,7 +96,7 @@ export default function Page() {
 
       <h2>Models</h2>
       <p>
-        Bring your own keys, stored in the vault. ClawQL never handles model providers&apos; consumer-subscription
+        Bring your own keys, stored in the vault. Ontologiql never handles model providers&apos; consumer-subscription
         credentials. Policy-routed model selection and sovereign inference inside the tenant boundary are available on
         hosted plans or as design where marked on <Link href={site.urls.pricing}>/pricing</Link>.
       </p>

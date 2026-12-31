@@ -8,12 +8,12 @@ const GH = 'https://github.com/danielsmithdevelopment/ClawQL'
 const SQL_GOLD = `${GH}/blob/main/benchmarks/harvey-labs/results/ts-v2/sql-gold-001-025.json`
 const OP_RISK = `${GH}/blob/main/docs/specs/risk/operation-risk-from-spec-v0.1.md`
 const ENTERPRISE_ONTOLOGY = `${GH}/blob/main/docs/architecture/enterprise-ontology.md`
-const DOCS_ONTOLOGY = 'https://docs.clawql.com/architecture/enterprise-ontology'
+const DOCS_ONTOLOGY = 'https://docs.ontologiql.com/architecture/enterprise-ontology'
 
 export const metadata = pageMetadata({
   title: 'Ontology',
   description:
-    "ClawQL's ontology layer: a typed map of entities, relationships, and actions so agents retrieve exactly, enforce policy over types, and keep context small.",
+    "Ontologiql's ontology layer: a typed map of entities, relationships, and actions so agents retrieve exactly, enforce policy over types, and keep context small.",
   path: '/ontology',
 })
 
@@ -24,7 +24,7 @@ export default function Page() {
       headline="Ontology"
       subheadline={
         <p>
-          ClawQL&apos;s ontology layer is the typed map of your world that agents work from — entities, relationships,
+          Ontologiql&apos;s ontology layer is the typed map of your world that agents work from — entities, relationships,
           and actions on a graph you can version and audit.
         </p>
       }
@@ -41,7 +41,7 @@ export default function Page() {
       </p>
 
       <p>
-        Most agent systems give a model a pile of text and a list of tools. ClawQL&apos;s ontology layer gives agents a
+        Most agent systems give a model a pile of text and a list of tools. Ontologiql&apos;s ontology layer gives agents a
         typed model of what exists, how things relate, and what can be done to each. Retrieval, policy, and memory can
         run on that one model — so answers can be exact instead of merely plausible, and rules can hold when a request is
         rephrased.
@@ -67,7 +67,7 @@ export default function Page() {
       <h2>Why it matters</h2>
       <p>
         <strong>Exact answers.</strong> Structured predicates over the ontology database return checkable sets — not
-        near-misses from semantic search alone. Where there is no type, ClawQL falls back rather than inventing a
+        near-misses from semantic search alone. Where there is no type, Ontologiql falls back rather than inventing a
         confident wrong answer.
       </p>
       <p>
@@ -116,7 +116,7 @@ export default function Page() {
         <Link href={ENTERPRISE_ONTOLOGY}>
           <code>docs/architecture/enterprise-ontology.md</code>
         </Link>{' '}
-        · <Link href={DOCS_ONTOLOGY}>docs.clawql.com</Link>. Schema lives in Git; dynamic instances sync with the vault
+        · <Link href={DOCS_ONTOLOGY}>docs.ontologiql.com</Link>. Schema lives in Git; dynamic instances sync with the vault
         / object storage path documented there.
       </p>
     </DocumentCentered>

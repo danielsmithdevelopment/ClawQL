@@ -18,7 +18,7 @@ export function AnalyticsConsentControl() {
   return (
     <p className="mt-4 text-sm/7">
       Marketing-site pageviews (path, referrer, hostname) with a pseudonymous session ID are{' '}
-      <strong>{consented ? 'on' : 'off'}</strong>. Self-hosted ClawQL does not phone home.
+      <strong>{consented ? 'on' : 'off'}</strong>. Self-hosted Ontologiql does not phone home.
       <button
         type="button"
         className="ml-2 underline"

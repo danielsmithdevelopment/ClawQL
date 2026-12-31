@@ -60,12 +60,12 @@ describe('resolveSelfServeCheckoutPlan', () => {
 
 describe('managedConsole', () => {
   it('defaults console origin and login handoff success URL', () => {
-    expect(managedConsoleOrigin({})).toBe('https://cloud.clawql.com')
-    expect(managedConsoleLoginUrl({})).toBe('https://cloud.clawql.com/login?next=%2F')
+    expect(managedConsoleOrigin({})).toBe('https://cloud.ontologiql.com')
+    expect(managedConsoleLoginUrl({})).toBe('https://cloud.ontologiql.com/login?next=%2F')
     expect(checkoutSuccessUrl({})).toBe(
-      'https://cloud.clawql.com/login?next=%2F%3Fcheckout%3Dcomplete',
+      'https://cloud.ontologiql.com/login?next=%2F%3Fcheckout%3Dcomplete',
     )
-    expect(billingPortalReturnUrl({})).toBe('https://cloud.clawql.com/login?next=%2Fsettings')
+    expect(billingPortalReturnUrl({})).toBe('https://cloud.ontologiql.com/login?next=%2Fsettings')
     expect(billingPortalReturnUrl({})).not.toContain('checkout=complete')
   })
 

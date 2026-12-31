@@ -9,7 +9,7 @@ export const insuranceIndustry: Industry = {
   packageName: 'clawql-insurance',
   status: 'planned',
   overview:
-    'Insurance operations span FNOL intake, adjuster reports, policy endorsements, loss runs, and SIU referrals — often across legacy policy admin systems, document portals, and Slack war rooms. clawql-insurance registers claim_extract, policy_analyze, loss_run_reconcile, fraud_flag, payout_validate, and coverage_check on the ClawQL gateway. The same IDP pipeline parses unstructured claim packets; extract_document returns grounded policy limits and injury fields; fraud_flag composes with memory_recall of prior claim patterns. Merkle audit trails (modularization v2.1) anchor claim-processing provenance for carrier compliance teams.',
+    'Insurance operations span FNOL intake, adjuster reports, policy endorsements, loss runs, and SIU referrals — often across legacy policy admin systems, document portals, and Slack war rooms. clawql-insurance registers claim_extract, policy_analyze, loss_run_reconcile, fraud_flag, payout_validate, and coverage_check on the Ontologiql gateway. The same IDP pipeline parses unstructured claim packets; extract_document returns grounded policy limits and injury fields; fraud_flag composes with memory_recall of prior claim patterns. Merkle audit trails (modularization v2.1) anchor claim-processing provenance for carrier compliance teams.',
   painPoints: [
     {
       title: 'FNOL packets are unstructured',
@@ -122,12 +122,12 @@ export const insuranceIndustry: Industry = {
     'Planned ATR scoping for claims adjuster vs SIU agent roles',
   ],
   relatedResources: [
-    { label: 'Modularization v2.1 — clawql-insurance', href: 'https://docs.clawql.com/vision/modularization' },
-    { label: 'Security overview', href: 'https://docs.clawql.com/security' },
-    { label: 'IDP pipeline reference', href: 'https://docs.clawql.com/providers/idp-pipeline' },
+    { label: 'Modularization v2.1 — clawql-insurance', href: 'https://docs.ontologiql.com/vision/modularization' },
+    { label: 'Security overview', href: 'https://docs.ontologiql.com/security' },
+    { label: 'IDP pipeline reference', href: 'https://docs.ontologiql.com/providers/idp-pipeline' },
     { label: 'Argo HITL workflows', href: 'https://github.com/danielsmithdevelopment/ClawQL/tree/main/docs/examples/idp/lending-w2' },
   ],
-  docsHref: 'https://docs.clawql.com/security',
+  docsHref: 'https://docs.ontologiql.com/security',
   disclaimer:
     'Insurance tools are planned — not underwriting or claims-handling advice. State filing and licensing requirements remain the carrier’s responsibility.',
 }

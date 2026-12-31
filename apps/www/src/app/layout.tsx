@@ -26,18 +26,18 @@ import { getSiteOrigin } from '@/lib/site-url'
 import type { Metadata, Viewport } from 'next'
 import './globals.css'
 
-const defaultTitle = 'ClawQL — Agentic Infrastructure for Regulated Industries'
+const defaultTitle = 'Ontologiql — Agentic Infrastructure for Regulated Industries'
 
 export const metadata: Metadata = {
   metadataBase: getSiteOrigin(),
   title: {
     default: defaultTitle,
-    template: '%s · ClawQL',
+    template: '%s · Ontologiql',
   },
   description: site.description,
-  applicationName: 'ClawQL',
-  authors: [{ name: 'ClawQL', url: site.urls.github }],
-  creator: 'ClawQL',
+  applicationName: 'Ontologiql',
+  authors: [{ name: 'Ontologiql', url: site.urls.github }],
+  creator: 'Ontologiql',
   robots: {
     index: true,
     follow: true,
@@ -51,7 +51,7 @@ export const metadata: Metadata = {
   },
   openGraph: {
     type: 'website',
-    siteName: 'ClawQL',
+    siteName: 'Ontologiql',
     locale: 'en_US',
     title: defaultTitle,
     description: site.description,
@@ -96,8 +96,8 @@ export const metadata: Metadata = {
 
 export const viewport: Viewport = {
   themeColor: [
-    { media: '(prefers-color-scheme: light)', color: '#faf8f5' },
-    { media: '(prefers-color-scheme: dark)', color: '#0f1419' },
+    { media: '(prefers-color-scheme: light)', color: '#f3f3f1' },
+    { media: '(prefers-color-scheme: dark)', color: '#131719' },
   ],
   width: 'device-width',
   initialScale: 1,
@@ -237,7 +237,7 @@ export default function RootLayout({
                 </FooterCategory>
               </>
             }
-            fineprint={`© ${new Date().getFullYear()} ClawQL`}
+            fineprint={`© ${new Date().getFullYear()} Ontologiql (built on ClawQL)`}
             socialLinks={
               <>
                 <SocialLink href={site.urls.github} name="GitHub">

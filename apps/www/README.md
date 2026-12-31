@@ -1,10 +1,10 @@
-# clawql.com (`apps/www`)
+# ontologiql.com (`apps/www`)
 
-Marketing site for [ClawQL](https://github.com/danielsmithdevelopment/ClawQL). Live at [clawql.com](https://clawql.com). Docs live in [`apps/docs-astro/`](../docs-astro/) ([docs.clawql.com](https://docs.clawql.com)).
+Marketing site for [Ontologiql](https://github.com/danielsmithdevelopment/ClawQL) (built on ClawQL). Live at [ontologiql.com](https://ontologiql.com). Docs live in [`apps/docs-astro/`](../docs-astro/) ([docs.ontologiql.com](https://docs.ontologiql.com)).
 
 Built with the [Tailwind Plus](https://tailwindcss.com/plus) Oatmeal kit (Tailwind CSS v4 + Elements). Unused kit copies (`pages/`, sibling `components/`) were removed; the Next app is this directory.
 
-**Product console is not this app.** Self-hosted and managed (`cloud.clawql.com`) consoles are TypeScript + shadcn in [`apps/dashboard/`](../dashboard/) — [ADR 0012](../../docs/adr/0012-console-typescript-shadcn.md). Keep Catalyst out of the OSS dashboard.
+**Product console is not this app.** Self-hosted and managed (`cloud.ontologiql.com`) consoles are TypeScript + shadcn in [`apps/dashboard/`](../dashboard/) — [ADR 0012](../../docs/adr/0012-console-typescript-shadcn.md). Keep Catalyst out of the OSS dashboard.
 
 ## Quick start
 
@@ -33,9 +33,9 @@ Open [http://localhost:3000](http://localhost:3000).
 - `src/app/layout.tsx` — Global nav, footer, metadata
 - `src/lib/site.ts` — URLs, install command, shared copy constants
 - `src/components/elements/clawql-logo.tsx` — Brand wordmark
-- `public/brand/clawql-wordmark-light.png` — Navy wordmark for light backgrounds
-- `public/brand/clawql-wordmark-dark.png` — Cream wordmark for dark backgrounds
-- `public/brand/clawql-mark.png` — Orange Q mark used for icons
+- `public/brand/clawql-wordmark-light.png` — Ink wordmark for light backgrounds
+- `public/brand/clawql-wordmark-dark.png` — Gray wordmark for dark backgrounds
+- `public/brand/clawql-mark.png` — Copper mark used for icons
 - `functions/_middleware.ts` — Cloudflare Pages Link headers + markdown negotiation
 
 ## Content model
@@ -53,7 +53,7 @@ npm run build
 
 Next.js **static export** (`output: 'export'`). Production output is `apps/www/out/`.
 
-Signup forms POST to **hello@clawql.com** via [FormSubmit](https://formsubmit.co) when waitlist mode is on. Hosted pricing is not announced yet, so Checkout stays off. Request access at `/signup`. The console login handoff is `NEXT_PUBLIC_CLAWQL_CONSOLE_URL` (default `https://cloud.clawql.com/login?next=/?checkout=complete`). www never writes session cookies — the console sets httpOnly tokens on sign-in. Nav **Sign in** also points at the console.
+Signup forms POST to **hello@ontologiql.com** via [FormSubmit](https://formsubmit.co) when waitlist mode is on. Hosted pricing is not announced yet, so Checkout stays off. Request access at `/signup`. The console login handoff is `NEXT_PUBLIC_CLAWQL_CONSOLE_URL` (default `https://cloud.ontologiql.com/login?next=/?checkout=complete`). www never writes session cookies — the console sets httpOnly tokens on sign-in. Nav **Sign in** also points at the console.
 
 ### Deploy on merge to `main`
 

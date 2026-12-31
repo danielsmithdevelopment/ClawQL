@@ -5,15 +5,15 @@ export const caseStudies = [
     outcome: '~2.28M planning tokens → ~3.4K',
     summary:
       'Agents search 1,099 indexed GitHub operations by intent, then execute list-commits and repos/update — the spec stays in the MCP server, not the chat.',
-    href: 'https://docs.clawql.com/case-studies/github-provider-danielsmithdevelopment-clawql',
+    href: 'https://docs.ontologiql.com/case-studies/github-provider-danielsmithdevelopment-clawql',
   },
   {
     slug: 'cloudflare-docs',
-    title: 'Ship docs.clawql.com via MCP',
+    title: 'Ship docs.ontologiql.com via MCP',
     outcome: 'Control plane + Worker-safe app',
     summary:
-      'Deploy Cloudflare Workers with search/execute for zones and domains — then fix OpenNext fs/runtime issues until docs.clawql.com is reliable.',
-    href: 'https://docs.clawql.com/case-studies/cloudflare-docs-mcp',
+      'Deploy Cloudflare Workers with search/execute for zones and domains — then fix OpenNext fs/runtime issues until docs.ontologiql.com is reliable.',
+    href: 'https://docs.ontologiql.com/case-studies/cloudflare-docs-mcp',
   },
   {
     slug: 'openclaw-memory',
@@ -21,7 +21,7 @@ export const caseStudies = [
     outcome: 'Cross-session vault recall',
     summary:
       'A fresh OpenClaw agent thread calls memory_recall and returns ranked vault notes from earlier Cursor and K8s work — no copy-paste.',
-    href: 'https://docs.clawql.com/case-studies/openclaw-clawql-memory-recall-2026-06',
+    href: 'https://docs.ontologiql.com/case-studies/openclaw-clawql-memory-recall-2026-06',
   },
   {
     slug: 'vault-github',
@@ -29,15 +29,15 @@ export const caseStudies = [
     outcome: 'Vault + GitHub execution loop',
     summary:
       'memory_ingest captures roadmap and vendor analysis; GitHub issues track work; the audit tool ships as the first enterprise vertical slice.',
-    href: 'https://docs.clawql.com/case-studies/vault-memory-github-session-2026-04',
+    href: 'https://docs.ontologiql.com/case-studies/vault-memory-github-session-2026-04',
   },
   {
     slug: 'worker-1102',
     title: 'Debug a production Worker incident',
     outcome: 'MCP + memory_ingest postmortem',
     summary:
-      'When docs.clawql.com hit Cloudflare Error 1102, agents used search/execute against the Cloudflare API and ingested incident notes into the vault.',
-    href: 'https://docs.clawql.com/case-studies/docs-clawql-worker-1102-mcp-memory-2026-04',
+      'When docs.ontologiql.com hit Cloudflare Error 1102, agents used search/execute against the Cloudflare API and ingested incident notes into the vault.',
+    href: 'https://docs.ontologiql.com/case-studies/docs-clawql-worker-1102-mcp-memory-2026-04',
   },
   {
     slug: 'homelab',
@@ -45,13 +45,13 @@ export const caseStudies = [
     outcome: 'errno 49 → documented fix',
     summary:
       'TrueNAS Scale + Mac mini K8s debugging persisted via memory_ingest — recall surfaces SSH and routing fixes in the next session.',
-    href: 'https://docs.clawql.com/case-studies/truenas-scale-corgicave-homelab',
+    href: 'https://docs.ontologiql.com/case-studies/truenas-scale-corgicave-homelab',
   },
 ] as const
 
 export const mcpToolTiers = {
   core: {
-    label: 'ClawQL Core',
+    label: 'Ontologiql Core',
     tagline: 'Always on — no opt-out',
     tools: [
       {
@@ -154,7 +154,7 @@ export const mcpToolTiers = {
 
 export const idpPipelineStages = [
   {
-    vendor: 'ClawQL Archive',
+    vendor: 'Ontologiql Archive',
     role: 'Intake & store',
     detail: 'Upload API lands originals in the native archive; extracted text is stored beside them.',
   },
@@ -179,7 +179,7 @@ export const idpPipelineStages = [
     detail: 'PII redaction, split, and merge before documents enter the archive.',
   },
   {
-    vendor: 'ClawQL Archive Layer',
+    vendor: 'Ontologiql Archive Layer',
     role: 'Managed archive',
     detail:
       'Native filesystem archive with JSON metadata — the default store. Onyx indexes the extracted text.',
@@ -205,7 +205,7 @@ export const multiProviderBenchmark = {
   planningTokensAfter: '~12K',
   percentReduction: '99.9%',
   compressionRatio: '~862×',
-  href: 'https://docs.clawql.com/benchmarks',
+  href: 'https://docs.ontologiql.com/benchmarks',
   workflowHref: 'https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/workflows/workflow-multi-provider.md',
 } as const
 
@@ -227,8 +227,8 @@ export const openBenchMiniFirm = {
   essayUrl: 'https://pragmaticvectors.com/posts/memory-finds-ontology-decides/',
   caption: 'OpenBench mini-firm (B-7.1) — same notes, same model, different retrieval mechanism.',
   rows: [
-    { arm: 'ClawQL on', score: '3/3 (1.0)', found: '5/5', path: 'structured_predicate' },
-    { arm: 'ClawQL off', score: '0/3', found: '0/5', path: 'could not complete' },
+    { arm: 'Ontologiql on', score: '3/3 (1.0)', found: '5/5', path: 'structured_predicate' },
+    { arm: 'Ontologiql off', score: '0/3', found: '0/5', path: 'could not complete' },
     { arm: 'No memory', score: '0/3', found: '0/5', path: 'could not complete' },
   ],
 } as const
@@ -242,11 +242,11 @@ export const protocolFabricSurfaces = {
   plannedNote: 'QR optical channel is planned as the 8th mcp-api-adapter surface — not shipped yet.',
   /** Protocol Fabric section on Streams (Fabric nav collapsed into Streams). */
   pageHref: '/streams#fabric',
-  docsHref: 'https://docs.clawql.com/mcp/protocol-fabric',
-  adapterHref: 'https://docs.clawql.com/mcp/mcp-api-adapter',
+  docsHref: 'https://docs.ontologiql.com/mcp/protocol-fabric',
+  adapterHref: 'https://docs.ontologiql.com/mcp/mcp-api-adapter',
 } as const
 
 export const clawqlTeeSummary = {
-  href: 'https://docs.clawql.com/streams/clawql-tee',
+  href: 'https://docs.ontologiql.com/streams/clawql-tee',
   body: 'For regulated environments where the operator itself cannot be trusted: clawql-tee is specified as a DO-compatible runtime for AMD SEV-SNP, Intel TDX, and AWS Nitro Enclaves. Today only the software-simulated platform ships; hardware adapters are planned. QR optical export is planned — no network path across the boundary when that surface ships.',
 } as const

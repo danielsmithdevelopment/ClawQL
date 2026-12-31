@@ -11,7 +11,7 @@ type Props = {
 
 const { title, description, absoluteTitle } = Astro.props
 const origin = getSiteOrigin()
-const pageTitle = absoluteTitle ?? `${title} - ClawQL`
+const pageTitle = absoluteTitle ?? `${title} - Ontologiql`
 const canonical = new URL(Astro.url.pathname, origin).toString()
 ---
 
@@ -23,9 +23,9 @@ const canonical = new URL(Astro.url.pathname, origin).toString()
     <title>{pageTitle}</title>
     <meta name="description" content={description} />
     <link rel="canonical" href={canonical} />
-    <meta name="application-name" content="ClawQL" />
+    <meta name="application-name" content="Ontologiql" />
     <meta property="og:type" content="website" />
-    <meta property="og:site_name" content="ClawQL" />
+    <meta property="og:site_name" content="Ontologiql" />
     <meta property="og:title" content={pageTitle} />
     <meta property="og:description" content={description} />
     <meta property="og:url" content={canonical} />
@@ -40,12 +40,12 @@ const canonical = new URL(Astro.url.pathname, origin).toString()
     <link rel="sitemap" href="/sitemap-index.xml" />
     <meta
       name="theme-color"
-      content="#faf8f5"
+      content="#f3f3f1"
       media="(prefers-color-scheme: light)"
     />
     <meta
       name="theme-color"
-      content="#0f1419"
+      content="#131719"
       media="(prefers-color-scheme: dark)"
     />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -72,18 +72,14 @@ const canonical = new URL(Astro.url.pathname, origin).toString()
         <a
           href="/"
           class="inline-flex items-center gap-2 no-underline"
-          aria-label="ClawQL home"
+          aria-label="Ontologiql home"
         >
-          {/* Soft-matted from originals: white plate removed, Q glow stripped; @2x for retina.
-              Raw JPGs can't drop in as-is — both have opaque white backgrounds, and the
-              dark JPG is cream-on-white (near-invisible ink) so dark UI uses cream recolor
-              of the light master. Originals kept as *-original.jpg / *.jpg for provenance. */}
           <img
             src="/brand/clawql-wordmark-light.png"
             srcset="/brand/clawql-wordmark-light.png 1x, /brand/clawql-wordmark-light@2x.png 2x"
             alt={site.name}
-            width="146"
-            height="50"
+            width="426"
+            height="105"
             class="h-11 w-auto dark:hidden"
             decoding="async"
           />
@@ -91,8 +87,8 @@ const canonical = new URL(Astro.url.pathname, origin).toString()
             src="/brand/clawql-wordmark-dark.png"
             srcset="/brand/clawql-wordmark-dark.png 1x, /brand/clawql-wordmark-dark@2x.png 2x"
             alt={site.name}
-            width="146"
-            height="50"
+            width="426"
+            height="105"
             class="hidden h-11 w-auto dark:block"
             decoding="async"
           />
@@ -103,7 +99,7 @@ const canonical = new URL(Astro.url.pathname, origin).toString()
         </a>
         <div class="flex items-center gap-4 font-sans text-sm">
           <a href={site.marketing} class="no-underline hover:underline"
-            >clawql.com</a
+            >ontologiql.com</a
           >
           <a
             href={site.github}
@@ -129,7 +125,7 @@ const canonical = new URL(Astro.url.pathname, origin).toString()
       class="docs-chrome border-t border-zinc-900/10 py-8 text-center font-sans text-sm text-zinc-500 dark:border-claw-graph/40"
     >
       <p>
-        © {new Date().getFullYear()} ClawQL · Static Astro docs (ADR 0018) ·
+        © {new Date().getFullYear()} Ontologiql (built on ClawQL) · Static Astro docs (ADR 0018) ·
         <a
           href={site.github}
           class="no-underline hover:underline"

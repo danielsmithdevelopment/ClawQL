@@ -5,12 +5,12 @@ export const surveillanceIndustry: Industry = {
   name: 'Surveillance',
   headline: 'The audit layer that makes camera footage trustworthy as evidence.',
   subheadline:
-    "ClawQL's surveillance vertical (clawql-surveillance) composes hardware attestation receipt, Merkle-chained WORM audit logging, external Arweave anchoring, and mandatory case number enforcement into a single audit layer for surveillance camera vendors — so footage can be independently authenticated under FRE 901 and equivalent state rules, officer access is permanently and immutably recorded, and the chain of custody survives independent scrutiny in court.",
+    "Ontologiql's surveillance vertical (clawql-surveillance) composes hardware attestation receipt, Merkle-chained WORM audit logging, external Arweave anchoring, and mandatory case number enforcement into a single audit layer for surveillance camera vendors — so footage can be independently authenticated under FRE 901 and equivalent state rules, officer access is permanently and immutably recorded, and the chain of custody survives independent scrutiny in court.",
   packageName: 'clawql-surveillance',
   status: 'partial',
   statusLabel: 'Audit infrastructure available · hardware attestation per vendor',
   heroEyebrow: 'Cryptographic chain of custody · independently verifiable · mandatory access enforcement',
-  overviewHeadline: 'ClawQL for surveillance camera vendors',
+  overviewHeadline: 'Ontologiql for surveillance camera vendors',
   overview:
     'Courts are beginning to ask a question that no major surveillance camera vendor can currently answer: how do you know this footage is what the camera originally recorded, unaltered? The authentication gap is structural. No major vendor publicly documents cryptographic hashing of footage within camera hardware at capture, Merkle-chained audit logs, external immutable anchoring of chain of custody records, or mandatory case number enforcement on queries. This means footage authentication depends on vendor assertion rather than independently verifiable mathematical proof — a standard that FRE 901(b)(9) and Daubert scrutiny are beginning to expose. The practical consequences are compounding. Active federal litigation is establishing authentication standards at the circuit level. Public defenders equipped with Daubert motions citing the industry\'s documented ~10% misidentification error rate are challenging footage reliability in volume. Cities are writing cryptographic integrity requirements into new RFPs after reviewing the model contract language published at github.com/danielsmithdevelopment/surveillance-evidence-integrity. Contracts are being lost not on price or features but on the inability to answer a chain of custody question that the market is now asking. clawql-surveillance gives camera vendors the audit infrastructure to answer that question — and to sign the contract language that wins the next procurement cycle. The framing that works: body cameras became a trust multiplier for law enforcement not because they surveilled officers, but because they made evidence trustworthy and protected good officers from false accusations. The same logic applies here. Cryptographic chain of custody serves defendants who need to challenge unreliable evidence, officers who need their legitimate work to be unimpeachable in court, and agencies that need to demonstrate their surveillance programs meet the standards courts and cities are moving toward. The audit layer protects everyone except the people misusing access — and that is the point.',
   marketHeadline: 'The gap the market is moving to close',
@@ -37,7 +37,7 @@ export const surveillanceIndustry: Industry = {
         {
           system: 'clawql-surveillance',
           role: 'Receive attestation, build Merkle chain, anchor externally, enforce access',
-          provider: 'ClawQL',
+          provider: 'Ontologiql',
         },
         {
           system: 'Contracting agency',
@@ -61,7 +61,7 @@ export const surveillanceIndustry: Industry = {
   ],
   painPointsHeadline: 'Problems clawql-surveillance solves',
   painPointsSubheadline:
-    "These are the specific gaps the clawql-surveillance vertical targets — on top of ClawQL Core WORM audit, Arweave anchoring, access enforcement, and the supply chain signing infrastructure from clawql-release.",
+    "These are the specific gaps the clawql-surveillance vertical targets — on top of Ontologiql Core WORM audit, Arweave anchoring, access enforcement, and the supply chain signing infrastructure from clawql-release.",
   painPoints: [
     {
       title: 'Footage authentication depends on vendor assertion',
@@ -87,7 +87,7 @@ export const surveillanceIndustry: Industry = {
   platformSubheadline:
     'Every vertical package composes these horizontal layers — security, audit, and supply chain integrity.',
   platformCapabilities: [
-    'WORM forensic audit — Merkle-chained, hash-linked, independently verifiable; same architecture as ClawQL\'s inference audit trail',
+    'WORM forensic audit — Merkle-chained, hash-linked, independently verifiable; same architecture as Ontologiql\'s inference audit trail',
     'Arweave anchoring — external immutable anchoring of Merkle roots; publicly verifiable by any party with the transaction ID; under $1/day for an entire camera network',
     'Supply chain signing — Cosign-signed images, CycloneDX SBOM, startup hash verification via clawql-release; the audit infrastructure itself is verifiable',
     'Mandatory access enforcement — case number required on all queries; federal agency access logged with the same specificity as local agency access; unauthorized access blocked and permanently recorded',
@@ -192,9 +192,9 @@ export const surveillanceIndustry: Industry = {
   ],
   complianceHeadline: 'Built for the standards courts are moving toward',
   compliance: [
-    'WORM Merkle audit trail — same architecture as ClawQL\'s inference and payment audit logs; independently verifiable; chain integrity verifiable by clawql surveillance audit verify',
+    'WORM Merkle audit trail — same architecture as Ontologiql\'s inference and payment audit logs; independently verifiable; chain integrity verifiable by ontologiql surveillance audit verify',
     'External immutable anchoring — Arweave transaction IDs are permanent and publicly accessible without vendor cooperation; anchoring cost is under $1/day for most deployments',
-    'Supply chain integrity — clawql-surveillance images are Cosign-signed with CycloneDX SBOM; startup hash verification via clawql doctor --smoke; the audit infrastructure\'s own provenance is verifiable',
+    'Supply chain integrity — clawql-surveillance images are Cosign-signed with CycloneDX SBOM; startup hash verification via ontologiql doctor --smoke; the audit infrastructure\'s own provenance is verifiable',
     'Mandatory enforcement architecture — case number blocking and unauthorized agency blocking are structural controls, not policy recommendations; they cannot be disabled without a configuration change that itself generates an audit event',
     'Public verification endpoint — GET /surveillance/verify/:arweave_tx_id requires no authentication; designed for use by any party without vendor involvement',
     'Self-hosted option — keeps footage and audit logs on agency or vendor infrastructure; Arweave anchoring is the only external dependency required',
@@ -202,7 +202,7 @@ export const surveillanceIndustry: Industry = {
   relatedResources: [
     {
       label: 'clawql-surveillance specification',
-      href: 'https://docs.clawql.com/surveillance/clawql-surveillance',
+      href: 'https://docs.ontologiql.com/surveillance/clawql-surveillance',
     },
     {
       label: 'Model contract language',
@@ -222,25 +222,25 @@ export const surveillanceIndustry: Industry = {
     },
     {
       label: 'WORM forensic audit reference',
-      href: 'https://docs.clawql.com/security/audit-trail',
+      href: 'https://docs.ontologiql.com/security/audit-trail',
     },
     {
       label: 'Immutable releases — Arweave',
-      href: 'https://docs.clawql.com/getting-started/immutable-releases',
+      href: 'https://docs.ontologiql.com/getting-started/immutable-releases',
     },
     {
       label: 'Modularization v2.1',
-      href: 'https://docs.clawql.com/vision/modularization',
+      href: 'https://docs.ontologiql.com/vision/modularization',
     },
   ],
-  docsHref: 'https://docs.clawql.com/surveillance/clawql-surveillance',
+  docsHref: 'https://docs.ontologiql.com/surveillance/clawql-surveillance',
   disclaimer:
     'clawql-surveillance is infrastructure for camera vendors and integrators. It does not operate cameras, collect footage, or provide law enforcement services. The audit architecture described here is designed to protect defendants, officers, and contracting agencies equally — the same controls that authenticate footage also make unauthorized access impossible to hide.',
-  ctaHeadline: 'Ready to demo ClawQL for surveillance?',
+  ctaHeadline: 'Ready to demo Ontologiql for surveillance?',
   ctaSubheadline:
     'Read the technical specification, or contact us about vendor integration. Domain tools and a compose stack are planned; hardware attestation integration is scoped per camera vendor.',
-  ctaSecondaryHref: 'https://docs.clawql.com/surveillance/clawql-surveillance',
+  ctaSecondaryHref: 'https://docs.ontologiql.com/surveillance/clawql-surveillance',
   ctaSecondaryLabel: 'Technical specification',
   closingNote:
-    'clawql-surveillance provides audit infrastructure. It does not operate surveillance cameras or provide law enforcement services. Camera vendors integrate their hardware; agencies configure access policy; ClawQL provides the immutable record of what happened.',
+    'clawql-surveillance provides audit infrastructure. It does not operate surveillance cameras or provide law enforcement services. Camera vendors integrate their hardware; agencies configure access policy; Ontologiql provides the immutable record of what happened.',
 }

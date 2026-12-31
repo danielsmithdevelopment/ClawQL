@@ -145,7 +145,7 @@ export function getMcpServerCard(origin = getSiteOriginString()): Record<string,
     version: '8.0.0',
     description:
       'Agentic Gateway / Protocol Fabric MCP server — search, execute, skills, vault memory, and optional automation/IDP over an empty-by-default provider catalog. Run locally with npx -p clawql-mcp clawql-mcp-http (Streamable HTTP at /mcp).',
-    title: 'ClawQL',
+    title: 'Ontologiql',
     websiteUrl: origin,
     repository: {
       type: 'git',
@@ -208,7 +208,7 @@ export function getOAuthProtectedResourceMetadata(origin = getSiteOriginString()
     authorization_servers: [String(oidc.issuer)],
     scopes_supported: oidc.scopes_supported,
     bearer_methods_supported: ['header'],
-    resource_name: 'ClawQL',
+    resource_name: 'Ontologiql',
     resource_documentation: `${docs}/spec-configuration`,
   }
 }
@@ -217,14 +217,14 @@ export function getA2aAgentCard(origin = getSiteOriginString()): Record<string, 
   const docs = site.urls.docs.replace(/\/$/, '')
 
   return {
-    name: 'ClawQL',
+    name: 'Ontologiql',
     description:
-      'ClawQL provides the Agentic Gateway as the Foundational Platform for Auditable Production AI — Regional Hubs, Dedicated Virtual Gateways, Edge swarm, and agentic commerce discovery.',
+      'Ontologiql provides the Agentic Gateway as the Foundational Platform for Auditable Production AI — Regional Hubs, Dedicated Virtual Gateways, Edge swarm, and agentic commerce discovery.',
     version: '8.0.0',
     // Discovery URL for the agent card surface — not a Streamable HTTP MCP endpoint.
     url: `${docs}/getting-started`,
     provider: {
-      organization: 'ClawQL',
+      organization: 'Ontologiql',
       url: origin,
     },
     capabilities: {
@@ -234,7 +234,7 @@ export function getA2aAgentCard(origin = getSiteOriginString()): Record<string, 
         {
           uri: 'https://github.com/google-agentic-commerce/ap2/tree/v0.1',
           description:
-            'ClawQL marketing-site commerce discovery — merchant role; live adapters on self-hosted ClawQL / docs stubs.',
+            'Ontologiql marketing-site commerce discovery — merchant role; live adapters on self-hosted Ontologiql / docs stubs.',
           params: { roles: ['merchant'] },
         },
       ],
@@ -280,7 +280,7 @@ export function getAgentSkillsIndex(origin = getSiteOriginString()): Record<stri
       {
         name: 'clawql-search-workflows',
         type: 'skill-md',
-        description: 'Use ClawQL search to discover correct operationIds before execute calls.',
+        description: 'Use Ontologiql search to discover correct operationIds before execute calls.',
         url: `${docs}/.well-known/agent-skills/clawql-search-workflows/SKILL.md`,
       },
       {
@@ -306,13 +306,13 @@ export function buildAuthMd(origin = getSiteOriginString()): string {
 
 Agent authentication and registration discovery for **${origin}**.
 
-ClawQL is an MCP platform. **Self-host Streamable HTTP** with \`npx -p clawql-mcp clawql-mcp-http\` (path \`/mcp\`, OAuth + RFC 9728 when enabled). This marketing site publishes discovery metadata (server card, OAuth well-known stubs). A public hosted MCP URL is advertised in the server card **only** when \`NEXT_PUBLIC_MCP_STREAMABLE_HTTP_URL\` is set at build time — do not assume \`${docs}/mcp\` speaks MCP (docs are HTML).
+Ontologiql is an MCP platform. **Self-host Streamable HTTP** with \`npx -p clawql-mcp clawql-mcp-http\` (path \`/mcp\`, OAuth + RFC 9728 when enabled). This marketing site publishes discovery metadata (server card, OAuth well-known stubs). A public hosted MCP URL is advertised in the server card **only** when \`NEXT_PUBLIC_MCP_STREAMABLE_HTTP_URL\` is set at build time — do not assume \`${docs}/mcp\` speaks MCP (docs are HTML).
 
 MCP docs: [${docs}/mcp/mcp-tools](${docs}/mcp/mcp-tools) · Getting started: [${docs}/getting-started](${docs}/getting-started)
 
 ## Audience
 
-- Software agents connecting to ClawQL MCP tools (\`search\`, \`execute\`, \`memory_*\`, optional IDP tools).
+- Software agents connecting to Ontologiql MCP tools (\`search\`, \`execute\`, \`memory_*\`, optional IDP tools).
 - Human operators provisioning API tokens for upstream providers (Google, Cloudflare, GitHub, etc.).
 
 ## OAuth Protected Resource
@@ -329,7 +329,7 @@ MCP docs: [${docs}/mcp/mcp-tools](${docs}/mcp/mcp-tools) · Getting started: [${
 
 ## Agent registration
 
-Hosted ClawQL accounts: Hosted pricing is not announced yet. Request access at [${origin}/signup/](${origin}/signup/). Self-hosted operators run \`npx clawql-mcp\` (or a local install) and configure MCP in Cursor, Claude, or other MCP clients — see [${docs}/getting-started](${docs}/getting-started).
+Hosted Ontologiql accounts: Hosted pricing is not announced yet. Request access at [${origin}/signup/](${origin}/signup/). Self-hosted operators run \`npx clawql-mcp\` (or a local install) and configure MCP in Cursor, Claude, or other MCP clients — see [${docs}/getting-started](${docs}/getting-started).
 
 \`\`\`json
 {
@@ -364,7 +364,7 @@ Hosted ClawQL accounts: Hosted pricing is not announced yet. Request access at [
 export function buildHomeMarkdown(origin = getSiteOriginString()): string {
   const docs = site.urls.docs.replace(/\/$/, '')
 
-  return `# ClawQL — MCP for API discovery and execution
+  return `# Ontologiql — MCP for API discovery and execution
 
 ${site.description}
 
@@ -388,7 +388,7 @@ ${site.installCommand}
 
 ## MCP tool tiers
 
-ClawQL exposes tiered MCP tools (search, execute, memory, optional IDP and enterprise modules). See the homepage sections **Tools**, **Workflows**, **IDP**, and **Security** for the full marketing overview.
+Ontologiql exposes tiered MCP tools (search, execute, memory, optional IDP and enterprise modules). See the homepage sections **Tools**, **Workflows**, **IDP**, and **Security** for the full marketing overview.
 
 ## Agent discovery on this site
 
@@ -408,24 +408,24 @@ export function getAgentMarkdownMap(origin = getSiteOriginString()): Record<stri
   return {
     '/': buildHomeMarkdown(origin),
     '/pricing': `# Pricing\n\nClawQL pricing — self-host free on Apache 2.0 or request early access for managed hosting.\n\nSee ${origin}/pricing/ for tier details.`,
-    '/about': `# About ClawQL\n\nClawQL provides the Agentic Gateway as the Foundational Platform for Auditable Production AI.\n\nSee ${origin}/about/ for mission and ecosystem overview.`,
+    '/about': `# About Ontologiql\n\nClawQL provides the Agentic Gateway as the Foundational Platform for Auditable Production AI.\n\nSee ${origin}/about/ for mission and ecosystem overview.`,
     '/signup': `# Sign up\n\nRequest early access (managed waitlist) or self-host free.\n\n${origin}/signup/`,
     '/privacy-policy': `# Privacy Policy\n\nSee ${origin}/privacy-policy/ for the full policy.`,
 
     '/industries': `# Industries\n\nVertical workflows for lending, real estate, surveillance, government, healthcare, legal, insurance, and education.\n\n${origin}/industries/`,
     '/idp': `# Intelligent Document Processing\n\nClawQL IDP — full document lifecycle (ingest → VDR). Hosted pricing is not announced yet. Request access. Helm deploy or request early access.\n\nSee ${origin}/idp/.`,
     '/agents': `# Agentic Platform\n\nClawQL agents decide when to act, enumerate institutional knowledge exactly, scaffold their own browser interfaces via /mcp-ui, and prove everything on a WORM trail. Streams + ontology structured recall + clawql-tee.\n\nSee ${origin}/agents/.\n\nSpecs: ${docs}/streams/clawql-streams · ${docs}/mcp/mcp-ui · ${docs}/streams/clawql-tee`,
-    '/streams': `# ClawQL Streams\n\nEvent-driven autonomous agents with WORM audit and Protocol Fabric (Core + mcp-api-adapter) — Durable Object / K8s scale. Fabric section: ${origin}/streams/#fabric\n\nSee ${origin}/streams/.\n\nSpecs: ${docs}/streams/clawql-streams · ${docs}/streams/clawql-durable-objects · ${docs}/mcp/protocol-fabric`,
-    '/security': `# ClawQL Security\n\nDefense-in-depth stack: supply chain, model weights, identity, tool-call gate (Panguard/ATR), information-flow, containment, redaction, detect & respond, WORM audit, optional hardware TEE.\n\nSee ${origin}/security/.\n\nDocs: ${docs}/security`,
+    '/streams': `# Ontologiql Streams\n\nEvent-driven autonomous agents with WORM audit and Protocol Fabric (Core + mcp-api-adapter) — Durable Object / K8s scale. Fabric section: ${origin}/streams/#fabric\n\nSee ${origin}/streams/.\n\nSpecs: ${docs}/streams/clawql-streams · ${docs}/streams/clawql-durable-objects · ${docs}/mcp/protocol-fabric`,
+    '/security': `# Ontologiql Security\n\nDefense-in-depth stack: supply chain, model weights, identity, tool-call gate (Panguard/ATR), information-flow, containment, redaction, detect & respond, WORM audit, optional hardware TEE.\n\nSee ${origin}/security/.\n\nDocs: ${docs}/security`,
     '/durability': `# Durability\n\nCrash durability narrative with lab evidence. See ${origin}/durability/.\n\nBenchmarks: ${origin}/benchmarks/#durability`,
     '/governance': `# Governance\n\nOutside-the-agent controls for tool calls — classify, check, approve, inject credentials, execute, label, audit. Panguard ATR opt-in on standard; forced under regulated.\n\nSee ${origin}/governance/.`,
     '/ontology': `# Ontology\n\nClawQL's ontology layer — typed entities, relationships, and actions on a graph for exact retrieval and type-scoped policy.\n\nSee ${origin}/ontology/.\n\nArchitecture: ${docs}/architecture/enterprise-ontology`,
     '/data-handling': `# How we handle your data\n\nPractical data-handling narrative for self-host and managed Cloud. Pairs with ${origin}/privacy-policy/.\n\nSee ${origin}/data-handling/.`,
-    '/cloud': `# ClawQL Cloud\n\nManaged hosting early access — MCP gateway + IDP today; durable agents and dedicated isolation planned. Local WORM on by default; remote durable on paid / regulated.\n\nSee ${origin}/cloud/.`,
+    '/cloud': `# Ontologiql Cloud\n\nManaged hosting early access — MCP gateway + IDP today; durable agents and dedicated isolation planned. Local WORM on by default; remote durable on paid / regulated.\n\nSee ${origin}/cloud/.`,
     '/integrations': `# Integrations\n\nMCP clients, opt-in providers, IDP, inference, and ops hooks — honest statuses.\n\nSee ${origin}/integrations/.`,
     '/inference': `# Inference\n\nOpenAI-compatible /v1 control plane with OpenRouter or BYOK, policy, cache, and audit lineage.\n\nSee ${origin}/inference/.\n\nDocs: ${docs}/getting-started/inference`,
     '/enterprise': `# Enterprise\n\nRegulated-buyer overview — self-host, Cloud early access, regulated profile. No FedRAMP / SOC 2 Type II report claimed.\n\nSee ${origin}/enterprise/.`,
-    '/demo/cost-plus-drugs': `# Cost Plus Drugs × ClawQL demo\n\nIndependent ClawQL governance demo (not affiliated with or endorsed by Cost Plus Drugs). Federates their public pricing MCP for reads, parks mock refill writes for digest-bound human approval, BAA-aware PHI routing, ~950× token compaction vs full catalog, and hash-chained audit. Not medical advice; mock orders only.\n\nSee ${origin}/demo/cost-plus-drugs/.\n\nExample: https://github.com/danielsmithdevelopment/ClawQL/tree/main/docs/examples/cost-plus-drugs-governance`,
+    '/demo/cost-plus-drugs': `# Cost Plus Drugs × Ontologiql demo\n\nIndependent Ontologiql governance demo (not affiliated with or endorsed by Cost Plus Drugs). Federates their public pricing MCP for reads, parks mock refill writes for digest-bound human approval, BAA-aware PHI routing, ~950× token compaction vs full catalog, and hash-chained audit. Not medical advice; mock orders only.\n\nSee ${origin}/demo/cost-plus-drugs/.\n\nExample: https://github.com/danielsmithdevelopment/ClawQL/tree/main/docs/examples/cost-plus-drugs-governance`,
   }
 }
 

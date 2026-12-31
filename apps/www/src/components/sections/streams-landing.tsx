@@ -25,7 +25,7 @@ const modes = [
   },
   {
     name: 'Autonomous',
-    detail: 'A significance filter escalates only what matters into a full agent session with ClawQL tools and budget.',
+    detail: 'A significance filter escalates only what matters into a full agent session with Ontologiql tools and budget.',
   },
 ] as const
 
@@ -103,7 +103,7 @@ export function StreamsLanding() {
         <div className="streams-hero__content mx-auto w-full max-w-7xl px-6 sm:px-8">
           <div className="max-w-3xl">
             <h1 id="streams-brand" className="streams-brand">
-              <span>ClawQL</span>
+              <span>Ontologiql</span>
               Streams
             </h1>
             <p className="streams-hero__headline">
@@ -154,7 +154,7 @@ export function StreamsLanding() {
         headline="Anything in. Anything out. Events on the bus."
         subheadline={
           <p>
-            Protocol Fabric is the event-driven integration layer Streams builds on. ClawQL Core turns any API — or a
+            Protocol Fabric is the event-driven integration layer Streams builds on. Ontologiql Core turns any API — or a
             page&apos;s own WebMCP tools — into MCP. <Link href={ADAPTER_DOCS}>mcp-api-adapter</Link> turns MCP back
             into OpenAPI, GraphQL, gRPC, CLI, WebSocket, or <code className="font-mono text-[0.9em]">/mcp-ui</code> (
             {protocolFabricSurfaces.shippedCount} surfaces shipped). NATS JetStream wraps the fabric so the bus can act
@@ -178,14 +178,14 @@ export function StreamsLanding() {
             <source type="image/webp" srcSet="/streams/clawql-streams-architecture.webp" />
             <img
               src="/streams/clawql-streams-architecture.png"
-              alt="ClawQL Streams architecture — Event Stream into ClawQL Core + mcp-api-adapter + NATS JetStream; API sources including WebMCP on the left, transport layers including HTMX / MCP-UI on the right, WORM audit and RTP finetune exports below"
+              alt="Ontologiql Streams architecture — Event Stream into Ontologiql Core + mcp-api-adapter + NATS JetStream; API sources including WebMCP on the left, transport layers including HTMX / MCP-UI on the right, WORM audit and RTP finetune exports below"
               width={1400}
               height={933}
               loading="lazy"
               decoding="async"
             />
           </picture>
-          <figcaption>ClawQL Streams — Protocol Fabric plus the event loop</figcaption>
+          <figcaption>Ontologiql Streams — Protocol Fabric plus the event loop</figcaption>
         </figure>
         <p className="streams-mode__detail mt-10 max-w-2xl">
           ESB lesson, agent era: N×M protocol integrations collapse to N+M. Streams is how the fabric reacts to
@@ -241,20 +241,20 @@ export function StreamsLanding() {
         subheadline={
           <p>
             Stripe Minions, Anthropic Managed Agents, and OpenAI Agents SDK all implement event → context → reason →
-            tools → audit. ClawQL Streams is that pattern with operator-owned infrastructure.
+            tools → audit. Ontologiql Streams is that pattern with operator-owned infrastructure.
           </p>
         }
       >
         <div className="-mx-6 overflow-x-auto px-6 sm:mx-0 sm:px-0">
           <table className="streams-compare min-w-[44rem]">
-            <caption>ClawQL Streams compared to managed agent runtimes</caption>
+            <caption>Ontologiql Streams compared to managed agent runtimes</caption>
             <thead>
               <tr>
                 <th scope="col">Capability</th>
                 <th scope="col">Stripe Minions</th>
                 <th scope="col">Managed Agents</th>
                 <th scope="col">Agents SDK</th>
-                <th scope="col">ClawQL Streams</th>
+                <th scope="col">Ontologiql Streams</th>
               </tr>
             </thead>
             <tbody>
@@ -276,7 +276,7 @@ export function StreamsLanding() {
         id="specs"
         className="streams-section-band"
         eyebrow="Specifications"
-        headline="Specs and Lab 5b evidence on docs.clawql.com"
+        headline="Specs and Lab 5b evidence on docs.ontologiql.com"
         subheadline={
           <p>
             Lab 5b (celld + CoreToolsDO path) ships today as an opt-in coordination layer over packages you already
@@ -287,14 +287,14 @@ export function StreamsLanding() {
       >
         <ul className="streams-spec-list">
           <li>
-            <Link href={STREAMS_SPEC}>ClawQL Streams specification</Link> — event loop, delivery modes, significance
+            <Link href={STREAMS_SPEC}>Ontologiql Streams specification</Link> — event loop, delivery modes, significance
             filters, training emission
           </li>
           <li>
-            <Link href={DO_SPEC}>ClawQL Durable Objects</Link> — SubscriptionDO, AgentSessionDO, sidecars, K8s parity
+            <Link href={DO_SPEC}>Ontologiql Durable Objects</Link> — SubscriptionDO, AgentSessionDO, sidecars, K8s parity
           </li>
           <li>
-            <Link href={CELLD_SPEC}>ClawQL celld integration</Link> — self-hosted DO runtime, LTX WORM trail, fleet
+            <Link href={CELLD_SPEC}>Ontologiql celld integration</Link> — self-hosted DO runtime, LTX WORM trail, fleet
             deploy
           </li>
           <li>

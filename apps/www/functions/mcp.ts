@@ -15,17 +15,17 @@ const TOOLS = [
   {
     name: 'clawql_install',
     description:
-      'Return official ClawQL MCP install commands (stdio CLI and Streamable HTTP self-host).',
+      'Return official Ontologiql MCP install commands (stdio CLI and Streamable HTTP self-host, built on clawql-mcp).',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
     name: 'clawql_docs_index',
-    description: 'Return canonical ClawQL documentation and discovery URLs for agents.',
+    description: 'Return canonical Ontologiql documentation and discovery URLs for agents.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
     name: 'clawql_llms_txt',
-    description: 'Fetch https://clawql.com/llms.txt (agent site index).',
+    description: 'Fetch https://ontologiql.com/llms.txt (agent site index).',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
 ] as const
@@ -47,14 +47,15 @@ async function callTool(name: string): Promise<{ content: Array<{ type: string; 
         {
           type: 'text',
           text: [
-            '# ClawQL MCP install',
+            '# Ontologiql MCP install',
             '',
             'stdio: `npx clawql-mcp`',
             'HTTP: `npx -p clawql-mcp clawql-mcp-http` (path `/mcp`)',
-            'Shell: `curl -fsSL https://clawql.com/install | bash`',
+            'CLI: `npm install -g clawql-mcp && ontologiql onboard`',
+            'Shell: `curl -fsSL https://ontologiql.com/install | bash`',
             'npm: https://www.npmjs.com/package/clawql-mcp',
             '',
-            'This public endpoint (`https://clawql.com/mcp`) is a discovery MCP only.',
+            'This public endpoint (`https://ontologiql.com/mcp`) is a discovery MCP only.',
           ].join('\n'),
         },
       ],
@@ -66,23 +67,23 @@ async function callTool(name: string): Promise<{ content: Array<{ type: string; 
         {
           type: 'text',
           text: [
-            'docs: https://docs.clawql.com',
-            'getting-started: https://docs.clawql.com/getting-started',
-            'mcp-tools: https://docs.clawql.com/mcp/mcp-tools',
-            'openapi: https://docs.clawql.com/openapi.json',
-            'server-card: https://clawql.com/.well-known/mcp/server-card.json',
-            'server.json: https://clawql.com/.well-known/mcp/server.json',
-            'ard: https://clawql.com/.well-known/ard.json',
-            'auth.md: https://clawql.com/auth.md',
-            'pricing.md: https://clawql.com/pricing.md',
-            'contact: https://clawql.com/contact/',
+            'docs: https://docs.ontologiql.com',
+            'getting-started: https://docs.ontologiql.com/getting-started',
+            'mcp-tools: https://docs.ontologiql.com/mcp/mcp-tools',
+            'openapi: https://docs.ontologiql.com/openapi.json',
+            'server-card: https://ontologiql.com/.well-known/mcp/server-card.json',
+            'server.json: https://ontologiql.com/.well-known/mcp/server.json',
+            'ard: https://ontologiql.com/.well-known/ard.json',
+            'auth.md: https://ontologiql.com/auth.md',
+            'pricing.md: https://ontologiql.com/pricing.md',
+            'contact: https://ontologiql.com/contact/',
           ].join('\n'),
         },
       ],
     }
   }
   if (name === 'clawql_llms_txt') {
-    const res = await fetch('https://clawql.com/llms.txt')
+    const res = await fetch('https://ontologiql.com/llms.txt')
     const text = res.ok ? await res.text() : `Failed to fetch llms.txt (${res.status})`
     return { content: [{ type: 'text', text }] }
   }
@@ -147,7 +148,7 @@ export async function onRequest(context: { request: Request }) {
         version: SERVER_INFO.version,
         transport: 'streamable-http',
         protocolVersion: PROTOCOL_VERSION,
-        documentation: 'https://docs.clawql.com/mcp/mcp-tools',
+        documentation: 'https://docs.ontologiql.com/mcp/mcp-tools',
         note: 'POST JSON-RPC (initialize, tools/list, tools/call). Discovery-only public MCP.',
       }),
       {

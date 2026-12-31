@@ -5,7 +5,7 @@ import { defineConfig } from 'astro/config'
 
 /** Static HTML only — no Next RSC / OpenNext Worker flight surface (ADR 0018). */
 export default defineConfig({
-  site: process.env.PUBLIC_SITE_URL || 'https://docs.clawql.com',
+  site: process.env.PUBLIC_SITE_URL || 'https://docs.ontologiql.com',
   output: 'static',
   integrations: [mdx(), sitemap()],
   vite: {

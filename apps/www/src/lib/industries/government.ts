@@ -5,14 +5,14 @@ export const governmentIndustry: Industry = {
   name: 'Government',
   headline: 'Outcome accountability for the programs voters fund.',
   subheadline:
-    "ClawQL's government vertical (clawql-government) turns bond authorizations and public programs into independently verifiable outcome records — measurable definitions at authorization, write-once baselines, and Merkle-chained WORM audit — so spending accountability and outcome accountability finally share the same infrastructure. Arweave permanence in clawql-release today anchors release artifacts (manifests and bundles), not the gateway WORM trail; program-outcome root anchoring is planned for the vertical.",
+    "Ontologiql's government vertical (clawql-government) turns bond authorizations and public programs into independently verifiable outcome records — measurable definitions at authorization, write-once baselines, and Merkle-chained WORM audit — so spending accountability and outcome accountability finally share the same infrastructure. Arweave permanence in clawql-release today anchors release artifacts (manifests and bundles), not the gateway WORM trail; program-outcome root anchoring is planned for the vertical.",
   packageName: 'clawql-government',
   status: 'partial',
   statusLabel: 'Outcome audit infrastructure available · domain package planned',
   heroEyebrow: 'Measurable outcomes · write-once baselines · independently verifiable records',
-  overviewHeadline: 'ClawQL for government outcome accountability',
+  overviewHeadline: 'Ontologiql for government outcome accountability',
   overview:
-    "California has issued about $196 billion in general obligation bonds since 2000, with roughly $81.8 billion still outstanding and nearly $8.6 billion in debt service this fiscal year alone. Schools, water systems, climate programs, housing — voters approved them all. The state can track how bond dollars are spent. It cannot consistently answer whether those investments achieved the outcomes voters were promised. Spending accountability and outcome accountability are not the same thing. Governments have built robust infrastructure for the first and almost nothing for the second. That is not a California problem. It is a government technology problem with a precise technical solution: define measurable outcomes at authorization, record write-once baselines before programs begin, and maintain append-only, externally verifiable outcome records that any qualified party can verify without trusting the program being measured. clawql-government composes ClawQL's Merkle-chained WORM audit into that outcome layer (program-outcome Arweave root anchoring remains planned; clawql-release Arweave today anchors release artifacts only) — the same audit architecture used for AI agent trails and surveillance evidence integrity, under a different authorization surface. The framing that works: financial audit has required write-once baseline records for decades. Outcome measurement deserves the same standard. Programs that cannot be measured cannot be found to have failed — and that incentive is why the infrastructure must push integrity outside the control of the party being measured.",
+    "California has issued about $196 billion in general obligation bonds since 2000, with roughly $81.8 billion still outstanding and nearly $8.6 billion in debt service this fiscal year alone. Schools, water systems, climate programs, housing — voters approved them all. The state can track how bond dollars are spent. It cannot consistently answer whether those investments achieved the outcomes voters were promised. Spending accountability and outcome accountability are not the same thing. Governments have built robust infrastructure for the first and almost nothing for the second. That is not a California problem. It is a government technology problem with a precise technical solution: define measurable outcomes at authorization, record write-once baselines before programs begin, and maintain append-only, externally verifiable outcome records that any qualified party can verify without trusting the program being measured. clawql-government composes Ontologiql's Merkle-chained WORM audit into that outcome layer (program-outcome Arweave root anchoring remains planned; clawql-release Arweave today anchors release artifacts only) — the same audit architecture used for AI agent trails and surveillance evidence integrity, under a different authorization surface. The framing that works: financial audit has required write-once baseline records for decades. Outcome measurement deserves the same standard. Programs that cannot be measured cannot be found to have failed — and that incentive is why the infrastructure must push integrity outside the control of the party being measured.",
   marketHeadline: 'Spending records are not outcome records',
   marketSubheadline:
     'California tracks where bond dollars go. It does not consistently measure whether those investments delivered what voters expected — and new bond measures are still moving without that requirement.',
@@ -37,7 +37,7 @@ export const governmentIndustry: Industry = {
         {
           system: 'clawql-government',
           role: 'Record baselines, ingest outcome measures, Merkle-chain + Arweave anchor',
-          provider: 'ClawQL',
+          provider: 'Ontologiql',
         },
         {
           system: 'Program operations systems',
@@ -75,7 +75,7 @@ export const governmentIndustry: Industry = {
   ],
   painPointsHeadline: 'Problems clawql-government solves',
   painPointsSubheadline:
-    'These are the structural gaps the vertical targets — on top of ClawQL Core Merkle-chained WORM audit, document IDP, FOIA-oriented redaction, clawql-release Arweave permanence for release artifacts, and self-hosted deployment patterns for agencies (no FedRAMP authorization).',
+    'These are the structural gaps the vertical targets — on top of Ontologiql Core Merkle-chained WORM audit, document IDP, FOIA-oriented redaction, clawql-release Arweave permanence for release artifacts, and self-hosted deployment patterns for agencies (no FedRAMP authorization).',
   painPoints: [
     {
       title: 'Spending trails exist; outcome trails do not',
@@ -101,7 +101,7 @@ export const governmentIndustry: Industry = {
   platformSubheadline:
     'Every vertical package composes these horizontal layers — security, audit, documents, and supply chain integrity.',
   platformCapabilities: [
-    'WORM forensic audit — Merkle-chained, hash-linked outcome and access events; same architecture as ClawQL inference and payments audit',
+    'WORM forensic audit — Merkle-chained, hash-linked outcome and access events; same architecture as Ontologiql inference and payments audit',
     'Arweave permanence (clawql-release) — release manifests and bundles can be anchored permanently; this is not the gateway WORM audit trail. Program baseline/outcome root anchoring is planned for clawql-government',
     'IDP pipeline — FOIA packets, permit applications, tax forms, bid documents: classify, extract, redact, archive',
     'Vault memory — durable program context, authorization language, and prior audit findings across agent sessions',
@@ -210,7 +210,7 @@ export const governmentIndustry: Industry = {
   ],
   complianceHeadline: 'Built for the accountability standard auditors already understand',
   compliance: [
-    'WORM Merkle audit trail for baselines and outcomes — independently verifiable; same pattern as ClawQL inference and payments',
+    'WORM Merkle audit trail for baselines and outcomes — independently verifiable; same pattern as Ontologiql inference and payments',
     'External immutable anchoring — Arweave transaction IDs publicly accessible without agency cooperation on every request',
     'Model authorization alignment — measurable outcomes, baselines, WORM storage, public verify API, standing auditor verification',
     'FOIA / public records tooling — classify, redact, route with structured audit events',
@@ -224,39 +224,39 @@ export const governmentIndustry: Industry = {
     },
     {
       label: 'WORM forensic audit reference',
-      href: 'https://docs.clawql.com/security/audit-trail',
+      href: 'https://docs.ontologiql.com/security/audit-trail',
     },
     {
       label: 'Security best practices',
-      href: 'https://docs.clawql.com/security/best-practices',
+      href: 'https://docs.ontologiql.com/security/best-practices',
     },
     {
       label: 'Immutable releases — Arweave',
-      href: 'https://docs.clawql.com/getting-started/immutable-releases',
+      href: 'https://docs.ontologiql.com/getting-started/immutable-releases',
     },
     {
       label: 'Modularization v2.1 — clawql-government',
-      href: 'https://docs.clawql.com/vision/modularization',
+      href: 'https://docs.ontologiql.com/vision/modularization',
     },
     {
       label: 'Plugin registry — government vertical',
-      href: 'https://docs.clawql.com/plugins?kind=vertical&q=government#registry',
+      href: 'https://docs.ontologiql.com/plugins?kind=vertical&q=government#registry',
     },
     {
       label: 'Surveillance evidence integrity (same audit architecture)',
-      href: 'https://docs.clawql.com/surveillance/clawql-surveillance',
+      href: 'https://docs.ontologiql.com/surveillance/clawql-surveillance',
     },
   ],
-  docsHref: 'https://docs.clawql.com/vision/modularization',
+  docsHref: 'https://docs.ontologiql.com/vision/modularization',
   disclaimer:
-    'clawql-government is infrastructure for agencies, auditors, and oversight bodies. It does not authorize bonds, appropriate funds, or replace statutory audit mandates. Outcome definitions and baselines must be set by the authorizing body; ClawQL provides the immutable measurement and verification layer.',
-  ctaHeadline: 'Ready to demo ClawQL for government outcome accountability?',
+    'clawql-government is infrastructure for agencies, auditors, and oversight bodies. It does not authorize bonds, appropriate funds, or replace statutory audit mandates. Outcome definitions and baselines must be set by the authorizing body; Ontologiql provides the immutable measurement and verification layer.',
+  ctaHeadline: 'Ready to demo Ontologiql for government outcome accountability?',
   ctaSubheadline:
-    'Self-host ClawQL Core with WORM audit and Arweave anchoring today, or contact us about clawql-government early access for bond and program outcome pilots.',
-  ctaSecondaryHref: 'https://docs.clawql.com/vision/modularization',
+    'Self-host Ontologiql Core with WORM audit and Arweave anchoring today, or contact us about clawql-government early access for bond and program outcome pilots.',
+  ctaSecondaryHref: 'https://docs.ontologiql.com/vision/modularization',
   ctaSecondaryLabel: 'Modularization roadmap',
   closingNote:
-    'clawql-government provides outcome-accountability infrastructure. Agencies define measurable outcomes; ClawQL records baselines and results in a form voters, auditors, and courts can independently verify.',
+    'clawql-government provides outcome-accountability infrastructure. Agencies define measurable outcomes; Ontologiql records baselines and results in a form voters, auditors, and courts can independently verify.',
   demoPitch:
-    'California can already prove where bond dollars went. It still cannot consistently prove whether voters got the outcomes they were promised. clawql-government closes that gap with measurable authorization hooks, write-once baselines, Merkle-chained outcome records, and Arweave anchors — the same independently verifiable audit architecture ClawQL uses for AI agents and evidence integrity, applied to public programs.',
+    'California can already prove where bond dollars went. It still cannot consistently prove whether voters got the outcomes they were promised. clawql-government closes that gap with measurable authorization hooks, write-once baselines, Merkle-chained outcome records, and Arweave anchors — the same independently verifiable audit architecture Ontologiql uses for AI agents and evidence integrity, applied to public programs.',
 }

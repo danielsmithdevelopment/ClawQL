@@ -21,10 +21,10 @@ describe("product identity", () => {
     expect(PRODUCT_CLOUD_HOST).toBe("cloud.ontologiql.com");
   });
 
-  it("exposes live docs, site, support, and noreply addresses from one module", () => {
-    expect(PRODUCT_LIVE_PUBLIC_ORIGIN).toBe("https://clawql.com");
-    expect(PRODUCT_LIVE_DOCS_ORIGIN).toBe("https://docs.clawql.com");
-    expect(PRODUCT_SUPPORT_EMAIL).toBe("hello@clawql.com");
-    expect(PRODUCT_NOREPLY_EMAIL).toBe("noreply@clawql.local");
+  it("switches live docs, site, support, and noreply addresses to ontologiql.com in PR B", () => {
+    expect(PRODUCT_LIVE_PUBLIC_ORIGIN).toBe("https://ontologiql.com");
+    expect(PRODUCT_LIVE_DOCS_ORIGIN).toBe("https://docs.ontologiql.com");
+    expect(PRODUCT_SUPPORT_EMAIL).toBe("hello@ontologiql.com");
+    expect(PRODUCT_NOREPLY_EMAIL).toBe("noreply@ontologiql.com");
   });
 });

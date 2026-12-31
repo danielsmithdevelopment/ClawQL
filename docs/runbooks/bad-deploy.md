@@ -17,7 +17,7 @@
    helm -n clawql history clawql-mcp --max 10
    kubectl -n clawql rollout status deploy/clawql-mcp-dashboard deploy/clawql-mcp --timeout=30s
    ```
-2. Check if the release introduced any destructive or forward-only schema migration before rolling back application code. (All ClawQL Postgres migrations are designed to be expand-first / backward-compatible with the prior release; if a schema change is incompatible, halt traffic before reverting.)
+2. Check if the release introduced any destructive or forward-only schema migration before rolling back application code. (All Ontologiql Postgres migrations are designed to be expand-first / backward-compatible with the prior release; if a schema change is incompatible, halt traffic before reverting.)
 3. **Roll back Helm release to the last known-good revision:**
    ```bash
    helm -n clawql rollback clawql-mcp <PREVIOUS_GOOD_REVISION> --wait --timeout 5m

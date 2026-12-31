@@ -39,8 +39,12 @@
         "href": "/getting-started/migrate-to-8.0"
       },
       {
-        "title": "ClawQL Cloud",
+        "title": "Ontologiql Cloud",
         "href": "/getting-started/cloud"
+      },
+      {
+        "title": "Run Ontologiql on your computer",
+        "href": "/getting-started/ontologiql-runner"
       },
       {
         "title": "MCP clients",

@@ -7,7 +7,7 @@ import { site } from '@/lib/site'
 export const metadata = pageMetadata({
   title: 'Enterprise',
   description:
-    'ClawQL for regulated buyers: Apache 2.0 self-host, early-access managed Cloud, regulated profile, and honest status on certifications.',
+    'Ontologiql for regulated buyers: Apache 2.0 self-host, early-access managed Cloud, regulated profile, and honest status on certifications.',
   path: '/enterprise',
 })
 
@@ -71,7 +71,7 @@ export default function Page() {
       <h2>Talk to us</h2>
       <p>
         <Link href={site.urls.signup}>Request early access</Link> or email{' '}
-        <a href={site.urls.contactEmail}>hello@clawql.com</a>. Internal GTM playbooks stay off the public site (
+        <a href={site.urls.contactEmail}>hello@ontologiql.com</a>. Internal GTM playbooks stay off the public site (
         <Link href="/enterprise/gtm">stub</Link>).
       </p>
     </DocumentCentered>

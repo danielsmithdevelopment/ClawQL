@@ -1,11 +1,11 @@
 {
-  "name": "ClawQL documentation",
-  "short_name": "ClawQL",
-  "description": "ClawQL documentation — connect an MCP client, search and execute APIs, and deploy with Docker or Kubernetes.",
+  "name": "Ontologiql documentation",
+  "short_name": "Ontologiql",
+  "description": "Ontologiql documentation (built on ClawQL) — connect an MCP client, search and execute APIs, and deploy with Docker or Kubernetes.",
   "start_url": "/",
   "display": "browser",
-  "background_color": "#faf8f5",
-  "theme_color": "#0e7490",
+  "background_color": "#f3f3f1",
+  "theme_color": "#131719",
   "icons": [
     {
       "src": "/brand/clawql-mark.png",

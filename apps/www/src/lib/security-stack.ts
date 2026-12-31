@@ -19,7 +19,7 @@ export type SecurityStackPhase = {
 export const securityStackHeadline = 'Defense in depth — every layer assumes the one before it can fail.'
 
 export const securityStackSummary =
-  'ClawQL’s security stack runs from supply chain through tool-call gates, containment, redaction, detection, and tamper-evident audit. Hardware attestation underneath is optional when the operator itself cannot be trusted.'
+  'Ontologiql’s security stack runs from supply chain through tool-call gates, containment, redaction, detection, and tamper-evident audit. Hardware attestation underneath is optional when the operator itself cannot be trusted.'
 
 export const securityStackPhases: readonly SecurityStackPhase[] = [
   {

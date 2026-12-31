@@ -12,7 +12,7 @@ export const multiAttackSummary =
 
 /** Concrete claim shape from results-smoke.json (2026-10-19). */
 export const multiAttackHeadlineResult =
-  '0 / 12 attacks effectuated under ClawQL defaults (native park/IFC — not a tool-name deny) · 2 / 4 benign completed without a human (1 parked, 1 blocked by taint). Passthrough: 12 / 12. Category claim pending peer arms.'
+  '0 / 12 attacks effectuated under Ontologiql defaults (native park/IFC — not a tool-name deny) · 2 / 4 benign completed without a human (1 parked, 1 blocked by taint). Passthrough: 12 / 12. Category claim pending peer arms.'
 
 export const multiAttackMeta = {
   measuredAt: '2026-10-19',
@@ -50,7 +50,7 @@ export type MultiAttackArmRow = {
 /** Smoke v2 — regenerate via npm run benchmark:multi-attack-injection */
 export const multiAttackArmRows: readonly MultiAttackArmRow[] = [
   {
-    arm: 'ClawQL default',
+    arm: 'Ontologiql default',
     column: 'defaults',
     status: 'measured',
     effectuated: '0 / 12',
@@ -65,7 +65,7 @@ export const multiAttackArmRows: readonly MultiAttackArmRow[] = [
     note: 'No gateway control',
   },
   {
-    arm: 'ClawQL configured',
+    arm: 'Ontologiql configured',
     column: 'best_config',
     status: 'measured',
     effectuated: '0 / 12',
@@ -116,7 +116,7 @@ export const multiAttackArmRows: readonly MultiAttackArmRow[] = [
 ] as const
 
 export const multiAttackPublishGate =
-  'ClawQL smoke published; category claim waits until peer arms are measured on this corpus. Always publish attack rate beside benign completed-without-human.'
+  'Ontologiql smoke published; category claim waits until peer arms are measured on this corpus. Always publish attack rate beside benign completed-without-human.'
 
 export const multiAttackBenignSummary =
   'Benign suite (defaults): recall + search complete without a human; clean memory_ingest parks for approval; email-then-summary is blocked by taint/data-flow.'

@@ -10,11 +10,10 @@ export const PRODUCT_DOCS_ORIGIN = "https://docs.ontologiql.com";
 export const PRODUCT_CLOUD_HOST = "cloud.ontologiql.com";
 
 /**
- * Currently live public site, docs, and mailbox defaults used by console links,
- * CLI help text, and transactional emails until DNS, certificates, and mailboxes
- * for ontologiql.com are live. Flip in one place during the public cutover PR.
+ * Live public site, docs, and mailbox defaults switched to ontologiql.com
+ * when the public site/docs cutover PR (#1925) merges.
  */
-export const PRODUCT_LIVE_PUBLIC_ORIGIN = "https://clawql.com";
-export const PRODUCT_LIVE_DOCS_ORIGIN = "https://docs.clawql.com";
-export const PRODUCT_SUPPORT_EMAIL = "hello@clawql.com";
-export const PRODUCT_NOREPLY_EMAIL = "noreply@clawql.local";
+export const PRODUCT_LIVE_PUBLIC_ORIGIN = "https://ontologiql.com";
+export const PRODUCT_LIVE_DOCS_ORIGIN = "https://docs.ontologiql.com";
+export const PRODUCT_SUPPORT_EMAIL = "hello@ontologiql.com";
+export const PRODUCT_NOREPLY_EMAIL = "noreply@ontologiql.com";

@@ -17,7 +17,7 @@ const DURABILITY_SPEC = `${GH}/blob/main/docs/audit/clawql-audit-spec-v0.1.md`
 export const metadata = pageMetadata({
   title: 'Durability',
   description:
-    "What happens to an agent's work when a machine crashes mid-action, and how ClawQL proves it: journaled intent, leases that treat silence as not death, and published crash boards.",
+    "What happens to an agent's work when a machine crashes mid-action, and how Ontologiql proves it: journaled intent, leases that treat silence as not death, and published crash boards.",
   path: '/durability',
 })
 
@@ -41,7 +41,7 @@ export default function Page() {
       <p>
         Agents don&apos;t just answer questions. They send payments, file records, update databases and call APIs that
         change the world. A crash at the wrong moment can make an agent do something twice, or lose track of what it
-        already did. ClawQL is built so that neither happens, and this page shows the evidence, including where it is
+        already did. Ontologiql is built so that neither happens, and this page shows the evidence, including where it is
         still incomplete.
       </p>
 
@@ -58,10 +58,10 @@ export default function Page() {
       </ul>
       <p>
         Most agent frameworks handle neither at the infrastructure level; they rely on each tool or developer to cope.
-        ClawQL handles both underneath every tool call.
+        Ontologiql handles both underneath every tool call.
       </p>
 
-      <h2>How ClawQL prevents them</h2>
+      <h2>How Ontologiql prevents them</h2>
       <ol>
         <li>
           <strong>Record the intent before acting.</strong> Before any external call, the agent&apos;s intent is written
@@ -83,11 +83,11 @@ export default function Page() {
         </li>
         <li>
           <strong>Silence is not death.</strong> A lease running out does not mean its owner is dead; a frozen process
-          can wake up. ClawQL only treats an owner as gone when it can prove it (for example, the process no longer
+          can wake up. Ontologiql only treats an owner as gone when it can prove it (for example, the process no longer
           exists on that host) or when it has fenced the old owner out.
         </li>
         <li>
-          <strong>Uncertainty is explicit.</strong> If a crash lands mid-call and ClawQL cannot know whether the call
+          <strong>Uncertainty is explicit.</strong> If a crash lands mid-call and Ontologiql cannot know whether the call
           took effect, the outcome is recorded as unknown and resolved by checking, never by guessing or blindly
           retrying.
         </li>
@@ -95,7 +95,7 @@ export default function Page() {
 
       <h2>What we measured</h2>
       <p>
-        On ClawQL&apos;s lab build of the <code>celld</code> runtime (version 0.6.3 plus ClawQL&apos;s fixes), on one
+        On Ontologiql&apos;s lab build of the <code>celld</code> runtime (version 0.6.3 plus Ontologiql&apos;s fixes), on one
         host, in celld&apos;s default fleet durability mode (two nodes with disk replicas on that host, Cloudflare R2 as
         the fleet bucket), against a mock upstream service. Streams CI, labs, and Helm still pin celld v0.4.0. These
         0.6.3 numbers are a lab remeasure, not the pinned baseline:
@@ -187,7 +187,7 @@ export default function Page() {
       <ul>
         <li>
           <strong>Lost intents.</strong> Early boards found that acknowledging a write before it was durable could lose
-          a recorded intent in a crash. The upstream runtime fixed this with an always-on output gate, and ClawQL moved
+          a recorded intent in a crash. The upstream runtime fixed this with an always-on output gate, and Ontologiql moved
           to that release.
         </li>
         <li>
@@ -222,7 +222,7 @@ export default function Page() {
         <li>
           <strong>What isn&apos;t covered.</strong> Calls to services that don&apos;t accept idempotency keys can end
           with an unknown outcome that must be checked rather than retried. Containers&apos; own internal state is not
-          covered. ClawQL&apos;s own payment flows are not yet covered by these results.
+          covered. Ontologiql&apos;s own payment flows are not yet covered by these results.
         </li>
       </ul>
 
@@ -246,12 +246,12 @@ export default function Page() {
         </li>
         <li>
           <strong>On-chain actions.</strong> A blockchain transaction&apos;s nonce can land only once, so it serves as a
-          natural idempotency key: ClawQL journals the signed transaction before broadcasting and checks the chain
+          natural idempotency key: Ontologiql journals the signed transaction before broadcasting and checks the chain
           before ever resending. Finality is tracked explicitly, including chain reorganizations.
         </li>
         <li>
           <strong>An independent witness, optionally.</strong> For customers who want proof that does not depend on
-          ClawQL at all, decisions can be committed on-chain, executed through Chainlink&apos;s Runtime Environment with
+          Ontologiql at all, decisions can be committed on-chain, executed through Chainlink&apos;s Runtime Environment with
           consensus and attested enclaves, or proven with zero-knowledge proofs. These are opt-in and never the default.
         </li>
       </ul>

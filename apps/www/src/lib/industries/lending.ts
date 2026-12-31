@@ -5,7 +5,7 @@ export const lendingIndustry: Industry = {
   name: 'Lending',
   headline: 'Agent-native lending and mortgage operations',
   subheadline:
-    'ClawQL’s lending vertical (clawql-lending) composes the IDP pipeline, vault memory, HITL review, and workflow automation for loan origination: W-2s, bank statements, and underwriting packages with structured audit trails throughout.',
+    'Ontologiql’s lending vertical (clawql-lending) composes the IDP pipeline, vault memory, HITL review, and workflow automation for loan origination: W-2s, bank statements, and underwriting packages with structured audit trails throughout.',
   packageName: 'clawql-lending',
   status: 'partial',
   statusLabel: 'Partial — samples shipping',
@@ -125,10 +125,10 @@ export const lendingIndustry: Industry = {
   relatedResources: [
     { label: 'Lending W-2 sample pack', href: 'https://github.com/danielsmithdevelopment/ClawQL/tree/main/docs/examples/idp/lending-w2' },
     { label: 'Lending Docker Compose', href: 'https://github.com/danielsmithdevelopment/ClawQL/tree/main/docker/compose' },
-    { label: 'IDP pipeline reference', href: 'https://docs.clawql.com/providers/idp-pipeline' },
-    { label: 'Modularization v2.1 — clawql-lending', href: 'https://docs.clawql.com/vision/modularization' },
+    { label: 'IDP pipeline reference', href: 'https://docs.ontologiql.com/providers/idp-pipeline' },
+    { label: 'Modularization v2.1 — clawql-lending', href: 'https://docs.ontologiql.com/vision/modularization' },
   ],
-  docsHref: 'https://docs.clawql.com/vision/modularization',
+  docsHref: 'https://docs.ontologiql.com/vision/modularization',
   disclaimer:
     'Lending compose stacks and W-2 samples use synthetic data only. Consult qualified legal, compliance, and underwriting professionals before production use.',
 }
