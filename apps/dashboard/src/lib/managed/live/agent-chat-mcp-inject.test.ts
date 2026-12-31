@@ -2,8 +2,9 @@ import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
 import {
-  gatewayRecordsToolCall,
+  gatewayRecordIdForCall,
   gatewayTaintLabelsFromText,
+  skipConsoleToolCallEntry,
   mcpInjectionForCodingAgent,
   parseNativeToolGateBlockFromText,
   parseNativeToolSuccessFromText,
@@ -253,16 +254,19 @@ describe("agent-chat MCP inject (L4 PR1)", () => {
   });
 });
 
-describe("tool calls that the gateway records itself", () => {
-  const env = { CLAWQL_STATE_DATABASE_URL: "postgres://state" };
-  it.each([
-    ["mcp__clawql__search", true],
-    ["clawql.execute", true],
-    ["search (clawql MCP server)", true],
-    ["Read clawqlnotes.md", false],
-    ["npm test", false],
-  ])("%s: %s", (title, recorded) => {
-    expect(gatewayRecordsToolCall(title, env)).toBe(recorded);
-    expect(gatewayRecordsToolCall(title, {})).toBe(false);
+describe("console entries for tool calls", () => {
+  it("keeps the console entry when the title contains clawql and the gateway left no record", () => {
+    const update = {
+      sessionUpdate: "tool_call",
+      title: "Read packages/clawql-api/src/index.ts",
+    };
+    expect(gatewayRecordIdForCall(update)).toBeNull();
+    expect(skipConsoleToolCallEntry(gatewayRecordIdForCall(update))).toBe(false);
+  });
+
+  it("skips the console entry only when the gateway record for that call is present", () => {
+    expect(skipConsoleToolCallEntry("chain-entry-1")).toBe(true);
+    expect(skipConsoleToolCallEntry(null)).toBe(false);
+    expect(skipConsoleToolCallEntry("")).toBe(false);
   });
 });
