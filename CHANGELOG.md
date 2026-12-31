@@ -84,6 +84,7 @@ helm upgrade --install clawql ./manifests/charts/clawql-mcp \
 
 ### Fixed
 
+- **Added sources use only their own address and credentials.** A call to a source from `sources.json` goes to the address in that source's own document, with only the credentials set for that source. `execute` refuses when either is unclear. Credentials for an added source are keyed `source:<id>` in `CLAWQL_PROVIDER_AUTH_JSON`; the plain id also works unless a provider has that name. Provider tokens, `CLAWQL_HTTP_HEADERS` and `CLAWQL_API_BASE_URL` no longer apply to added sources. See [`docs/getting-started/custom-sources.md`](docs/getting-started/custom-sources.md#address-and-credentials).
 - **Pulumi edge CI 401 on account-scoped Cloudflare tokens** — `/user/tokens/verify` often returns 401 for Workers account tokens after R2 bucket create succeeds. Accept `CLOUDFLARE_API_TOKEN_ID` (or explicit `CLAWQL_R2_*` S3 keys) when deriving R2 credentials for the Pulumi state backend ([`scripts/pulumi/ensure-r2-state-backend.sh`](scripts/pulumi/ensure-r2-state-backend.sh)).
 
 ### Added

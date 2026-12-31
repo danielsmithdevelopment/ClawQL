@@ -164,6 +164,17 @@ describe("catalog-sqlite", () => {
       })
     );
     expect(Effect.runSync(catalogSqliteNeedsRebuild())).toBe(false);
+    // An older catalog does not say which document an added operation belongs to.
+    const { DatabaseSync } = await import("node:sqlite");
+    const setVersion = (version: string) => {
+      const db = new DatabaseSync(path);
+      db.prepare("UPDATE meta SET value = ? WHERE key = 'version'").run(version);
+      db.close();
+    };
+    setVersion("1");
+    expect(Effect.runSync(catalogSqliteNeedsRebuild())).toBe(true);
+    setVersion("2");
+    expect(Effect.runSync(catalogSqliteNeedsRebuild())).toBe(false);
     // Touch spec newer than DB
     const future = new Date(Date.now() + 60_000);
     const { utimesSync } = await import("node:fs");

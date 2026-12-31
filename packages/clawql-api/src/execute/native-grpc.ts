@@ -4,7 +4,7 @@
 
 import * as grpc from "@grpc/grpc-js";
 import { Effect } from "effect";
-import { mergedAuthHeadersEffect } from "../auth/auth-headers.js";
+import { operationAuthHeaders } from "../auth/operation-auth.js";
 import { recordNativeGrpcExecute } from "../spec/native-protocol-metrics.js";
 import { getGrpcClient } from "../spec/native-protocol-registry.js";
 import type { Operation } from "../spec/operation-types.js";
@@ -26,8 +26,17 @@ async function executeNativeGrpcImpl(
     return r;
   }
 
+  const target = client
+    .getChannel()
+    .getTarget()
+    .replace(/^dns:\/*/, "");
+  const auth = operationAuthHeaders(op, `https://${target}`);
+  if (!auth.ok) {
+    recordNativeGrpcExecute(false, meta.sourceLabel);
+    return { ok: false, error: auth.reason };
+  }
   const metadata = new grpc.Metadata();
-  for (const [k, v] of Object.entries(Effect.runSync(mergedAuthHeadersEffect(meta.sourceLabel)))) {
+  for (const [k, v] of Object.entries(auth.headers)) {
     metadata.set(k, v);
   }
 

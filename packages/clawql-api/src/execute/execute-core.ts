@@ -6,7 +6,11 @@
 import { Effect } from "effect";
 import { runWithMcpRequestContext } from "clawql-core";
 import { ArgsHash, ExecutionId, name, type Named } from "clawql-gdp";
-import { loadSpec, resolveApiBaseUrlForOperation, type OpenAPIDoc } from "../spec/spec-loader.js";
+import {
+  loadSpec,
+  openApiDocForOperation,
+  resolveApiBaseUrlForOperation,
+} from "../spec/spec-loader.js";
 import type { Operation } from "../spec/operation-types.js";
 import type { LoadSpecFn } from "../search/search-core.js";
 import { gatewayRedactionEnabled, maybeGatewayRedactText } from "../redaction/gateway-redact.js";
@@ -139,7 +143,7 @@ export function executeClawqlOperationEffect(
   return Effect.gen(function* () {
     const { operationId, args, fields, where } = params;
     const loaded = yield* fromPromise(() => loadSpecFn());
-    const { operations, openapi, openapis, multi } = loaded;
+    const { operations, multi } = loaded;
     const op = operations.find((o) => o.id === operationId);
 
     if (!op) {
@@ -322,9 +326,6 @@ export function executeClawqlOperationEffect(
       : undefined;
 
     const runSideEffect = Effect.gen(function* () {
-      const openapiForOp = (
-        multi && openapis?.length ? openapis[op.specIndex ?? 0] : openapi
-      ) as OpenAPIDoc;
       const outputFields = executeOutputFields(operationId, fields);
 
       if (op.protocolKind === "graphql" && op.nativeGraphQL) {
@@ -410,6 +411,14 @@ export function executeClawqlOperationEffect(
         }
         return yield* shapedSuccessContent(exec.data, outputFields, where);
       }
+
+      const own = openApiDocForOperation(loaded, op as Operation);
+      if (!own.ok) {
+        return yield* textContentEffect(
+          JSON.stringify({ error: own.reason, specLabel: op.specLabel ?? null })
+        );
+      }
+      const openapiForOp = own.openapi;
 
       if (multi) {
         const fallback = yield* fromPromise(() =>

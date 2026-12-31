@@ -32,6 +32,8 @@ export interface GraphQLSourceConfig {
    * Inline SDL (not set via env JSON). Used when loading bundled GraphQL providers from a fetched fallback.
    */
   schemaContent?: string;
+  /** Set for a source from sources.json. It gets its own registry entry and only its own credentials. */
+  addedSource?: { readonly sharesName: boolean };
 }
 
 export interface GrpcSourceConfig {
@@ -45,6 +47,8 @@ export interface GrpcSourceConfig {
    * (`grpc.credentials.createSsl()`).
    */
   insecure?: boolean;
+  /** Set for a source from sources.json. See {@link GraphQLSourceConfig.addedSource}. */
+  addedSource?: { readonly sharesName: boolean };
 }
 
 function asNonEmptyString(v: unknown): string | undefined {
