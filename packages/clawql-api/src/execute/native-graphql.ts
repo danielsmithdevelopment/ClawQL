@@ -74,7 +74,26 @@ async function executeNativeGraphQLImpl(
       ...headers,
     },
     body: JSON.stringify(body),
+    // The headers can hold this source's secret, so the request stays where it was sent.
+    ...(op.customSource ? { redirect: "manual" as const } : {}),
   });
+
+  if (op.customSource && res.status >= 300 && res.status < 400) {
+    recordNativeGraphqlExecute(false, meta.sourceLabel);
+    const answer = `The source answered with a redirect (HTTP ${res.status}), which is not followed`;
+    if (kind === "query") {
+      return { ok: false, error: `${answer}. Add the source again with its final address.` };
+    }
+    // As for REST: a failure would invite a second write, and the first may have been applied.
+    return {
+      ok: true,
+      data: {
+        outcome: "outcome_unknown",
+        status: res.status,
+        message: `${answer}. The write may have been applied (at-most-once).`,
+      },
+    };
+  }
 
   const json = (await res.json()) as {
     data?: unknown;

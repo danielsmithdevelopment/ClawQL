@@ -31,10 +31,13 @@ function graphQLArgsToParameters(args: readonly GraphQLArgument[]): Record<strin
 
 async function introspectRemote(
   endpoint: string,
-  headers: Record<string, string>
+  headers: Record<string, string>,
+  addedSource: boolean
 ): Promise<unknown> {
   const res = await fetch(endpoint, {
     method: "POST",
+    // The headers can hold an added source's secret, so the request stays where it was sent.
+    ...(addedSource ? { redirect: "manual" as const } : {}),
     headers: {
       "Content-Type": "application/json",
       ...headers,
@@ -175,7 +178,11 @@ async function loadOne(cfg: GraphQLSourceConfig): Promise<Operation[]> {
       ...auth.headers,
       ...(cfg.headers ?? {}),
     };
-    const introspectionData = await introspectRemote(cfg.endpoint, headerMerge);
+    const introspectionData = await introspectRemote(
+      cfg.endpoint,
+      headerMerge,
+      cfg.addedSource !== undefined
+    );
     schema = buildClientSchema(introspectionData as IntrospectionQuery);
   }
 

@@ -330,6 +330,75 @@ describe("added GraphQL and gRPC sources", () => {
     expect(sentTokens(own)).toEqual([]);
   });
 
+  /** Answers every request with a redirect to `target`. */
+  async function startRedirect(status: number, target: string): Promise<Service> {
+    const received: Received[] = [];
+    const server = createServer((req, res) => {
+      req.resume();
+      req.on("end", () => {
+        received.push({ url: req.url ?? "", headers: req.headers, body: "" });
+        res.writeHead(status, { location: target }).end();
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const service = { server, url, received };
+    services.push(service);
+    return service;
+  }
+
+  describe.each([301, 302, 303, 307, 308])("when an added GraphQL source answers %i", (status) => {
+    const source = (endpoint: string) => ({
+      id: "crm",
+      name: "crm",
+      kind: "graphql" as const,
+      graphqlEndpoint: endpoint,
+    });
+    beforeEach(() => {
+      const secret = { "source:crm": { "X-Api-Key": "tok-crm" } };
+      vi.stubEnv("CLAWQL_PROVIDER_AUTH_JSON", JSON.stringify(secret));
+      // Other tests read outside data in this session, which blocks later writes.
+      vi.stubEnv("CLAWQL_ENABLE_SESSION_IFC", "0");
+    });
+
+    it("sends nothing to the other host", async () => {
+      const other = await startService();
+      const own = await startRedirect(status, `${other.url}/graphql`);
+      vi.stubEnv("CLAWQL_SPEC_PATH", await writeSpec("only.json", openapi(own.url, "things")));
+      await addSources([
+        {
+          entry: source(`${own.url}/graphql`),
+          body: "type Query { ping: String } type Mutation { pay: String }",
+          file: "schema.graphql",
+        },
+      ]);
+      const { operations } = await loadSpec();
+      const added = operations.filter((op) => op.customSource);
+      const idOf = (type: string) =>
+        added.find((op) => op.nativeGraphQL?.operationType === type)!.id;
+
+      expect((await run(idOf("query"))).error).toMatch(/redirect .* is not followed/);
+      expect(JSON.stringify(await run(idOf("mutation")))).toContain("outcome_unknown");
+
+      expect(sentTokens(own)).toEqual(["tok-crm", "tok-crm"]);
+      expect(other.received).toEqual([]);
+    });
+
+    it("sends nothing to the other host when its schema is read", async () => {
+      const other = await startService();
+      const own = await startRedirect(status, `${other.url}/graphql`);
+
+      const operations = await loadOperationsForCustomSourceEntry(
+        { ...source(`${own.url}/graphql`), addedAt: "2026-01-01T00:00:00Z" },
+        home
+      );
+
+      expect(operations).toEqual([]);
+      expect(sentTokens(own)).toEqual(["tok-crm"]);
+      expect(other.received).toEqual([]);
+    });
+  });
+
   it("sends an added gRPC source no provider token", async () => {
     const proto = `syntax = "proto3"; package shop;
       message Empty {} message Reply { string text = 1; }

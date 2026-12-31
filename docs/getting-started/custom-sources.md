@@ -106,7 +106,7 @@ Bundled providers and custom sources share the same **`search` / `execute`** ind
 
 Each call goes to the address of its own source, with the credentials of that source only.
 
-- **Address:** the first entry in the document's `servers` list. A path such as `/api` is read relative to where the document was downloaded from. If there is no full address, `execute` refuses and sends nothing. `CLAWQL_API_BASE_URL` and the `*_BASE_URL` settings do not change it.
+- **Address:** the first entry in the document's `servers` list. A path such as `/api` is read relative to where the document was downloaded from. If there is no full address, `execute` refuses and sends nothing. `CLAWQL_API_BASE_URL` and the `*_BASE_URL` settings do not change it. A GraphQL source that answers with a redirect is not followed, so its key and the request never reach another host. Add the source with its final address.
 - **Credentials:** the entry for that source in `CLAWQL_PROVIDER_AUTH_JSON`, and nothing else. A source gets no provider token because of its name, and `CLAWQL_HTTP_HEADERS` is not sent to it.
 
 ```bash
