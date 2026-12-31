@@ -21,7 +21,11 @@ export type GatewayProcess = {
   readonly exited: Promise<GatewayExit>;
   readonly log: () => string;
   /** POST a JSON-RPC message to `/mcp` with the valid key unless `headers` says otherwise. */
-  readonly mcp: (body: unknown, headers?: Record<string, string>) => Promise<Response>;
+  readonly mcp: (
+    body: unknown,
+    headers?: Record<string, string>,
+    signal?: AbortSignal
+  ) => Promise<Response>;
   readonly kill: () => Promise<void>;
 };
 
@@ -99,9 +103,10 @@ export async function startGatewayProcess(
     apiKey,
     exited,
     log: () => log,
-    mcp: (body, headers = {}) =>
+    mcp: (body, headers = {}, signal) =>
       fetch(`${baseUrl}/mcp`, {
         method: "POST",
+        signal,
         headers: {
           "content-type": "application/json",
           accept: MCP_ACCEPT,
