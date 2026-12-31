@@ -12,7 +12,11 @@
 
 Entries are saved in the local WORM store (Postgres or SQLite) and wait in its `worm_outbox` table. Nothing is lost while that store is intact. Until the upload works, these entries have no copy in the bucket.
 
-In the regulated profile, or with `CLAWQL_WORM_REMOTE_WAIT=1`, every audited action also waits for its upload. With the default tries that takes up to about 51 seconds per entry while the bucket refuses uploads, and up to about 2.5 minutes while it accepts them and never answers, because each try ends after 10 seconds. The record of a tool call waits at most 5 seconds. In the regulated profile, or with `CLAWQL_WORM_REQUIRED=1`, tool calls are refused after that. Otherwise they run, and the record is reported as unsaved although it is in the local store.
+**In the regulated profile, tool calls are refused while the bucket is down.** A tool call runs only if its entry is in the local store and in the bucket within 5 seconds. The same applies with `CLAWQL_WORM_REQUIRED=1` and `CLAWQL_WORM_REMOTE_WAIT=1` together. The agent gets the answer "This call did not run because its audit entry could not be saved". The WORM entries of such a call say `requested` and then `refused`.
+
+Other audited actions, such as approvals, and the start of the gateway also wait for the upload. With the default tries that takes up to about 51 seconds per entry while the bucket refuses uploads, and up to about 2.5 minutes while it accepts them and never answers, because each try ends after 10 seconds.
+
+With only `CLAWQL_WORM_REMOTE_WAIT=1`, tool calls run after at most 5 seconds of waiting. Their record is reported as unsaved, although it can be in the local store.
 
 ## Triage
 
