@@ -120,6 +120,14 @@ export function worktreeRecordPath(
   return join(runnerHome(env), "runner", "records", `${assertSessionId(sessionId)}.json`);
 }
 
+/** Private repository that holds this thread's rewind checkpoints. See `checkpoint-store.ts`. */
+export function checkpointStoreDir(
+  sessionId: string,
+  env: NodeJS.ProcessEnv = process.env
+): string {
+  return join(runnerHome(env), "runner", "checkpoint-stores", `${assertSessionId(sessionId)}.git`);
+}
+
 export function saveWorktreeRecord(
   sessionId: string,
   record: SafeGitRecord,
@@ -644,6 +652,9 @@ export function removeSessionWorktree(input: {
     return { removed: false, detail: "Worktree path is outside the runner home." };
   }
   try {
+    // First, so the saved copies go even when the folder itself cannot be removed.
+    rmSync(checkpointStoreDir(sessionId, env), { recursive: true, force: true });
+    rmSync(join(home, "runner", "checkpoints", `${sessionId}.json`), { force: true });
     const repo =
       record?.projectFolder && existsSync(record.projectFolder)
         ? record.projectFolder

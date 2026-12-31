@@ -9,12 +9,14 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { createHmac } from "node:crypto";
 import { createServer, type Server } from "node:http";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { type AddressInfo, createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
 import type { Browser, BrowserContext, Page } from "@playwright/test";
+
+export { filesHolding } from "../../src/test-utils/files-holding";
 
 const dashboardRoot = path.join(__dirname, "../..");
 
@@ -328,16 +330,4 @@ export async function startLiveConsole(orgId: string): Promise<LiveConsole> {
       await rm(home, { recursive: true, force: true });
     },
   };
-}
-
-/** Files under `dir` whose bytes hold `text`. */
-export async function filesHolding(dir: string, text: string): Promise<string[]> {
-  const entries = await readdir(dir, { withFileTypes: true, recursive: true }).catch(() => []);
-  const found: string[] = [];
-  for (const entry of entries) {
-    if (!entry.isFile()) continue;
-    const file = path.join(entry.parentPath, entry.name);
-    if ((await readFile(file)).includes(text)) found.push(file);
-  }
-  return found;
 }

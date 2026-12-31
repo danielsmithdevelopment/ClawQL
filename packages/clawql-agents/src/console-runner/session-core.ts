@@ -10,6 +10,7 @@ import { readableErrorText } from "clawql-core";
 import { Effect } from "effect";
 
 import { AgentClientProtocol, makeAgentClientProtocolLayer } from "../acp/client.js";
+import { gatewayRefusalText } from "../acp/gateway-refusal.js";
 import { applyAcpSessionModelEffect } from "../acp/session-model.js";
 import type { AcpInitializeResult, AcpMcpServerRef, AcpPermissionOutcome } from "../acp/types.js";
 import { randomBytes } from "node:crypto";
@@ -288,6 +289,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
   const mode = options.workspaceMode ?? "hosted";
   const timeoutMs = options.permissionTimeoutMs ?? permissionTimeoutMs(env);
   const deltaFlushMs = options.deltaFlushMs ?? 200;
+  let runnerStopping = false;
 
   const emitTo = (
     session: LiveSession,
@@ -660,7 +662,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
             id: `act_${session.seq + 1}`,
             kind: kindName === "agent_thought_chunk" ? "thought" : "tool",
             title,
-            detail: chunk || title,
+            detail: gatewayRefusalText(update) ?? (chunk || title),
             policyDecision: null,
             taintLabels: null,
             wormEntryId: null,
@@ -830,6 +832,14 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
       emitTurnIdle(idleReason);
       session.cancelReason = null;
     } catch (error) {
+      if (runnerStopping && !turnIdleEmitted) {
+        // The runner closed the agent itself, so `error` is only that. The next start
+        // reports `runner_restarted`. An idle status here would say that the turn
+        // finished, and the console would send the next queued message.
+        turnIdleEmitted = true;
+        finalizeTurnProgress();
+        return;
+      }
       if (!turnIdleEmitted) {
         emitTo(session, {
           type: "session.error",
@@ -900,6 +910,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
       return terminal.hasActive(sessionId);
     },
     async closeAllAgents() {
+      runnerStopping = true;
       await Promise.all(
         [...sessions.values()].map(async (session) => {
           if (session.parked) {

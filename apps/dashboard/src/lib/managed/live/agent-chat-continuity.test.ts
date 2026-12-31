@@ -16,10 +16,13 @@ import {
 } from "./agent-chat-continuity";
 import { reconcileOrphanAgentChatSessionsEffect } from "./agent-chat-turn";
 import {
+  appendAgentChatMessage,
   createAgentChatSession,
   listAgentChatSessionsEffect,
   mutateAgentChatJournalEffect,
+  replaceAgentChatSession,
 } from "./agent-session-journal";
+import { startSelfHostedConsole } from "../../../../test-utils/self-hosted-console-harness";
 
 async function tempHome(): Promise<string> {
   return mkdtemp(join(tmpdir(), "clawql-agent-chat-continuity-"));
@@ -252,6 +255,104 @@ describe("Agent Chat continuity journal (ACH-08)", () => {
       );
     }
   });
+
+  it("keeps the answer when a turn finishes while the list is checking on it", async () => {
+    const home = await tempHome();
+    let finishTurn: () => Promise<void> = async () => undefined;
+    const runner = createServer((req, res) => {
+      if (req.url === "/health") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, hostLabel: "runner-host-1" }));
+        return;
+      }
+      void finishTurn().then(() => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end("[]");
+      });
+    });
+    await new Promise<void>((resolve) => runner.listen(0, "127.0.0.1", resolve));
+    const address = runner.address();
+    if (!address || typeof address === "string") throw new Error("no port");
+    const env = {
+      ...liveEnv(home),
+      CLAWQL_AGENT_CHAT_RUNNER_URL: `http://127.0.0.1:${address.port}`,
+    };
+    try {
+      const created = await Effect.runPromise(
+        mutateAgentChatJournalEffect({
+          orgId: "org_live",
+          env,
+          mutate: (sessions) => {
+            const session = {
+              ...createAgentChatSession({
+                title: "Finishing",
+                codingAgent: "OpenCode",
+                providerId: "opencode",
+                providerLabel: "OpenCode",
+                modelId: "Agent default",
+                createdByUserId: "user_dana",
+              }),
+              status: "working" as const,
+              runnerKind: "remote" as const,
+              hostLabel: "runner-host-1",
+            };
+            return { sessions: [session, ...sessions], result: session };
+          },
+        })
+      );
+      let finished = false;
+      finishTurn = async () => {
+        if (finished) return;
+        finished = true;
+        await Effect.runPromise(
+          mutateAgentChatJournalEffect({
+            orgId: "org_live",
+            env,
+            mutate: (sessions) => {
+              const next = {
+                ...appendAgentChatMessage(created, "agent", "The answer"),
+                status: "idle" as const,
+              };
+              return { sessions: replaceAgentChatSession(sessions, next), result: next };
+            },
+          })
+        );
+      };
+      await Effect.runPromise(reconcileOrphanAgentChatSessionsEffect({ orgId: "org_live", env }));
+      expect(finished).toBe(true);
+      const rows = await Effect.runPromise(listAgentChatSessionsEffect({ orgId: "org_live", env }));
+      const latest = rows.find((row) => row.id === created.id);
+      expect(latest).toMatchObject({ status: "idle", reason: null });
+      expect(latest?.messages.map((row) => row.text)).toEqual(["The answer"]);
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        runner.close((err) => (err ? reject(err) : resolve()))
+      );
+    }
+  });
+
+  it("never reports a finishing turn as lost while the page refreshes its list", async () => {
+    const server = await startSelfHostedConsole({ orgId: "org_refreshing" });
+    try {
+      process.env.CODEX_API_KEY = "sk-host-env-0123456789abcdef";
+      let refreshing = true;
+      const refresh = async () => {
+        while (refreshing) await server.provider("codex");
+      };
+      const pages = [refresh(), refresh(), refresh()];
+      const { id } = await server.openThread();
+      for (let turn = 0; turn < 3; turn++) {
+        expect(await server.turn(id, "codex")).toMatchObject({ status: "idle", reason: null });
+      }
+      refreshing = false;
+      await Promise.all(pages);
+      const texts = (await server.session(id)).messages.map((row) => `${row.role}: ${row.text}`);
+      expect(texts.filter((text) => text.startsWith("system:"))).toEqual([]);
+      expect(texts.filter((text) => text === "agent: agent ran")).toHaveLength(4);
+    } finally {
+      await server.close();
+    }
+  }, 60_000);
 
   it("journals that a local_fallback turn did not survive", async () => {
     const home = await tempHome();
