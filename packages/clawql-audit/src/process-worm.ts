@@ -129,6 +129,11 @@ export const processWormReady = (): Effect.Effect<boolean> =>
 export const processWormBackendStatus = (): Effect.Effect<WormBackendStatus | null> =>
   Effect.sync(() => getProcessWormBackendStatus());
 
+/** Whether each append of the running trail waits for the remote copy (see `backendAcks`). */
+export function processWormWaitsForRemote(): boolean {
+  return state.trailConfig?.waitForRemote === true;
+}
+
 export function getProcessWormBackendStatus(): WormBackendStatus | null {
   // Recompute so Postgres append-only trigger status refreshes after schema init.
   if (state.trailConfig) return wormBackendStatusFromConfig(state.trailConfig);
