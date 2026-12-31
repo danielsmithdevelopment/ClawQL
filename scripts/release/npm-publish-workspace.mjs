@@ -2,149 +2,111 @@
 /**
  * Publish clawql-* workspace packages in topological order, then clawql-mcp.
  *
- * First-time 7.x: workspace package names may not exist on npm yet. OIDC trusted
- * publishing only works for packages already linked on npmjs.com. When a workspace
- * publish returns 404, fall back to a single clawql-mcp tarball with
- * bundledDependencies (same install story as 6.4.x).
+ * Every package in npm-publish-order.json is required: clawql-mcp installs from the registry, so
+ * one missing package breaks it for everyone. The script checks the whole list before it publishes
+ * anything, and stops at the first failure. Run it again from the same commit to continue; packages
+ * that this commit already published are skipped.
  *
- * Requires NPM_TOKEN (NODE_AUTH_TOKEN) and/or npm OIDC trusted publishing.
+ * Requires NPM_TOKEN (NODE_AUTH_TOKEN) and/or npm OIDC trusted publishing. npm OIDC works only for
+ * packages that already exist on npm, so a first-time package needs the token.
  *
- * Dry run: node scripts/release/npm-publish-workspace.mjs --dry-run
+ * Dry run (reads the registry, publishes nothing):
+ *   node scripts/release/npm-publish-workspace.mjs --dry-run
  */
-import { execSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const dryRun = process.argv.includes("--dry-run");
-const forceBundle = process.env.CLAWQL_NPM_BUNDLE_WORKSPACE === "1";
-const order = JSON.parse(
-  readFileSync(join(root, "scripts/release/npm-publish-order.json"), "utf8"),
-);
-const packages = order.packages ?? [];
-const extras = order.localPackExtras ?? [];
+const readJson = (path) => JSON.parse(readFileSync(join(root, path), "utf8"));
+const names = readJson("scripts/release/npm-publish-order.json").packages;
+const versionOf = (name) =>
+  readJson(name === "clawql-mcp" ? "package.json" : `packages/${name}/package.json`).version;
 
-function publishCmd(workspace) {
-  return `npm publish -w ${workspace} --provenance --access public`;
+function run(cmd, args) {
+  return execFileSync(cmd, args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 }
 
-function tryPublish(workspace, { softFail = false } = {}) {
-  const cmd = publishCmd(workspace);
-  if (dryRun) {
-    console.log(`[dry-run] ${cmd}`);
-    return { ok: true };
-  }
+function stop(message) {
+  console.error(`ERROR: ${message}`);
+  process.exit(1);
+}
+
+/** The published manifest, or undefined when npm does not have this version. */
+function published(name, version) {
   try {
-    execSync(cmd, { cwd: root, stdio: "pipe", env: process.env, encoding: "utf8" });
-    return { ok: true };
+    const out = run("npm", ["view", `${name}@${version}`, "gitHead", "dist.integrity", "--json"]);
+    return out.trim() ? JSON.parse(out) : undefined;
   } catch (error) {
-    const output = `${error.stdout ?? ""}${error.stderr ?? ""}${error.message ?? ""}`;
-    if (output.includes("E404") || output.includes("404 Not Found")) {
-      return { ok: false, reason: "404", output };
-    }
-    // Own-cadence extras (and first-time clawql-* names) may lack OIDC / NPM_TOKEN.
-    // Soft-fail so clawql-mcp can still publish (bundled or registry-linked).
-    if (
-      softFail &&
-      (output.includes("ENEEDAUTH") ||
-        output.includes("need auth") ||
-        output.includes("EOTP") ||
-        output.includes("403 Forbidden") ||
-        output.includes("EPUBLISHCONFLICT") ||
-        output.includes("cannot publish over"))
-    ) {
-      return { ok: false, reason: "auth-or-conflict", output };
-    }
-    if (output) process.stderr.write(output);
-    throw error;
+    if (`${error.stdout}${error.stderr}`.includes("E404")) return undefined;
+    return stop(`could not check ${name}@${version} on npm.\n${error.stderr}`);
   }
 }
 
-function publishClawqlMcp(bundleWorkspace) {
-  if (bundleWorkspace) {
-    process.env.CLAWQL_NPM_BUNDLE_WORKSPACE = "1";
-    console.log(
-      "Publishing clawql-mcp with bundledDependencies (workspace packages not on registry yet).",
-    );
+function packedIntegrity(name) {
+  const out = JSON.parse(run("npm", ["pack", "-w", name, "--dry-run", "--json", "--ignore-scripts"]));
+  return Object.values(out)[0].integrity;
+}
+
+const head = run("git", ["rev-parse", "HEAD"]).trim();
+const toPublish = [];
+const conflicts = [];
+for (const name of names) {
+  const version = versionOf(name);
+  const existing = published(name, version);
+  if (!existing) {
+    toPublish.push({ name, version });
+  } else if (
+    name !== "clawql-mcp" &&
+    (existing.gitHead === head || existing["dist.integrity"] === packedIntegrity(name))
+  ) {
+    console.log(`Already on npm: ${name}@${version}`);
   } else {
-    console.log("Publishing clawql-mcp (root)…");
+    conflicts.push(`${name}@${version}`);
   }
+}
+if (conflicts.length > 0) {
+  stop(
+    `npm already has these versions with different contents: ${conflicts.join(", ")}.\n` +
+      "npm never replaces a version. Give each one a new version and update the packages that pin it. " +
+      "Nothing was published."
+  );
+}
 
-  if (dryRun) {
-    console.log("[dry-run] npm pack + npm publish clawql-mcp-*.tgz");
-    return;
+console.log(`To publish: ${toPublish.map((p) => `${p.name}@${p.version}`).join(", ")}`);
+if (dryRun) {
+  console.log("Dry run complete. Nothing was published.");
+  process.exit(0);
+}
+
+const packDir = mkdtempSync(join(tmpdir(), "npm-publish-"));
+process.on("exit", () => rmSync(packDir, { recursive: true, force: true }));
+
+function publish(name) {
+  let target = ["-w", name];
+  if (name === "clawql-mcp") {
+    run("npm", ["pack", "--pack-destination", packDir]);
+    target = [join(packDir, readdirSync(packDir).find((file) => file.endsWith(".tgz")))];
   }
+  run("npm", ["publish", ...target, "--provenance", "--access", "public"]);
+}
 
-  const packDir = join(root, ".npm-publish-pack");
-  execSync(`mkdir -p "${packDir}" && npm pack --pack-destination "${packDir}"`, {
-    cwd: root,
-    stdio: "inherit",
-    env: process.env,
-  });
-  const tarball = execSync(`find "${packDir}" -maxdepth 1 -name 'clawql-mcp-*.tgz' -print -quit`, {
-    encoding: "utf8",
-  }).trim();
-  if (!tarball) throw new Error("npm pack did not produce clawql-mcp tarball");
+const done = [];
+for (const { name, version } of toPublish) {
+  console.log(`Publishing ${name}@${version}…`);
   try {
-    execSync(`npm publish "${tarball}" --provenance --access public`, {
-      cwd: root,
-      stdio: "pipe",
-      env: process.env,
-      encoding: "utf8",
-    });
+    publish(name);
   } catch (error) {
-    const output = `${error.stdout ?? ""}${error.stderr ?? ""}${error.message ?? ""}`;
-    if (
-      output.includes("EPUBLISHCONFLICT") ||
-      output.includes("cannot publish over") ||
-      output.includes("403 Forbidden")
-    ) {
-      console.warn(
-        "WARN: clawql-mcp publish skipped (already published or auth). Workspace packages above still apply.",
-      );
-      if (output) process.stderr.write(`${output}\n`);
-      return;
-    }
-    if (output) process.stderr.write(output);
-    throw error;
+    stop(
+      `${name}@${version} was not published.\n${error.stdout ?? ""}${error.stderr ?? error.message}\n` +
+        `Published in this run: ${done.join(", ") || "nothing"}.\n` +
+        "clawql-mcp was not published, so npm users still get the previous release. " +
+        "Fix the cause and run this again from the same commit."
+    );
   }
+  done.push(`${name}@${version}`);
 }
-
-let bundleWorkspace = forceBundle;
-
-// Optional own-cadence extras first when OIDC/token allows.
-// localPackExtras are for pack-smoke + optional publish — never abort the clawql-mcp release.
-// mcp-grpc-transport is in packages[] because clawql-mcp depends on it.
-if (!bundleWorkspace) {
-  for (const name of extras) {
-    console.log(`Publishing ${name} (localPackExtras)…`);
-    const result = tryPublish(name, { softFail: true });
-    if (!result.ok) {
-      console.warn(
-        `WARN: ${name} publish failed (${result.reason}). ` +
-          "Skipping (own cadence / not linked for OIDC). Continuing with clawql-* packages.",
-      );
-      if (result.output) process.stderr.write(`${result.output}\n`);
-    }
-  }
-}
-
-if (!bundleWorkspace) {
-  for (const name of packages) {
-    if (name === "clawql-mcp") continue;
-    console.log(`Publishing ${name}…`);
-    const result = tryPublish(name, { softFail: true });
-    if (!result.ok) {
-      console.warn(
-        `WARN: ${name} publish failed (${result.reason}). ` +
-          "Continuing remaining packages; clawql-mcp may use bundledDependencies if any workspace package is missing.",
-      );
-      if (result.output && result.reason !== "404") process.stderr.write(`${result.output}\n`);
-      bundleWorkspace = true;
-    }
-  }
-}
-
-publishClawqlMcp(bundleWorkspace);
-console.log(dryRun ? "Dry run complete." : "Publish complete.");
+console.log("Publish complete.");
