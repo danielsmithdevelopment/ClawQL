@@ -4,7 +4,7 @@
  */
 
 import { Effect } from "effect";
-import { runWithMcpRequestContext, type McpRequestContext } from "clawql-core";
+import { getMcpRequestContext, runWithMcpRequestContext, type McpRequestContext } from "clawql-core";
 import { ArgsHash, ExecutionId, name, type Named } from "clawql-gdp";
 import { isManagedMultiTenant } from "clawql-auth/provider";
 import { loadSpec, resolveApiBaseUrlForOperation, type OpenAPIDoc } from "../spec/spec-loader.js";
@@ -41,6 +41,9 @@ import type { ExecuteClawqlOperationParams, McpTextContent } from "./types.js";
 
 function requestContextOf(params: ExecuteClawqlOperationParams): McpRequestContext | undefined {
   if (params.requestContext) return params.requestContext;
+  // Direct callers, including the console, set the company on the current request and do not pass it again.
+  const current = getMcpRequestContext();
+  if (current) return current;
   const tenantId = params.tenantId?.trim();
   return tenantId ? { tenantId, sessionId: params.sessionId } : undefined;
 }

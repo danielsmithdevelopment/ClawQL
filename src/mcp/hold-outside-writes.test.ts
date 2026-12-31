@@ -151,6 +151,24 @@ describe("an outside write on the hosted gateway", () => {
     expect(await held(result.executionId!, COMPANY_B)).toBeNull();
   });
 
+  it("holds a call that names its company only on the current request", async () => {
+    const result = await runWithMcpRequestContext(
+      { tenantId: COMPANY_A, orgId: COMPANY_A },
+      async () =>
+        answer(
+          await executeClawqlOperation({
+            operationId: "createItem",
+            args: { name: "first" },
+          })
+        )
+    );
+
+    expect(result.status).toBe("mandate_required");
+    expect(received).toEqual([]);
+    expect((await held(result.executionId!, COMPANY_A))?.orgId).toBe(COMPANY_A);
+    expect(await held(result.executionId!, COMPANY_B)).toBeNull();
+  });
+
   it("takes the company from the session and not from the agent", async () => {
     const result = await agentWrites(COMPANY_A, { tenantId: COMPANY_B, orgId: COMPANY_B });
 
