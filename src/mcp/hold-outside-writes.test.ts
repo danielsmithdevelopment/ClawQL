@@ -10,7 +10,7 @@ import {
   loadPendingExecution,
   resetSpecCache,
 } from "clawql-api";
-import { getProcessWormService, resetProcessWormForTests } from "clawql-audit";
+import { getProcessWormService } from "clawql-audit";
 import { runWithMcpRequestContext } from "clawql-core";
 import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
