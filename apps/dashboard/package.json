@@ -116,7 +116,7 @@
     "systeminformation": "5.33.18",
     "graphql-scalars": "2.0.1",
     "minimatch": "11.0.25",
-    "glob": "14.0.9",
+    "glob": "15.0.14",
     "cross-spawn": "7.1.2",
     "ws": "8.23.4",
     "ws@7": "7.5.14",
