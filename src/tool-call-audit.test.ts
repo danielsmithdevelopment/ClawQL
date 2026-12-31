@@ -32,7 +32,17 @@ import {
   type McpRequestContext,
 } from "clawql-core";
 import { Effect } from "effect";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   ensureClawqlApi,
   getClawqlApi,
@@ -536,6 +546,94 @@ describe("allowed calls", () => {
       expect(entry.metadata!.sub).toBe(`person-${n}`);
       expect(entry.metadata!.toolName).toBe(Number(n) % 2 ? "execute" : "cache");
     }
+  });
+});
+
+describe("entries required, with a copy in a bucket", () => {
+  const FORBIDDEN = 403;
+  const NO_ANSWER = 0;
+
+  async function startWithBucket(env: Record<string, string> = {}) {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const bucket = { status: 200, stored: 0 };
+    const server = createServer((req, res) => {
+      req.resume();
+      req.on("end", () => {
+        if (bucket.status === NO_ANSWER) return;
+        if (bucket.status === 200) bucket.stored += 1;
+        res.statusCode = bucket.status;
+        res.end();
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    onTestFinished(() => {
+      server.closeAllConnections();
+      server.close();
+    });
+    await start({
+      CLAWQL_WORM_REQUIRED: "1",
+      CLAWQL_WORM_REMOTE_WAIT: "1",
+      CLAWQL_WORM_REMOTE: "s3",
+      CLAWQL_WORM_S3_BUCKET: "worm",
+      CLAWQL_WORM_S3_ENDPOINT: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      CLAWQL_WORM_S3_FORCE_PATH_STYLE: "1",
+      CLAWQL_WORM_S3_ACCESS_KEY_ID: "test",
+      CLAWQL_WORM_S3_SECRET_ACCESS_KEY: "test",
+      CLAWQL_WORM_S3_OBJECT_LOCK: "0",
+      CLAWQL_WORM_S3_VERIFY_OBJECT_LOCK: "0",
+      ...env,
+    });
+    return bucket;
+  }
+  const decisions = (saved: readonly WORMEntry[]) =>
+    saved
+      .filter((entry) => entry.metadata?.source === "tool_call")
+      .map((entry) => [entry.type, entry.metadata!.decision, entry.metadata!.ok]);
+
+  it.each([
+    ["refuses the upload", FORBIDDEN, {}],
+    ["never answers", NO_ANSWER, {}],
+    ["refuses all of a few quick tries", FORBIDDEN, { CLAWQL_WORM_RETRY_MAX: "2" }],
+  ])(
+    "refuses the call when the bucket %s, and no entry says that it was allowed",
+    async (_name, status, env) => {
+      const bucket = await startWithBucket(env);
+      const storedBefore = bucket.stored;
+      bucket.status = status;
+      for (const [tool, args] of [
+        ["execute", { operationId: "listPets", args: {} }],
+        ["memory_ingest", { title: "note", insights: "x" }],
+      ] as const) {
+        const before = (await entries()).length;
+        expect(await call(tool, args)).toContain("did not run");
+        const saved = (await entries()).slice(before);
+        expect(decisions(saved)).toEqual([
+          ["TOOL_CALL_ATTEMPT", "requested", undefined],
+          ["TOOL_CALL_RESULT", "refused", false],
+        ]);
+        expect(saved.at(-1)!.metadata!.reason).toBe("The audit entry could not be saved");
+        expect(JSON.stringify(saved)).not.toContain("allowed");
+      }
+      expect(ran).toEqual([]);
+      expect(bucket.stored).toBe(storedBefore);
+      expect(toolCallAuditHealth()).toMatchObject({ status: "degraded" });
+
+      bucket.status = 200;
+      expect(await call("execute", { operationId: "listPets", args: {} })).toContain('{"pets":[]}');
+      expect(ran).toHaveLength(1);
+    },
+    60_000
+  );
+
+  it("runs the call when the copy is there, and then says that it was allowed", async () => {
+    await startWithBucket();
+    expect(await call("execute", { operationId: "listPets", args: {} })).toContain("pets");
+    expect(ran).toHaveLength(1);
+    expect(decisions(await entries())).toEqual([
+      ["TOOL_CALL_ATTEMPT", "requested", undefined],
+      ["TOOL_CALL_RESULT", "allowed", true],
+    ]);
   });
 });
 

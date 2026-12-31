@@ -241,6 +241,17 @@ export function databaseUnreachableCode(error: unknown): string | null {
 }
 
 /**
+ * A caller that waits only for a limited time has treated the entry as not saved, and may have
+ * refused the action. Committing it afterwards would leave an entry for something that did not
+ * happen.
+ */
+function stopIfAborted(callerGaveUp: AbortSignal): void {
+  if (callerGaveUp.aborted) {
+    throw new AuditError({ reason: "the caller stopped waiting before the entry was saved" });
+  }
+}
+
+/**
  * Undo the transaction. Returns an error when the connection has to be closed instead, because
  * it broke or gave no answer: the next append must not get it.
  */
@@ -424,7 +435,7 @@ export class PostgresBackend implements LocalStorageBackend {
     return Effect.gen(function* () {
       yield* ensure;
       return yield* Effect.tryPromise({
-        try: async () => {
+        try: async (callerGaveUp) => {
           const client = await pool.connect();
           let broken: Error | undefined;
           try {
@@ -436,6 +447,7 @@ export class PostgresBackend implements LocalStorageBackend {
             // cannot take LOCK TABLE EXCLUSIVE, and this lock needs neither
             // UPDATE nor DELETE on worm_entries.
             await client.query("SELECT pg_advisory_xact_lock(hashtext('clawql.worm_entries'))");
+            stopIfAborted(callerGaveUp);
             if (rejectIfExistsOfType) {
               const rejectRes = await client.query(
                 `SELECT 1 AS ok FROM worm_entries
@@ -492,6 +504,7 @@ export class PostgresBackend implements LocalStorageBackend {
               `INSERT INTO worm_outbox (id, entry_json, enqueued_at) VALUES ($1, $2::jsonb, $3)`,
               [entry.id, JSON.stringify(entry), new Date().toISOString()]
             );
+            stopIfAborted(callerGaveUp);
             await client.query("COMMIT");
             return { entry, inserted: true };
           } catch (err) {

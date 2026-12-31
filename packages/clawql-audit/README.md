@@ -97,7 +97,23 @@ With `CLAWQL_WORM_REMOTE=s3`, an append returns once the entry and its place in 
 - **The local store itself is lost before the upload.** The entries that were still waiting are gone. `waiting` in the upload status is that number.
 - **The bucket is down.** Entries wait in the outbox and are tried again every `CLAWQL_WORM_RECONCILE_MS`.
 
-With `CLAWQL_WORM_REMOTE_WAIT=1`, and always with `CLAWQL_TIER=regulated`, an append returns only after the upload, or after the last of its tries failed. The action then still goes on: the entry is saved locally and `backendAcks` contains only `local`.
+With `CLAWQL_WORM_REMOTE_WAIT=1`, and always with `CLAWQL_TIER=regulated`, an append returns only after the upload, or after the last of its tries failed. In that case the entry is saved locally and `backendAcks` contains only `local`.
+
+### Tool calls when entries are required
+
+With `CLAWQL_TIER=regulated` or `CLAWQL_WORM_REQUIRED=1`, the gateway refuses a tool call when its entry cannot be saved within 5 seconds. If appends wait for the remote copy, as they always do in the regulated profile, the copy has to be there within the same 5 seconds. While the bucket is down or too slow, tool calls are refused.
+
+A saved entry cannot be changed, so the first entry of a call does not say yet that it was allowed:
+
+| Entry               | `decision`  | Meaning                                                              |
+| ------------------- | ----------- | -------------------------------------------------------------------- |
+| `TOOL_CALL_ATTEMPT` | `requested` | Every check passed. The call runs only if this entry is saved.       |
+| `TOOL_CALL_RESULT`  | `allowed`   | The call ran. `ok` says whether it worked.                           |
+| `TOOL_CALL_RESULT`  | `refused`   | The call did not run, because its first entry was not saved in time. |
+
+A `requested` entry without a result means that the result could not be saved, for example because the process was killed. The call may have run. Calls that a check refuses, or that wait for approval, have one entry with `refused` or `held`.
+
+Without required entries, a tool call always runs, and its first entry says `allowed`.
 
 An operator sees the state in `worm.uploads` of the detailed health answer, in the metrics `clawql_audit_upload_waiting` and `clawql_audit_upload_oldest_seconds`, in the alert `ClawQLAuditUploadBehind`, and in the server log. See [the runbook](../../docs/runbooks/audit-upload-behind.md).
 

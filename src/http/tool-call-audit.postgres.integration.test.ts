@@ -13,6 +13,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import {
   markPendingCompleted,
   decidePendingExecution,
+  resetSpecCache,
   resetToolCallAuditHealthForTests,
   toolCallAuditHealth,
   tryConsumeApprovedMandate,
@@ -28,6 +29,7 @@ import {
 } from "clawql-core";
 import { createOrg } from "clawql-payments";
 import { Effect } from "effect";
+import pg from "pg";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ensureClawqlApi, resetClawqlApiForTests } from "../composition/clawql-api-adapters.js";
 import { resetClawqlGatewayAuthForTests } from "../composition/gateway-auth.js";
@@ -42,6 +44,7 @@ type ChainEntry = {
   readonly details: Record<string, unknown>;
 };
 
+const adminUrl = process.env.CLAWQL_STATE_DATABASE_BOOTSTRAP_URL?.trim();
 const SECRET_ARGUMENT = "argument-value-that-must-not-be-saved";
 
 describe.skipIf(!stateDatabaseUrl())("audit of hosted tool calls", { timeout: 90_000 }, () => {
@@ -49,11 +52,14 @@ describe.skipIf(!stateDatabaseUrl())("audit of hosted tool calls", { timeout: 90
   const cleanups: Array<() => Promise<unknown> | unknown> = [];
   let org = "";
   let other = "";
+  let upstreamCalls = 0;
 
   beforeEach(async () => {
     const home = await mkdtemp(join(tmpdir(), "clawql-hosted-audit-"));
     cleanups.push(() => rm(home, { recursive: true, force: true }));
+    upstreamCalls = 0;
     const upstream = createServer((_req, res) => {
+      upstreamCalls += 1;
       res.setHeader("content-type", "application/json");
       res.end('{"pets":[]}');
     }).listen(0, "127.0.0.1");
@@ -121,6 +127,7 @@ describe.skipIf(!stateDatabaseUrl())("audit of hosted tool calls", { timeout: 90
   async function stopGateway(): Promise<void> {
     await disposeProcessWormHost();
     resetClawqlApiForTests();
+    resetSpecCache();
     resetOptionalToolDepsForTests();
     resetClawqlGatewayAuthForTests();
   }
@@ -194,7 +201,7 @@ describe.skipIf(!stateDatabaseUrl())("audit of hosted tool calls", { timeout: 90
     await call("memory_ingest", { title: `panguard ${SECRET_ARGUMENT}`, insights: "x" });
     expect(
       await call("execute", { operationId: "listPets", args: { owner: SECRET_ARGUMENT } })
-    ).toContain("pets");
+    ).toContain('{"pets":[]}');
     await call("cache", { operation: "list" });
     await (
       await connect(url, narrow.secret)
@@ -281,10 +288,71 @@ describe.skipIf(!stateDatabaseUrl())("audit of hosted tool calls", { timeout: 90
     const url = await startGateway();
     const call = await connect(url, key.secret);
     const input = { operationId: "listPets", args: {} };
-    expect(await call("execute", input)).toContain("pets");
+    expect(await call("execute", input)).toContain('{"pets":[]}');
     expect(toolCallAuditHealth().status).toBe("degraded");
     process.env.CLAWQL_WORM_REQUIRED = "1";
     expect(await call("execute", input)).toContain("did not run");
     expect(await chainOf(org)).toEqual([]);
   });
+
+  // `insert` makes the save slow before it is committed, `commit` while it is being committed.
+  it.skipIf(!adminUrl).each([
+    ["insert", ["refused"]],
+    ["commit", ["requested", "refused"]],
+  ] as const)(
+    "refuses a call whose WORM entry takes too long in the %s, and WORM never says allowed",
+    async (slowStep, expected) => {
+      vi.spyOn(console, "error").mockImplementation(() => undefined);
+      vi.spyOn(process.stderr, "write").mockReturnValue(true);
+      const schema = `slow_worm_${Math.random().toString(36).slice(2, 10)}`;
+      const admin = new pg.Client({ connectionString: adminUrl });
+      await admin.connect();
+      await admin.query(`CREATE SCHEMA ${schema}`);
+      cleanups.push(async () => {
+        await stopGateway();
+        await admin.query(`DROP SCHEMA ${schema} CASCADE`);
+        await admin.end();
+      });
+      const wormUrl = new URL(adminUrl!);
+      wormUrl.searchParams.set("options", `-c search_path=${schema}`);
+      Object.assign(process.env, {
+        CLAWQL_WORM_LOCAL: "postgres",
+        CLAWQL_WORM_POSTGRES_URL: wormUrl.href,
+        CLAWQL_WORM_REQUIRED: "1",
+      });
+      const key = await issueKey(org, "dana@example.test", ["*"]);
+      const call = await connect(await startGateway(), key.secret);
+      const input = { operationId: "listPets", args: {} };
+      const decisions = async () => {
+        const { rows } = await admin.query<{ decision: string }>(
+          `SELECT entry_json->'metadata'->>'decision' AS decision FROM ${schema}.worm_entries
+           WHERE entry_json->'metadata'->>'source' = 'tool_call' ORDER BY chain_index`
+        );
+        return rows.map((row) => row.decision);
+      };
+      expect(await call("execute", input)).toContain('{"pets":[]}');
+      expect(await decisions()).toEqual(["requested", "allowed"]);
+      expect(upstreamCalls).toBe(1);
+
+      await admin.query(
+        `CREATE FUNCTION ${schema}.slow() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN PERFORM pg_sleep(7); RETURN NEW; END $$`
+      );
+      await admin.query(
+        `CREATE CONSTRAINT TRIGGER slow AFTER INSERT ON ${schema}.worm_entries
+         DEFERRABLE INITIALLY ${slowStep === "commit" ? "DEFERRED" : "IMMEDIATE"} FOR EACH ROW
+         WHEN (NEW.entry_json->>'type' = 'TOOL_CALL_ATTEMPT')
+         EXECUTE FUNCTION ${schema}.slow()`
+      );
+      expect(await call("execute", input)).toContain("did not run");
+      expect(upstreamCalls).toBe(1);
+      // Longer than the slow save would need.
+      await new Promise((resolve) => setTimeout(resolve, 3_000));
+      expect((await decisions()).slice(2)).toEqual(expected);
+      expect((await chainOf(org)).map((entry) => entry.action)).toEqual([
+        "tool.call",
+        "tool.refused",
+      ]);
+    }
+  );
 });

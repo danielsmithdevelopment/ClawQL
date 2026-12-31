@@ -141,6 +141,7 @@ export {
   retryProcessWormBootEffect,
   getProcessWormAppendFailureCount,
   getProcessWormBackendStatus,
+  processWormWaitsForRemote,
   getProcessWormService,
   processWormBackendStatus,
   processWormBootState,
