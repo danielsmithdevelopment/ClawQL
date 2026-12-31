@@ -13,8 +13,15 @@ import type { PreviewBrowserSandboxWrapper } from "./preview-sandbox.js";
 import type { ConsoleRunnerPtyCommandWrapper } from "./pty.js";
 import type { PreviewBrowserSessionLike } from "./runner-preview.js";
 import { listConsoleRunnerAgentAvailability, resolveConsoleRunnerLaunch } from "./launch-table.js";
-import { projectDisplayName, readSessionWorktreeRecord, runnerHome } from "./customer-workspace.js";
+import { moveLegacyCheckpoints } from "./checkpoint-store.js";
 import {
+  listSessionWorktreeRecords,
+  projectDisplayName,
+  readSessionWorktreeRecord,
+  runnerHome,
+} from "./customer-workspace.js";
+import {
+  clearRunnerCheckpoints,
   clearRunnerCredentials,
   enqueueOutbox,
   listOutbox,
@@ -83,9 +90,20 @@ export type CloudClientOptions = {
 };
 
 export class RunnerDisconnectedError extends Error {
-  constructor() {
+  /** True when Ontologiql itself refused the token. A proxy in between can also answer 401. */
+  readonly tokenRefused: boolean;
+  constructor(tokenRefused = false) {
     super(RUNNER_DISCONNECTED);
     this.name = "RunnerDisconnectedError";
+    this.tokenRefused = tokenRefused;
+  }
+}
+
+async function isTokenRefusal(response: Response): Promise<boolean> {
+  try {
+    return ((await response.json()) as { error?: unknown }).error === "Pairing failed";
+  } catch {
+    return false;
   }
 }
 
@@ -139,7 +157,7 @@ export async function runCloudClient(options: CloudClientOptions): Promise<void>
     const timeout = AbortSignal.timeout(timeoutMs);
     const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
     const response = await fetchImpl(new URL(path, base), { ...init, signal });
-    if (response.status === 401) throw new RunnerDisconnectedError();
+    if (response.status === 401) throw new RunnerDisconnectedError(await isTokenRefusal(response));
     return response;
   };
 
@@ -418,6 +436,16 @@ export async function runCloudClient(options: CloudClientOptions): Promise<void>
   }
   writeRunningSessions({}, env);
 
+  for (const { sessionId } of listSessionWorktreeRecords(env)) {
+    try {
+      moveLegacyCheckpoints(sessionId, env);
+    } catch (error) {
+      log(
+        `Could not move the checkpoints of thread ${sessionId}: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+  }
+
   let attempt = 0;
   try {
     while (!options.signal?.aborted) {
@@ -536,6 +564,7 @@ export async function runCloudClient(options: CloudClientOptions): Promise<void>
         }
       } catch (error) {
         if (error instanceof RunnerDisconnectedError) {
+          if (error.tokenRefused) clearRunnerCheckpoints(env);
           log(RUNNER_DISCONNECTED);
           throw error;
         }

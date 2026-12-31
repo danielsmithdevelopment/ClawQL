@@ -240,6 +240,15 @@ async function assertBaseStillPointsAt(
   }
 }
 
+/**
+ * Threads keep their checkpoints in per-worktree refs, and `git gc` in the base
+ * does not look at those. Every fetch into the base may start an automatic gc,
+ * so tell it to pack unreachable objects but never delete them.
+ */
+async function keepUnreachableObjects(baseDir: string, env: NodeJS.ProcessEnv): Promise<void> {
+  await runGit(["config", "gc.pruneExpire", "never"], baseDir, env);
+}
+
 async function ensureBaseCheckout(input: {
   readonly baseDir: string;
   readonly registered: AgentChatRegisteredRepository;
@@ -263,6 +272,7 @@ async function ensureBaseCheckout(input: {
       await assertBaseStillPointsAt(baseDir, cloneUrl, registered.fullName, env);
       // An agent can also write hooks into the shared copy. They must not see the token.
       const withoutHooks = ["-c", "core.hooksPath=/dev/null"];
+      await keepUnreachableObjects(baseDir, env);
       try {
         await runGit(
           [...withoutHooks, "fetch", "origin", registered.defaultRef],
@@ -319,6 +329,7 @@ async function ensureBaseCheckout(input: {
         askEnv,
         token
       );
+      await keepUnreachableObjects(baseDir, env);
     }
   } finally {
     if (askPass) await rm(askPass, { force: true }).catch(() => undefined);

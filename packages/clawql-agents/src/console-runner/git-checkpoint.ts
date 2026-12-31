@@ -8,6 +8,8 @@
  * - Untracked file contents are captured INSIDE each checkpoint commit using a
  *   temporary `GIT_INDEX_FILE` so the customer's real `.git/index` is never touched,
  *   `.gitignore` is respected, symlinks are refused, and total untracked size is capped.
+ * - Checkpoint objects and refs live in a private repository in the runner's data
+ *   folder (`checkpoint-store.ts`), never in the customer's repository.
  * - Untracked file diffs never call `readFile` (which follows symlinks); all worktree
  *   file reads use `worktree-diff.ts`'s `lstatSync` + `O_NOFOLLOW | O_NONBLOCK` helpers.
  */
@@ -16,12 +18,25 @@ import { tmpdir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
 
 import {
+  CHECKPOINT_FILES_MISSING,
+  checkpointReadEnv,
+  checkpointWriteEnv,
+  deleteCheckpointFromStore,
+  isCheckpointStoreRef,
+  requireCheckpointStoreDir,
+  resolveStoreRef,
+  returnCommitToRepository,
+  saveCheckpointInStore,
+  storeHasObjects,
+  withThrowawayObjects,
+} from "./checkpoint-store.js";
+import {
   loadStoredWorktreeRecord,
   readSessionIdForWorktree,
   readSessionStartCommit,
   worktreeRecordPath,
 } from "./customer-workspace.js";
-import { runSafeGit, type SafeGitRecord } from "./safe-git.js";
+import { runSafeGit, SafeGitError, type SafeGitRecord } from "./safe-git.js";
 import {
   isWorktreeRelativePathSafe,
   parentsInsideWorktree,
@@ -72,10 +87,12 @@ const GIT_ADD_CHUNK_SIZE = 100;
 function runCheckpointSafeGit(
   record: SafeGitRecord,
   args: readonly string[],
-  env?: NodeJS.ProcessEnv
+  env?: NodeJS.ProcessEnv,
+  input?: string
 ): string {
   return runSafeGit(record, args, {
     env,
+    input,
     maxBuffer: DIFF_MAX_BUFFER,
     configScope: "exec_only",
   });
@@ -154,75 +171,93 @@ export function parseGitNameStatusZ(stdout: string): Array<{
   return out;
 }
 
-export function clawqlCheckpointRefName(checkpointId: string): string {
-  const id = checkpointId.trim();
-  if (!isSafeCheckpointRefId(id)) {
-    throw new Error("Checkpoint id is not safe for a git ref name.");
-  }
-  return `refs/worktree/clawql/checkpoints/${id}`;
-}
-
+/** Save the checkpoint in the thread's private store and return the ref that names it there. */
 export function anchorGitCheckpointRef(
   record: SafeGitRecord,
   checkpointId: string,
   commitHash: string,
-  env?: NodeJS.ProcessEnv
+  env: NodeJS.ProcessEnv = process.env
 ): string {
   const sha = commitHash.trim();
   if (!isSafeGitObjectName(sha)) {
     throw new Error("Checkpoint git ref is not a safe object name.");
   }
-  const ref = clawqlCheckpointRefName(checkpointId);
-  runCheckpointSafeGit(record, ["update-ref", ref, sha], env);
-  return ref;
+  if (!isSafeCheckpointRefId(checkpointId)) {
+    throw new Error("Checkpoint id is not safe for a git ref name.");
+  }
+  return saveCheckpointInStore(record, { checkpointId: checkpointId.trim(), commit: sha, env });
 }
 
 export function deleteGitCheckpointRef(
   record: SafeGitRecord,
   checkpointId: string,
-  env?: NodeJS.ProcessEnv
+  env: NodeJS.ProcessEnv = process.env
 ): void {
   if (!isSafeCheckpointRefId(checkpointId)) return;
-  const ref = clawqlCheckpointRefName(checkpointId);
-  try {
-    runCheckpointSafeGit(record, ["update-ref", "-d", ref], env);
-  } catch {
-    // Anchor may already be deleted.
+  deleteCheckpointFromStore(record, checkpointId.trim(), env);
+}
+
+type CheckpointState = "ok" | "changed" | "missing";
+
+function checkpointState(
+  record: SafeGitRecord,
+  expectedHash: string,
+  options: { readonly anchorRef?: string | null; readonly env: NodeJS.ProcessEnv }
+): CheckpointState {
+  const sha = expectedHash.trim();
+  if (!isSafeGitObjectName(sha)) return "changed";
+  const { env } = options;
+  const anchor = options.anchorRef?.trim();
+  const store = requireCheckpointStoreDir(record, env);
+  const resolveInWorktree = (name: string): string | null => {
+    try {
+      return runCheckpointSafeGit(record, ["rev-parse", "--verify", name], env).trim();
+    } catch (error) {
+      if (error instanceof SafeGitError) throw error;
+      return null;
+    }
+  };
+  if (anchor) {
+    const anchored = isCheckpointStoreRef(anchor)
+      ? resolveStoreRef(store, anchor)
+      : resolveInWorktree(anchor);
+    if (!anchored) return "missing";
+    if (anchored.toLowerCase() !== sha.toLowerCase()) return "changed";
   }
+  if (storeHasObjects(store, [`${sha}^{commit}`, `${sha}^{tree}`])) return "ok";
+  return resolveInWorktree(`${sha}^{commit}`) && resolveInWorktree(`${sha}^{tree}`)
+    ? "ok"
+    : "missing";
 }
 
 /**
- * Verify that `expectedHash` still resolves to the exact commit object in the
- * worktree, and (when an anchor ref was recorded) that the anchor still points
- * to `expectedHash`. Refuses tampered or missing checkpoints.
+ * Verify that `expectedHash` is still the exact commit that was saved, and (when
+ * an anchor ref was recorded) that the anchor still points to it. Refuses
+ * tampered or missing checkpoints.
  */
 export function verifyGitCheckpointHash(
   record: SafeGitRecord,
   expectedHash: string,
   options?: { readonly anchorRef?: string | null; readonly env?: NodeJS.ProcessEnv }
 ): boolean {
-  const sha = expectedHash.trim();
-  if (!isSafeGitObjectName(sha)) return false;
-  try {
-    const resolved = runCheckpointSafeGit(
-      record,
-      ["rev-parse", "--verify", `${sha}^{commit}`],
-      options?.env
-    ).trim();
-    if (resolved.toLowerCase() !== sha.toLowerCase()) return false;
-    const anchor = options?.anchorRef?.trim();
-    if (anchor) {
-      const anchored = runCheckpointSafeGit(
-        record,
-        ["rev-parse", "--verify", anchor],
-        options?.env
-      ).trim();
-      if (anchored.toLowerCase() !== sha.toLowerCase()) return false;
-    }
-    return true;
-  } catch {
-    return false;
+  return (
+    checkpointState(record, expectedHash, {
+      anchorRef: options?.anchorRef,
+      env: options?.env ?? process.env,
+    }) === "ok"
+  );
+}
+
+function requireIntactCheckpoint(
+  record: SafeGitRecord,
+  sha: string,
+  options: { readonly anchorRef?: string | null; readonly env: NodeJS.ProcessEnv }
+): void {
+  const state = checkpointState(record, sha, options);
+  if (state === "changed") {
+    throw new Error("This checkpoint hash no longer matches the worktree and cannot be rewound.");
   }
+  if (state === "missing") throw new Error(CHECKPOINT_FILES_MISSING);
 }
 
 type TempTreeSnapshot = {
@@ -269,10 +304,15 @@ export function listSafeUntrackedSymlinkPaths(
  */
 function buildTempWorktreeTree(
   record: SafeGitRecord,
-  options?: { readonly env?: NodeJS.ProcessEnv; readonly maxUntrackedBytes?: number }
+  options: {
+    readonly env: NodeJS.ProcessEnv;
+    /** `env`, plus where git may write the tree's objects. Never the customer's repository. */
+    readonly objectEnv: NodeJS.ProcessEnv;
+    readonly maxUntrackedBytes?: number;
+  }
 ): TempTreeSnapshot {
-  const env = options?.env ?? process.env;
-  const maxUntrackedBytes = options?.maxUntrackedBytes ?? RUNNER_CHECKPOINT_UNTRACKED_MAX_BYTES;
+  const { env } = options;
+  const maxUntrackedBytes = options.maxUntrackedBytes ?? RUNNER_CHECKPOINT_UNTRACKED_MAX_BYTES;
   const headSha = runCheckpointSafeGit(
     record,
     ["rev-parse", "--verify", "HEAD^{commit}"],
@@ -284,7 +324,7 @@ function buildTempWorktreeTree(
 
   const tempDir = mkdtempSync(join(tmpdir(), "clawql-ckpt-idx-"));
   const tempIndex = join(tempDir, "index");
-  const idxEnv: NodeJS.ProcessEnv = { ...env, GIT_INDEX_FILE: tempIndex };
+  const idxEnv: NodeJS.ProcessEnv = { ...options.objectEnv, GIT_INDEX_FILE: tempIndex };
   try {
     runCheckpointSafeGit(record, ["read-tree", headSha], idxEnv);
     runCheckpointSafeGit(record, ["add", "-u"], idxEnv);
@@ -450,9 +490,14 @@ export function captureGitCheckpointCommit(
       preexistingIgnoredPaths: parsed.preexistingIgnoredPaths,
     };
   }
-  const snap = buildTempWorktreeTree(record, options);
+  const objectEnv = checkpointWriteEnv(record, env);
+  const snap = buildTempWorktreeTree(record, {
+    env,
+    objectEnv,
+    maxUntrackedBytes: options?.maxUntrackedBytes,
+  });
   const commitEnv: NodeJS.ProcessEnv = {
-    ...env,
+    ...objectEnv,
     GIT_AUTHOR_NAME: "Ontologiql Runner",
     GIT_AUTHOR_EMAIL: "runner@ontologiql.local",
     GIT_COMMITTER_NAME: "Ontologiql Runner",
@@ -487,6 +532,39 @@ export function buildUntrackedTruncatedWarning(skippedPaths: readonly string[]):
     : `Some untracked files exceeded the ${limitMb} MB checkpoint limit and were not saved in this checkpoint.`;
 }
 
+/** `diff-tree --raw -z` between the live tree and a checkpoint. */
+function parseRawDiffTreeZ(stdout: string): Array<{
+  readonly code: string;
+  readonly path: string;
+  /** The file content a restore needs. Null for a delete or a submodule. */
+  readonly restoredBlob: string | null;
+}> {
+  const tokens = splitGitNul(stdout);
+  const out: Array<{ code: string; path: string; restoredBlob: string | null }> = [];
+  for (let i = 0; i + 1 < tokens.length; i += 2) {
+    const [, mode = "", , blob = "", code = ""] = (tokens[i] ?? "").split(" ");
+    const path = tokens[i + 1] ?? "";
+    const isFile = !code.startsWith("D") && mode !== "160000";
+    out.push({ code, path, restoredBlob: isFile ? blob : null });
+  }
+  return out;
+}
+
+function hasAllObjects(
+  record: SafeGitRecord,
+  names: readonly string[],
+  env: NodeJS.ProcessEnv
+): boolean {
+  if (names.length === 0) return true;
+  const raw = runCheckpointSafeGit(
+    record,
+    ["cat-file", "--batch-check=%(objecttype)"],
+    env,
+    `${names.join("\n")}\n`
+  );
+  return !/ missing$/m.test(raw);
+}
+
 /**
  * Compute the exact list of files that rewinding to `checkpointCommit` will
  * restore or delete, including untracked files whose contents were saved in the
@@ -508,14 +586,8 @@ export function previewGitCheckpointRewind(
   }
 ): RunnerRewindPreviewResult {
   const sha = input.checkpointCommit.trim();
-  if (
-    !verifyGitCheckpointHash(record, sha, {
-      anchorRef: input.anchorRef,
-      env: input.env,
-    })
-  ) {
-    throw new Error("This checkpoint hash no longer matches the worktree and cannot be rewound.");
-  }
+  const env = input.env ?? process.env;
+  requireIntactCheckpoint(record, sha, { anchorRef: input.anchorRef, env });
 
   const protectedPaths = new Set<string>([
     ...(input.preexistingUntrackedPaths ?? []),
@@ -526,16 +598,23 @@ export function previewGitCheckpointRewind(
   const isProtectedFromDelete = (path: string): boolean =>
     protectedPaths.has(path) || isProtectedByPreexistingIgnored(path, preexistingIgnored);
 
-  const live = buildTempWorktreeTree(record, { env: input.env });
-  const raw = runCheckpointSafeGit(
-    record,
-    ["diff-tree", "-r", "--name-status", "-z", "--no-renames", live.treeHash, sha],
-    input.env
-  );
+  const raw = withThrowawayObjects(record, env, (objectEnv) => {
+    const live = buildTempWorktreeTree(record, { env, objectEnv });
+    return runCheckpointSafeGit(
+      record,
+      ["diff-tree", "-r", "--raw", "--no-abbrev", "-z", "--no-renames", live.treeHash, sha],
+      objectEnv
+    );
+  });
 
   const files: RunnerRewindPreviewFile[] = [];
   const seen = new Set<string>();
-  for (const row of parseGitNameStatusZ(raw)) {
+  const rows = parseRawDiffTreeZ(raw);
+  const needed = rows.flatMap((row) => (row.restoredBlob ? [row.restoredBlob] : []));
+  if (!hasAllObjects(record, needed, checkpointReadEnv(record, env))) {
+    throw new Error(CHECKPOINT_FILES_MISSING);
+  }
+  for (const row of rows) {
     if (!row.path || !isSafeWorkspaceRelativePath(row.path, record.workTree)) continue;
     if (row.code.startsWith("D")) {
       // NEVER list or delete a file that already existed before the checkpoint
@@ -551,7 +630,7 @@ export function previewGitCheckpointRewind(
 
   // Detect symlinks created after the checkpoint (via lstat, never following targets)
   // so rewind unlinks the symlink itself without touching its target.
-  for (const symlinkPath of listSafeUntrackedSymlinkPaths(record, input.env)) {
+  for (const symlinkPath of listSafeUntrackedSymlinkPaths(record, env)) {
     if (seen.has(symlinkPath)) continue;
     if (preexistingSymlinks.has(symlinkPath) || isProtectedFromDelete(symlinkPath)) continue;
     files.push({ path: symlinkPath, action: "delete" });
@@ -603,9 +682,7 @@ export function applyGitCheckpointCommit(
   }
 ): ApplyGitCheckpointResult {
   const sha = input.checkpointCommit.trim();
-  if (!verifyGitCheckpointHash(record, sha, { anchorRef: input.anchorRef, env: input.env })) {
-    throw new Error("This checkpoint hash no longer matches the worktree and cannot be rewound.");
-  }
+  const env = input.env ?? process.env;
 
   const protectedPaths = new Set<string>([
     ...(input.preexistingUntrackedPaths ?? []),
@@ -637,6 +714,11 @@ export function applyGitCheckpointCommit(
       input.env
     ).trim();
     if (currentHead.toLowerCase() !== beforeHead.toLowerCase()) {
+      if (!returnCommitToRepository(record, beforeHead, env)) {
+        throw new Error(
+          "The commit this thread was on before that turn is no longer in the project. Nothing was changed."
+        );
+      }
       runCheckpointSafeGit(record, ["reset", "--mixed", beforeHead], input.env);
     }
   }
@@ -665,7 +747,7 @@ export function applyGitCheckpointCommit(
     runCheckpointSafeGit(
       record,
       ["restore", `--source=${sha}`, "--worktree", "--", ...chunk],
-      input.env
+      checkpointReadEnv(record, env)
     );
   }
 
@@ -842,8 +924,26 @@ export function diffAgainstGitCheckpoint(
   if (!isSafeGitObjectName(ref)) {
     throw new Error("Checkpoint git ref is not a safe object name.");
   }
+  const env = options.env ?? process.env;
+  requireIntactCheckpoint(record, ref, { env });
+  return withThrowawayObjects(record, env, (objectEnv) =>
+    diffLiveTreeAgainst(record, ref, { ...options, env, objectEnv })
+  );
+}
+
+function diffLiveTreeAgainst(
+  record: SafeGitRecord,
+  ref: string,
+  options: {
+    readonly env: NodeJS.ProcessEnv;
+    readonly objectEnv: NodeJS.ProcessEnv;
+    readonly authoredBy?: RunnerGitChange["authoredBy"];
+    readonly maxChanges?: number;
+    readonly hideWhitespace?: boolean;
+  }
+): GitDiffResult {
   const authoredBy = options.authoredBy ?? "agent";
-  const live = buildTempWorktreeTree(record, { env: options.env });
+  const live = buildTempWorktreeTree(record, options);
   const nameStatus = runCheckpointSafeGit(
     record,
     [
@@ -857,7 +957,7 @@ export function diffAgainstGitCheckpoint(
       ref,
       live.treeHash,
     ],
-    options.env
+    options.objectEnv
   );
   const changes: RunnerGitChange[] = [];
   for (const row of parseGitNameStatusZ(nameStatus)) {
@@ -881,7 +981,7 @@ export function diffAgainstGitCheckpoint(
           "--",
           path,
         ],
-        options.env
+        options.objectEnv
       );
       diff = stdout.trim() ? truncateDiffText(stdout) : `(no diff for ${path})`;
     } catch {

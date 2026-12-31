@@ -10,6 +10,7 @@ import { readableErrorText } from "clawql-core";
 import { Effect } from "effect";
 
 import { AgentClientProtocol, makeAgentClientProtocolLayer } from "../acp/client.js";
+import { gatewayRefusalText } from "../acp/gateway-refusal.js";
 import { applyAcpSessionModelEffect } from "../acp/session-model.js";
 import type { AcpInitializeResult, AcpMcpServerRef, AcpPermissionOutcome } from "../acp/types.js";
 import { randomBytes } from "node:crypto";
@@ -661,7 +662,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
             id: `act_${session.seq + 1}`,
             kind: kindName === "agent_thought_chunk" ? "thought" : "tool",
             title,
-            detail: chunk || title,
+            detail: gatewayRefusalText(update) ?? (chunk || title),
             policyDecision: null,
             taintLabels: null,
             wormEntryId: null,

@@ -72,20 +72,27 @@ export function parseIncludePathsInput(raw: unknown): string[] {
   if (raw.length > INCLUDE_PATH_LIMIT) {
     throw new Error(`At most ${INCLUDE_PATH_LIMIT} include paths.`);
   }
-  const out: string[] = [];
-  const seen = new Set<string>();
+  const out = new Set<string>();
+  const refused: string[] = [];
+  let reason = "";
   for (const item of raw) {
     if (typeof item !== "string") {
       throw new Error("Include path must be a string.");
     }
     if (!item.trim()) continue;
-    const next = normalizeIncludePath(item);
-    if (!seen.has(next)) {
-      seen.add(next);
-      out.push(next);
+    try {
+      out.add(normalizeIncludePath(item));
+    } catch (error) {
+      refused.push(item.trim().slice(0, 80));
+      reason = error instanceof Error ? error.message : String(error);
     }
   }
-  return out;
+  if (refused.length > 0) {
+    const paths =
+      refused.length === 1 ? "1 path was refused" : `${refused.length} paths were refused`;
+    throw new Error(`${paths} and nothing was saved: ${refused.join(", ")}. ${reason}`);
+  }
+  return [...out];
 }
 
 async function pathMissing(path: string): Promise<boolean> {
