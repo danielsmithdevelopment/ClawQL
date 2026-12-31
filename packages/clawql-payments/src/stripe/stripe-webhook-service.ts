@@ -87,6 +87,10 @@ export function verifyStripeWebhookSignature(
   }
 }
 
+function reversedUsd(transfer: Stripe.Transfer): number | undefined {
+  return transfer.amount_reversed ? transfer.amount_reversed / 100 : undefined;
+}
+
 /** Effect service for Stripe webhook verification and WORM-audited event handling. */
 export class StripeWebhookService extends Context.Service<
   StripeWebhookService,
@@ -386,6 +390,7 @@ export function stripeWebhookLiveLayer(): Layer.Layer<
                     tenantId: payoutTenant,
                     payoutId: transfer.id,
                     reason: "transfer.reversed",
+                    amountReversedUsd: reversedUsd(transfer),
                     correlationId: options.correlationId ?? event.id,
                   })
                 );
@@ -411,6 +416,7 @@ export function stripeWebhookLiveLayer(): Layer.Layer<
                     transfer.metadata?.clawql_tenant?.trim() || tenantFromEvent(event, tenantId),
                   payoutId: transfer.id,
                   reason: "transfer.reversed",
+                  amountReversedUsd: reversedUsd(transfer),
                   correlationId: options.correlationId ?? event.id,
                 })
               );
