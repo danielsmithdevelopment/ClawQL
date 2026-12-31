@@ -12,12 +12,20 @@
  */
 
 import { Context, Data, Effect, Layer, Semaphore } from "effect";
-import { readJsonObjectFile, updateJsonObject, writeJsonObjectFileAtomic } from "clawql-core";
+import {
+  readJsonObjectFile,
+  readJsonObjectFileShared,
+  updateJsonObject,
+  writeJsonObjectFileAtomic,
+} from "clawql-core";
 import type { Named, OrgId, PrincipalId } from "clawql-gdp";
 
 import {
+  AuthFailureReportRef,
+  collectAuthFailureEffect,
   emitAuthEventEffect,
   noopAuthEventSink,
+  reportGenuineTokenEffect,
   type AuthEvent,
   type AuthEventSink,
 } from "../audit/auth-events.js";
@@ -81,11 +89,11 @@ function errMsg(cause: unknown): string {
  * even when an old file is still on disk.
  */
 function parseIssuedApiKeyStore(
-  parsed: Record<string, unknown> | null,
+  parsed: Readonly<Record<string, unknown>> | null,
   path: string
 ): IssuedApiKeyStoreFile {
   if (!parsed) return emptyStore();
-  const file = parsed as IssuedApiKeyStoreFile;
+  const file = parsed as unknown as IssuedApiKeyStoreFile;
   if (!Array.isArray(file.keys)) {
     throw new Error(`corrupt API key store (expected keys array): ${path}`);
   }
@@ -94,19 +102,21 @@ function parseIssuedApiKeyStore(
 
 async function loadIssuedApiKeyStore(
   path: string,
-  env?: NodeJS.ProcessEnv
+  env?: NodeJS.ProcessEnv,
+  read: typeof readJsonObjectFileShared = readJsonObjectFile
 ): Promise<IssuedApiKeyStoreFile> {
   issuedApiKeyStoresRead().add(path);
-  return parseIssuedApiKeyStore(await readJsonObjectFile(path, env), path);
+  return parseIssuedApiKeyStore(await read(path, env), path);
 }
 
 /** Effect: load the store. Missing → empty; corrupt → {@link ApiKeyStoreError}. */
 export function loadIssuedApiKeyStoreEffect(
   path: string,
-  env?: NodeJS.ProcessEnv
+  env?: NodeJS.ProcessEnv,
+  read?: typeof readJsonObjectFileShared
 ): Effect.Effect<IssuedApiKeyStoreFile, ApiKeyStoreError> {
   return Effect.tryPromise({
-    try: () => loadIssuedApiKeyStore(path, env),
+    try: () => loadIssuedApiKeyStore(path, env, read),
     catch: (cause) =>
       new ApiKeyStoreError({ reason: `Failed to load API key store: ${errMsg(cause)}`, cause }),
   });
@@ -191,9 +201,11 @@ export class IssuedApiKeyStore {
 
   /** Fire an audit event on a detached daemon fiber — keeps callers (esp. sync-run `validate`) non-blocking. */
   private notify(event: AuthEvent): Effect.Effect<void> {
-    return Effect.forkDetach(
-      emitEffect(this.eventSink, event).pipe(Effect.catch(() => Effect.void))
-    ).pipe(Effect.asVoid);
+    const save = emitEffect(this.eventSink, event).pipe(Effect.catch(() => Effect.void));
+    return Effect.gen(function* () {
+      if (yield* collectAuthFailureEffect(event)) return;
+      yield* Effect.forkDetach(save);
+    });
   }
 
   load(): Effect.Effect<IssuedApiKeyStoreFile, ApiKeyStoreError> {
@@ -302,9 +314,11 @@ export class IssuedApiKeyStore {
         return { ok: false, reason: "bad_format" } as const;
       }
 
-      const loaded = yield* loadIssuedApiKeyStoreEffect(this.options.path, this.options.env).pipe(
-        Effect.result
-      );
+      const loaded = yield* loadIssuedApiKeyStoreEffect(
+        this.options.path,
+        this.options.env,
+        readJsonObjectFileShared
+      ).pipe(Effect.result);
       if (loaded._tag === "Failure") {
         yield* this.notify({
           type: "API_KEY_INVALID",
@@ -326,6 +340,12 @@ export class IssuedApiKeyStore {
         return { ok: false, reason: "not_found", keyId: parsed.id } as const;
       }
 
+      const hash = yield* hashApiKeySecretEffect(record.salt, parsed.raw);
+      const matches = yield* hashesEqualEffect(hash, record.secretHash);
+      const expired =
+        record.expiresAt !== undefined && Date.parse(record.expiresAt) <= this.now().getTime();
+      if (matches && (record.revokedAt || expired)) yield* reportGenuineTokenEffect;
+
       if (record.revokedAt) {
         yield* this.notify({
           type: "API_KEY_INVALID",
@@ -336,7 +356,7 @@ export class IssuedApiKeyStore {
         return { ok: false, reason: "revoked", keyId: record.id } as const;
       }
 
-      if (record.expiresAt && Date.parse(record.expiresAt) <= this.now().getTime()) {
+      if (expired) {
         yield* this.notify({
           type: "API_KEY_INVALID",
           reason: "expired",
@@ -346,8 +366,6 @@ export class IssuedApiKeyStore {
         return { ok: false, reason: "expired", keyId: record.id } as const;
       }
 
-      const hash = yield* hashApiKeySecretEffect(record.salt, parsed.raw);
-      const matches = yield* hashesEqualEffect(hash, record.secretHash);
       if (!matches) {
         yield* this.notify({
           type: "API_KEY_INVALID",
@@ -505,10 +523,12 @@ export class IssuedApiKeyStore {
    * (so static `CLAWQL_API_KEY` / other resolvers can still match).
    */
   asClaimsResolver(): ApiKeyClaimsResolver {
-    return async (presented) => {
+    return async (presented, _headers, report) => {
       const parsed = await Effect.runPromise(parseApiKeySecretEffect(presented));
       if (!parsed) return null;
-      const result = await Effect.runPromise(this.validate(presented));
+      const result = await Effect.runPromise(
+        this.validate(presented).pipe(Effect.provideService(AuthFailureReportRef, report))
+      );
       if (!result.ok) {
         if (result.reason === "store_unavailable") {
           throw new Error("Issued API key store unavailable");

@@ -11,6 +11,7 @@ import { createRequire } from "node:module";
 import { Data, Effect } from "effect";
 import type { JWTPayload, JWTVerifyGetKey } from "jose";
 
+import { reportIfExpiredJwtEffect } from "./audit/auth-events.js";
 import type { AtrClaims, AuthHeaderSource } from "./gateway.js";
 import { assertEmailDomainAllowed } from "./policy.js";
 
@@ -323,7 +324,7 @@ export function verifyOidcBearerTokenEffect(
           reason: cause instanceof Error ? cause.message : "OIDC JWT verification failed",
           cause,
         }),
-    });
+    }).pipe(Effect.tapError((err) => reportIfExpiredJwtEffect(err.cause)));
     const claims = atrClaimsFromJwtPayload(payload, config);
     yield* Effect.try({
       try: () =>

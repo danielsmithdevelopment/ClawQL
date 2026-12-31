@@ -1448,6 +1448,39 @@ export async function readPostgresJsonObject(
   });
 }
 
+export type PostgresJsonSnapshot = {
+  /** Changes with every write of the row. */
+  readonly stamp: string;
+  readonly body: Record<string, unknown>;
+};
+
+/** Read one row. When it is still the `known` one, Postgres does not send the body again. */
+export async function readPostgresJsonObjectIfChanged(
+  path: string,
+  known: PostgresJsonSnapshot | undefined,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<PostgresJsonSnapshot | null> {
+  return runStatePromise(async () => {
+    const home = resolveStateHome(env);
+    const homeKey = resolveStateNamespace(env);
+    const key = canonicalStatePath(path, home);
+    return withRoleTransaction(env, orgIdFromStatePath(path, home), async (client) => {
+      const result = await client.query<{ stamp: string; body: unknown }>(
+        `SELECT stamp, CASE WHEN stamp = $3 THEN NULL ELSE body END AS body
+         FROM (
+           SELECT version || '/' || extract(epoch FROM updated_at) AS stamp, body
+           FROM ${CLAWQL_STATE_TABLE} WHERE home = $1 AND path = $2
+         ) AS row`,
+        [homeKey, key, known?.stamp ?? ""]
+      );
+      const row = result.rows[0];
+      if (!row) return null;
+      if (known && row.stamp === known.stamp) return known;
+      return { stamp: row.stamp, body: parseBody(path, row.body) };
+    });
+  });
+}
+
 export async function deletePostgresJsonObject(
   path: string,
   env: NodeJS.ProcessEnv = process.env
@@ -2833,6 +2866,8 @@ export type PostgresRateLimitConsumeInput = {
   readonly bucketKey: string;
   readonly windowMs: number;
   readonly limit: number;
+  /** How much to add to the bucket. Default 1. */
+  readonly amount?: number;
   readonly nowMs?: number;
   readonly pruneExpired?: boolean;
   readonly env?: NodeJS.ProcessEnv;
@@ -2948,6 +2983,7 @@ export async function consumePostgresRateLimit(
     }
     const windowMs = Math.max(1, Math.floor(input.windowMs));
     const limit = Math.max(1, Math.floor(input.limit));
+    const amount = Math.max(1, Math.floor(input.amount ?? 1));
     const nowMs = Math.floor(input.nowMs ?? Date.now());
     const nextExpiresAtMs = nowMs + windowMs;
     rateLimitConsumeCount += 1;
@@ -2963,22 +2999,22 @@ export async function consumePostgresRateLimit(
       }>(
         `INSERT INTO ${CLAWQL_RATE_LIMITS_TABLE}
            (home, scope, bucket_key, window_start_ms, count, expires_at_ms)
-         VALUES ($1, $2, $3, $4::bigint, 1, $5::bigint)
+         VALUES ($1, $2, $3, $4::bigint, $6::integer, $5::bigint)
          ON CONFLICT (home, scope, bucket_key) DO UPDATE SET
            window_start_ms = CASE
              WHEN ${CLAWQL_RATE_LIMITS_TABLE}.expires_at_ms <= $4::bigint THEN $4::bigint
              ELSE ${CLAWQL_RATE_LIMITS_TABLE}.window_start_ms
            END,
            count = CASE
-             WHEN ${CLAWQL_RATE_LIMITS_TABLE}.expires_at_ms <= $4::bigint THEN 1
-             ELSE ${CLAWQL_RATE_LIMITS_TABLE}.count + 1
+             WHEN ${CLAWQL_RATE_LIMITS_TABLE}.expires_at_ms <= $4::bigint THEN $6::integer
+             ELSE ${CLAWQL_RATE_LIMITS_TABLE}.count + $6::integer
            END,
            expires_at_ms = CASE
              WHEN ${CLAWQL_RATE_LIMITS_TABLE}.expires_at_ms <= $4::bigint THEN $5::bigint
              ELSE ${CLAWQL_RATE_LIMITS_TABLE}.expires_at_ms
            END
          RETURNING count, window_start_ms, expires_at_ms`,
-        [homeKey, scope, bucketKey, String(nowMs), String(nextExpiresAtMs)]
+        [homeKey, scope, bucketKey, String(nowMs), String(nextExpiresAtMs), amount]
       );
       if (shouldPrune) {
         await client.query(

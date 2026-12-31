@@ -11,26 +11,27 @@
  * stored. Hosted mode requires `CLAWQL_RATE_LIMIT_HMAC_SECRET` and has no fallback.
  */
 
-import { isHostedGatewayMode } from "clawql-api";
 import {
   consumePostgresRateLimit,
   decrementPostgresRateLimit,
   hashInProcessRateLimitKey,
-  hashRateLimitBucketKey,
   resetPostgresRateLimitKey,
-  stateDatabaseUrl,
-  stateSystemDatabaseUrl,
 } from "clawql-core";
 import type { Request, Response } from "express";
 import rateLimit, { type ClientRateLimitInfo, type Options, type Store } from "express-rate-limit";
 
-type Bucket = { count: number; resetAt: number };
+import {
+  RateLimitBuckets,
+  rateLimitBucketKey,
+  type RateLimitBucket,
+  type RateLimitBucketKey,
+} from "../rate-limit-buckets.js";
 
 const DEFAULT_WINDOW_MS = 60_000;
 const WEBHOOK_RATE_LIMIT_SCOPE = "webhook";
 export const DEFAULT_MAX_WEBHOOK_RATE_LIMIT_BUCKETS = 10_000;
 
-const buckets = new Map<string, Bucket>();
+const buckets = new RateLimitBuckets(DEFAULT_WINDOW_MS, (resetAt) => ({ count: 0, resetAt }));
 
 function webhookRateLimitPerMinute(env: NodeJS.ProcessEnv = process.env): number {
   const parsed = Number.parseInt(env.CLAWQL_WEBHOOK_RATE_LIMIT_PER_MIN ?? "120", 10);
@@ -42,70 +43,11 @@ function webhookRateLimitMaxBuckets(env: NodeJS.ProcessEnv = process.env): numbe
   return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_MAX_WEBHOOK_RATE_LIMIT_BUCKETS;
 }
 
-function shouldUseSharedPostgresWebhookRateLimit(env: NodeJS.ProcessEnv): boolean {
-  return Boolean(stateDatabaseUrl(env) && stateSystemDatabaseUrl(env));
-}
+const webhookBucketKey = (clientIp: string, env: NodeJS.ProcessEnv): RateLimitBucketKey =>
+  rateLimitBucketKey(clientIp, env, WEBHOOK_RATE_LIMIT_SCOPE);
 
-type WebhookBucketKey = {
-  readonly key: string;
-  readonly shared: boolean;
-};
-
-let warnedMissingHmacSecret = false;
-
-/**
- * A self-hosted gateway on Postgres that has no HMAC secret keeps limiting, but
- * per process: without the secret there is nothing safe to share between replicas.
- */
-function webhookBucketKey(clientIp: string, env: NodeJS.ProcessEnv): WebhookBucketKey {
-  if (!shouldUseSharedPostgresWebhookRateLimit(env)) {
-    return { key: hashInProcessRateLimitKey(`ip:${clientIp}`), shared: false };
-  }
-  try {
-    return { key: hashRateLimitBucketKey(`ip:${clientIp}`, env), shared: true };
-  } catch (err) {
-    if (isHostedGatewayMode(env)) throw err;
-    if (!warnedMissingHmacSecret) {
-      warnedMissingHmacSecret = true;
-      console.warn(
-        "[webhook-rate-limit] CLAWQL_RATE_LIMIT_HMAC_SECRET is not set; webhook limits are per process, not shared between replicas."
-      );
-    }
-    return { key: hashInProcessRateLimitKey(`ip:${clientIp}`), shared: false };
-  }
-}
-
-function pruneLocalBuckets(now: number, maxBuckets: number, keepKey?: string): void {
-  for (const [key, bucket] of buckets) {
-    if (key === keepKey) continue;
-    if (now >= bucket.resetAt) {
-      buckets.delete(key);
-    }
-  }
-  if (buckets.size < maxBuckets) return;
-  const entries = [...buckets.entries()].sort((a, b) => a[1].resetAt - b[1].resetAt);
-  for (const [key] of entries) {
-    if (buckets.size < maxBuckets) break;
-    if (key === keepKey) continue;
-    buckets.delete(key);
-  }
-}
-
-function incrementLocalBucket(
-  key: string,
-  windowMs: number,
-  now: number,
-  env: NodeJS.ProcessEnv
-): Bucket {
-  const maxBuckets = webhookRateLimitMaxBuckets(env);
-  let bucket = buckets.get(key);
-  if (!bucket || now >= bucket.resetAt) {
-    if (buckets.size >= maxBuckets) {
-      pruneLocalBuckets(now, maxBuckets, key);
-    }
-    bucket = { count: 0, resetAt: now + windowMs };
-    buckets.set(key, bucket);
-  }
+function incrementLocalBucket(key: string, now: number, env: NodeJS.ProcessEnv): RateLimitBucket {
+  const bucket = buckets.current(key, now, webhookRateLimitMaxBuckets(env));
   bucket.count += 1;
   return { count: bucket.count, resetAt: bucket.resetAt };
 }
@@ -116,12 +58,12 @@ async function incrementSharedBucket(input: {
   readonly limit: number;
   readonly nowMs?: number;
   readonly env?: NodeJS.ProcessEnv;
-}): Promise<Bucket> {
+}): Promise<RateLimitBucket> {
   const env = input.env ?? process.env;
   const now = input.nowMs ?? Date.now();
   const { key, shared } = webhookBucketKey(input.clientIp, env);
   if (!shared) {
-    return incrementLocalBucket(key, input.windowMs, now, env);
+    return incrementLocalBucket(key, now, env);
   }
   try {
     const res = await consumePostgresRateLimit({
@@ -139,7 +81,7 @@ async function incrementSharedBucket(input: {
         err instanceof Error ? err.message : String(err)
       }`
     );
-    return incrementLocalBucket(key, input.windowMs, now, env);
+    return incrementLocalBucket(key, now, env);
   }
 }
 
@@ -230,7 +172,7 @@ export function createWebhookRateLimiter(env?: NodeJS.ProcessEnv) {
 export function enforceWebhookRateLimit(req: Request, res: Response): boolean {
   const max = webhookRateLimitPerMinute();
   const key = hashInProcessRateLimitKey(`ip:${req.ip ?? "unknown"}`);
-  const bucket = incrementLocalBucket(key, DEFAULT_WINDOW_MS, Date.now(), process.env);
+  const bucket = incrementLocalBucket(key, Date.now(), process.env);
   if (bucket.count > max) {
     res.status(429).json({ ok: false, error: "rate limit exceeded" });
     return false;
@@ -278,5 +220,5 @@ export function webhookRateLimitBucketCountForTests(): number {
 
 /** @internal test helper */
 export function webhookRateLimitBucketKeysForTests(): string[] {
-  return [...buckets.keys()];
+  return buckets.keys();
 }

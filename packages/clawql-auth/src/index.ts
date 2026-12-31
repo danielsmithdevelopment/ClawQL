@@ -130,12 +130,14 @@ export {
   type AwsSignableRequestInit,
 } from "./aws-sigv4.js";
 export {
+  AuthFailureReportRef,
   emitAuthEventEffect,
   noopAuthEventSink,
   authEventSinkFromPromise,
   composeAuthEventSinks,
   type AuthEvent,
   type AuthEventSink,
+  type AuthFailureReport,
 } from "./audit/auth-events.js";
 export {
   AUTH_WORM_GENESIS_HASH,

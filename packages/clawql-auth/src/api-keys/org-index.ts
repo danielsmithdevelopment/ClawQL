@@ -11,6 +11,7 @@ import {
   isPathInsideHome,
   orgIdFromStatePath,
   readJsonObjectFile,
+  readJsonObjectFileShared,
   resolveStateHome,
   updateJsonObject,
 } from "clawql-core";
@@ -45,6 +46,14 @@ function emptyIndex(): IssuedApiKeyOrgIndexFile {
   return { version: 1, complete: false, keys: {} };
 }
 
+function parseEntry(value: unknown): IssuedApiKeyOrgIndexEntry | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const rec = value as { orgId?: unknown; path?: unknown };
+  if (typeof rec.path !== "string" || !rec.path.trim()) return null;
+  const orgId = typeof rec.orgId === "string" && rec.orgId.trim() ? rec.orgId.trim() : null;
+  return { orgId, path: rec.path.trim() };
+}
+
 function parseIndex(
   parsed: Record<string, unknown> | null,
   path: string
@@ -56,11 +65,8 @@ function parseIndex(
   }
   const out: Record<string, IssuedApiKeyOrgIndexEntry> = {};
   for (const [id, value] of Object.entries(keys as Record<string, unknown>)) {
-    if (!value || typeof value !== "object" || Array.isArray(value)) continue;
-    const rec = value as { orgId?: unknown; path?: unknown };
-    if (typeof rec.path !== "string" || !rec.path.trim()) continue;
-    const orgId = typeof rec.orgId === "string" && rec.orgId.trim() ? rec.orgId.trim() : null;
-    out[id] = { orgId, path: rec.path.trim() };
+    const entry = parseEntry(value);
+    if (entry) out[id] = entry;
   }
   return { version: 1, complete: parsed.complete === true, keys: out };
 }
@@ -75,11 +81,6 @@ function relativeStorePath(storePath: string, home: string): string | null {
 function absoluteStorePath(relOrAbs: string, home: string): string {
   if (isAbsolute(relOrAbs)) return resolve(relOrAbs);
   return resolve(home, relOrAbs);
-}
-
-async function loadIndex(env: NodeJS.ProcessEnv): Promise<IssuedApiKeyOrgIndexFile> {
-  const path = issuedApiKeyOrgIndexPath(env);
-  return parseIndex(await readJsonObjectFile(path, env), path);
 }
 
 /** Effect: remember which store owns `keyId`. No-op when the store is outside home. */
@@ -222,6 +223,47 @@ export function commitIssuedApiKeyOrgIndexRebuildEffect(input: {
   });
 }
 
+export type IssuedApiKeyStoreLookup = {
+  /** Absolute path of the store that has the key, or `null` when the index has no entry. */
+  readonly path: string | null;
+  /** False until a full rebuild of the index was saved. A missing entry then proves nothing. */
+  readonly complete: boolean;
+};
+
+/**
+ * Effect: which store has `keyId`. Runs for every request with an issued key, also a made-up
+ * one, so it shares the read with other requests and looks at one entry only.
+ */
+export function findIssuedApiKeyStoreEffect(
+  keyId: string,
+  env: NodeJS.ProcessEnv = process.env
+): Effect.Effect<IssuedApiKeyStoreLookup, ApiKeyOrgIndexError> {
+  return Effect.tryPromise({
+    try: async () => {
+      const home = resolveStateHome(env);
+      const indexPath = issuedApiKeyOrgIndexPath(env);
+      const index = await readJsonObjectFileShared(indexPath, env);
+      if (!index) return { path: null, complete: false };
+      const keys = index.keys;
+      if (!keys || typeof keys !== "object" || Array.isArray(keys)) {
+        throw new Error(`corrupt API key org index (expected keys object): ${indexPath}`);
+      }
+      const complete = index.complete === true;
+      const entry = Object.hasOwn(keys, keyId)
+        ? parseEntry((keys as Record<string, unknown>)[keyId])
+        : null;
+      if (!entry) return { path: null, complete };
+      const path = absoluteStorePath(entry.path, home);
+      return { path: isPathInsideHome(path, home) ? path : null, complete };
+    },
+    catch: (cause) =>
+      new ApiKeyOrgIndexError({
+        reason: `Failed to read API key org index: ${errMsg(cause)}`,
+        cause,
+      }),
+  });
+}
+
 /**
  * Effect: absolute store path for `keyId`, or `null` when the index has no entry.
  * Missing index is a miss, not a scan of every org store.
@@ -230,20 +272,5 @@ export function lookupIssuedApiKeyStorePathEffect(
   keyId: string,
   env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<string | null, ApiKeyOrgIndexError> {
-  return Effect.tryPromise({
-    try: async () => {
-      const home = resolveStateHome(env);
-      const index = await loadIndex(env);
-      const entry = index.keys[keyId];
-      if (!entry) return null;
-      const abs = absoluteStorePath(entry.path, home);
-      if (!isPathInsideHome(abs, home)) return null;
-      return abs;
-    },
-    catch: (cause) =>
-      new ApiKeyOrgIndexError({
-        reason: `Failed to read API key org index: ${errMsg(cause)}`,
-        cause,
-      }),
-  });
+  return findIssuedApiKeyStoreEffect(keyId, env).pipe(Effect.map((found) => found.path));
 }

@@ -1,4 +1,5 @@
 export * from "./sha256.js";
+export { readJsonObjectFileShared } from "./shared-json-read.js";
 export {
   deleteJsonObjectFile,
   jsonObjectFileReadCountForTests,

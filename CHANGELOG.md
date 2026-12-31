@@ -84,6 +84,7 @@ helm upgrade --install clawql ./manifests/charts/clawql-mcp \
 
 ### Fixed
 
+- **Failed tokens on the gateway are cheap and limited.** With Postgres state, each invalid token cost up to several database transactions, so a flood filled the connection pool, used more and more memory, and made valid requests wait for seconds. Requests that arrive together now share one read of the key stores, and the token is checked before the request body is read. More than 120 failed tokens a minute from one address, or 3,000 over all, get 429. Valid tokens keep working, also from the same address, and an expired token still gets 401, so clients sign in again. See [Failed tokens on the gateway](docs/security/idp-login-abuse-ownership.md#failed-tokens-on-the-gateway).
 - **Pulumi edge CI 401 on account-scoped Cloudflare tokens** — `/user/tokens/verify` often returns 401 for Workers account tokens after R2 bucket create succeeds. Accept `CLOUDFLARE_API_TOKEN_ID` (or explicit `CLAWQL_R2_*` S3 keys) when deriving R2 credentials for the Pulumi state backend ([`scripts/pulumi/ensure-r2-state-backend.sh`](scripts/pulumi/ensure-r2-state-backend.sh)).
 
 ### Added

@@ -10,6 +10,7 @@ import { randomBytes } from "node:crypto";
 import { Data, Effect } from "effect";
 import { SignJWT, jwtVerify, type JWTPayload } from "jose";
 
+import { reportIfExpiredJwtEffect } from "../audit/auth-events.js";
 import type { AtrClaims } from "../gateway.js";
 import {
   loadMcpOAuthSigningFromEnvEffect,
@@ -247,7 +248,7 @@ export const validateAgentChatTurnTokenEffect = (input: {
           reason: cause instanceof Error ? cause.message : "verify_failed",
           cause,
         }),
-    });
+    }).pipe(Effect.tapError((err) => reportIfExpiredJwtEffect(err.cause)));
 
     return yield* assertTurnClaims(atr);
   });
