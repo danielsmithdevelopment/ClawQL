@@ -3,7 +3,7 @@
  * Sign-in goes through the loopback Supabase stub, so routes run their own auth checks.
  */
 import { createHmac } from "node:crypto";
-import { readdir, readFile, rm } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 
 import { Effect } from "effect";
@@ -18,11 +18,14 @@ import {
   startSupabaseStub,
   type SupabaseStub,
 } from "@/test-utils/d6b-wire-harness";
+import { filesHolding as diskFilesHolding } from "@/test-utils/files-holding";
 import { createSoftAuthenticator } from "@/test-utils/soft-webauthn";
 import {
   allStateRows,
   documentStoresContaining,
 } from "../../../../scripts/testing/postgres-state/state-store.mjs";
+
+export { readTree } from "@/test-utils/files-holding";
 
 export const WIRE_ORIGIN = "http://127.0.0.1:3040";
 
@@ -181,33 +184,9 @@ export async function textPdf(pages: readonly string[]): Promise<Uint8Array> {
   return new Uint8Array(await doc.save());
 }
 
-/** Every file under `dir`, with its bytes, for searching a store after a delete. */
-export async function readTree(
-  dir: string
-): Promise<readonly { readonly path: string; readonly bytes: Buffer }[]> {
-  const entries = await readdir(dir, { withFileTypes: true, recursive: true }).catch(() => []);
-  const files = await Promise.all(
-    entries
-      .filter((entry) => entry.isFile())
-      .map(async (entry) => {
-        const path = join(entry.parentPath, entry.name);
-        // A lock file can go between the listing and the read. Any other error is a failure.
-        const bytes = await readFile(path).catch((cause: NodeJS.ErrnoException) => {
-          if (cause.code === "ENOENT") return null;
-          throw cause;
-        });
-        return bytes ? { path, bytes } : null;
-      })
-  );
-  return files.filter((file) => file !== null);
-}
-
 /** Paths under `dir` whose name or bytes hold the text, including Postgres rows. */
 export async function filesHolding(dir: string, text: string): Promise<string[]> {
-  const files = await readTree(dir);
-  const hits = files
-    .filter((file) => file.path.includes(text) || file.bytes.includes(text))
-    .map((file) => file.path);
+  const hits = await diskFilesHolding(dir, text);
   for (const row of await allStateRows()) {
     if (row.path.startsWith(dir) && (row.path.includes(text) || row.text.includes(text))) {
       hits.push(row.path);
