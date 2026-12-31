@@ -207,6 +207,7 @@ export {
   ACP_PROTOCOL_VERSION,
   ACP_AGENT_DEFAULT_MODEL,
   applyAcpSessionModelEffect,
+  gatewayRefusalText,
   requestedAcpModelId,
 } from "./acp/index.js";
 export type {
@@ -486,6 +487,7 @@ export {
   parseGithubRepoFromRemoteUrl,
   scrubGitSecrets,
   validatePushBranchName,
+  clearRunnerCheckpoints,
   clearRunnerCredentials,
   newProjectId,
   readRunnerCredentials,

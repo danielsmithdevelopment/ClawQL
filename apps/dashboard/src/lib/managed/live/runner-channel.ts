@@ -581,7 +581,9 @@ export const resetRunnerChannelTimersForTests = (): void => {
  * overdue commands even if the enqueueing replica died.
  */
 export const ensureRunnerExpirySweeperStarted = (env: NodeJS.ProcessEnv = process.env): void => {
-  sweeperEnv = env;
+  // Copy the values. A later test can put CLAWQL_HOME back, and a sweep that is
+  // still writing must keep the home and database URL it started with.
+  sweeperEnv = { ...env };
   if (expireTimer) return;
   expireTimer = setInterval(() => {
     const activeEnv = sweeperEnv ?? process.env;
@@ -2057,37 +2059,47 @@ const applyOneEventEffect = (input: {
       env: input.env,
       includeDeleted: true,
     }).pipe(Effect.orElseSucceed(() => input.session));
-    let next = applyRunnerEnvelopeToSession(latest ?? input.session, input.envelope);
-    if (latest?.deletedAt) {
-      next = {
-        ...next,
-        deletedAt: latest.deletedAt,
-        archivedAt: latest.archivedAt,
-        status: latest.status,
-      };
-      if (event.type === "session.error" && event.code === "worktree_cleanup_failed") {
-        next = appendAgentChatActivity(
-          next,
-          "status",
-          "Folder could not be removed",
-          "The folder could not be removed."
-        );
+    const applyTo = (current: AgentChatSession): AgentChatSession => {
+      let next = applyRunnerEnvelopeToSession(current, input.envelope);
+      if (current.deletedAt) {
+        next = {
+          ...next,
+          deletedAt: current.deletedAt,
+          archivedAt: current.archivedAt,
+          status: current.status,
+        };
+        if (event.type === "session.error" && event.code === "worktree_cleanup_failed") {
+          next = appendAgentChatActivity(
+            next,
+            "status",
+            "Folder could not be removed",
+            "The folder could not be removed."
+          );
+        }
       }
-    }
-    if (
-      event.type === "session.status" &&
-      latest?.pendingPermission?.delivery === "sent" &&
-      event.status !== "waiting_approval"
-    ) {
-      next = {
-        ...next,
-        pendingPermission: null,
-        lastPermissionDecision: latest.lastPermissionDecision,
-      };
-    }
+      if (
+        event.type === "session.status" &&
+        current.pendingPermission?.delivery === "sent" &&
+        event.status !== "waiting_approval"
+      ) {
+        next = {
+          ...next,
+          pendingPermission: null,
+          lastPermissionDecision: current.lastPermissionDecision,
+        };
+      }
+      return next;
+    };
     yield* Effect.tryPromise({
       try: () =>
-        saveSession(input.orgId, input.env ?? process.env, next, false, input.envelope.seq),
+        saveSession(
+          input.orgId,
+          input.env ?? process.env,
+          applyTo(latest ?? input.session),
+          false,
+          input.envelope.seq,
+          applyTo
+        ),
       catch: () =>
         new RunnerChannelError({
           status: 503,
