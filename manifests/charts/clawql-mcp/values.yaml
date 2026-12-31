@@ -12,6 +12,10 @@ replicaCount: 1
 # Optional Deployment strategy (e.g. `{ type: Recreate }` on single-node clusters to avoid two pods during rollout).
 deploymentStrategy: {}
 
+# On stop the gateway takes no new requests, lets running ones finish, saves queued audit entries
+# and events, and exits 5 seconds before this runs out. Raise it when tool calls take longer.
+terminationGracePeriodSeconds: 30
+
 image:
   repository: ghcr.io/danielsmithdevelopment/clawql-mcp
   # Empty → templates use Chart.AppVersion (audit 7.05). Avoid floating `latest`.

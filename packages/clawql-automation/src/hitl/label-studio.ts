@@ -5,6 +5,7 @@
 
 import { timingSafeEqual } from "node:crypto";
 import { getClawqlOptionalToolFlags } from "clawql-api";
+import { finishBeforeProcessStop } from "clawql-core";
 import type { Request, Response } from "express";
 import { Cause, Effect } from "effect";
 import { publishHitlCompletedEvent } from "../nats/publish-hooks.js";
@@ -335,11 +336,13 @@ async function handleLabelStudioWebhookRequestImpl(req: Request, res: Response):
   const workflowResume = await maybeResumeWorkflowFromHitl(clawqlHitl);
 
   const workflowRef = clawqlHitl ? parseHitlWorkflowRef(clawqlHitl) : undefined;
-  void publishHitlCompletedEvent({
-    correlation_id: correlationId,
-    workflow_ref: workflowRef,
-    clawql_hitl: clawqlHitl,
-  });
+  void finishBeforeProcessStop(
+    publishHitlCompletedEvent({
+      correlation_id: correlationId,
+      workflow_ref: workflowRef,
+      clawql_hitl: clawqlHitl,
+    })
+  );
 
   const flags = getClawqlOptionalToolFlags();
   const vault = deps.getObsidianVaultPath();

@@ -15,7 +15,11 @@ function wormEnabledFromEnvSync(env: NodeJS.ProcessEnv): boolean {
 }
 
 import { createRequire } from "node:module";
-import { createConsoleAuditEncryptedEntriesChecker, readableErrorText } from "clawql-core";
+import {
+  createConsoleAuditEncryptedEntriesChecker,
+  onProcessStop,
+  readableErrorText,
+} from "clawql-core";
 import { Effect } from "effect";
 
 const requireFromHere = createRequire(import.meta.url);
@@ -23,6 +27,7 @@ const requireFromHere = createRequire(import.meta.url);
 type ClawqlAudit = typeof import("clawql-audit");
 
 let memoryUnsub: (() => void) | undefined;
+let removeStopTask: (() => void) | undefined;
 let booted = false;
 let auditMod: ClawqlAudit | null = null;
 
@@ -121,6 +126,9 @@ export function ensureProcessWormHostBootedEffect(
     } catch {
       /* memory package optional */
     }
+    removeStopTask = onProcessStop("flush", "audit entries for the remote store", () =>
+      Effect.runPromise(audit.sendPendingProcessWormEntriesEffect())
+    );
     booted = true;
     if (status) {
       process.stderr.write(
@@ -153,6 +161,8 @@ export function disposeProcessWormHostEffect(): Effect.Effect<void> {
   return Effect.gen(function* () {
     memoryUnsub?.();
     memoryUnsub = undefined;
+    removeStopTask?.();
+    removeStopTask = undefined;
     booted = false;
     if (!auditMod) return;
     yield* auditMod.stopProcessWormEffect();

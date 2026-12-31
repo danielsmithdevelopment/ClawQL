@@ -19,6 +19,7 @@
 
 import { readFile } from "node:fs/promises";
 import { resolve as resolvePath } from "node:path";
+import { onProcessStopOrSignal } from "clawql-core";
 import { Effect } from "effect";
 import fetch from "node-fetch";
 import { parse as parseYaml } from "yaml";
@@ -904,11 +905,7 @@ let specCacheShutdownHooksRegistered = false;
 export function registerSpecCacheShutdownHooks(): void {
   if (specCacheShutdownHooksRegistered) return;
   specCacheShutdownHooksRegistered = true;
-  const flush = (): void => {
-    resetSpecCache();
-  };
-  process.once("SIGINT", flush);
-  process.once("SIGTERM", flush);
+  onProcessStopOrSignal("close", "native API clients", resetSpecCache);
 }
 
 async function loadSpecUncached(): Promise<LoadedSpec> {

@@ -5,6 +5,8 @@
  */
 
 import { randomUUID } from "node:crypto";
+import { createServer } from "node:http";
+import { installGatewayStop } from "./gateway-stop.js";
 import { sendGenericClientError } from "./generic-client-error.js";
 import express, { type Express } from "express";
 import {
@@ -1431,6 +1433,7 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
 }
 
 export async function startMcpHttpServer(): Promise<void> {
+  const gatewayStop = installGatewayStop();
   const { maybeInitOtelTracing } = await import("../observability/otel-tracing.js");
   await maybeInitOtelTracing();
   await maybeVerifyReleaseManifestAtStartup();
@@ -1516,7 +1519,9 @@ export async function startMcpHttpServer(): Promise<void> {
     runWithAuthContext: (ctx, fn) => runWithMcpRequestContext(ctx, () => fn()),
   });
 
-  app.listen(PORT, listenHost, () => {
+  const server = createServer(gatewayStop.listener(app));
+  gatewayStop.attach({ http: server });
+  server.listen(PORT, listenHost, () => {
     const path = process.env.MCP_PATH?.trim() || DEFAULT_MCP_PATH;
     console.error(
       `[clawql-mcp-http] Streamable HTTP MCP listening on http://${listenHost}:${PORT}${path}`
@@ -1525,6 +1530,7 @@ export async function startMcpHttpServer(): Promise<void> {
 
   const grpc = await grpcPromise;
   if (grpc) {
+    gatewayStop.attach({ http: server, grpc });
     const refl = grpc.reflectionEnabled ? " reflection=on" : "";
     console.error(
       `[clawql-mcp-http] gRPC listening on ${grpc.address} (mcp-grpc-transport ${grpc.version}; grpc.health.v1.Health, model_context_protocol.Mcp, mcp.transport.v1.Mcp.Session${refl})`

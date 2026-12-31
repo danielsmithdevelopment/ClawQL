@@ -16,6 +16,7 @@ import {
   safeSourceFetch,
   resolveContainedOrgHomeEffect,
   runWithMcpRequestContext,
+  onProcessStopOrSignal,
 } from "clawql-core";
 import { Effect, Exit } from "effect";
 import initSqlJs, { type Database } from "sql.js";
@@ -1525,8 +1526,7 @@ export function stopScheduleWorker(): void {
 
 export function registerScheduleWorkerShutdownHooks(): void {
   const shutdown = () => stopScheduleWorker();
-  process.once("SIGINT", shutdown);
-  process.once("SIGTERM", shutdown);
+  onProcessStopOrSignal("begin", "schedule worker", shutdown);
   process.once("exit", shutdown);
 }
 

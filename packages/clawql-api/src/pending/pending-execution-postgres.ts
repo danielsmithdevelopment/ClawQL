@@ -9,6 +9,7 @@
  */
 
 import { createRequire } from "node:module";
+import { onProcessStop } from "clawql-core";
 import { Effect } from "effect";
 import {
   claimOutcomeUnknownRedrive,
@@ -78,6 +79,7 @@ CREATE INDEX IF NOT EXISTS idx_pending_exec_org_status ON pending_executions(org
 
 let pool: PendingPgPool | null = null;
 let schemaReady = false;
+let removeStopTask: (() => void) | undefined;
 
 function loadPg(): PgModule {
   const req = createRequire(import.meta.url);
@@ -106,6 +108,7 @@ function getPool(env: NodeJS.ProcessEnv = process.env): PendingPgPool {
   }
   const pg = loadPg();
   pool = new pg.Pool({ connectionString: url, max: 8 });
+  removeStopTask ??= onProcessStop("close", "pending actions database", closePendingPostgresPool);
   return pool;
 }
 
@@ -115,13 +118,17 @@ export function setPendingPostgresPoolForTests(customPool: PendingPgPool | null)
   schemaReady = false;
 }
 
-export async function resetPendingPostgresPoolForTests(): Promise<void> {
+async function closePendingPostgresPool(): Promise<void> {
+  removeStopTask?.();
+  removeStopTask = undefined;
   if (pool) {
     await pool.end().catch(() => undefined);
     pool = null;
     schemaReady = false;
   }
 }
+
+export const resetPendingPostgresPoolForTests = closePendingPostgresPool;
 
 async function probeSchemaState(p: PendingPgPool): Promise<"ready" | "needs_org_id" | "missing"> {
   const tableRes = await p.query(

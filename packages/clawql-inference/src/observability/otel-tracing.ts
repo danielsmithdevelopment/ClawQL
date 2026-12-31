@@ -1,4 +1,5 @@
 import { trace, SpanStatusCode, type Span } from "@opentelemetry/api";
+import { onProcessStopOrSignal } from "clawql-core";
 import {
   inferenceTracingEnabled,
   langfuseTracingEnabled,
@@ -97,11 +98,7 @@ async function initInferenceOtelTracing(
     initPromise = null;
   };
 
-  const once = (): void => {
-    void shutdown().catch(() => {});
-  };
-  process.once("SIGTERM", once);
-  process.once("SIGINT", once);
+  onProcessStopOrSignal("flush", "trace export", shutdown);
 
   return shutdown;
 }

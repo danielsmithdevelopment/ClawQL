@@ -936,6 +936,22 @@ expect_gateway_ip_source none -f "${CI_PROD}" --set dashboard.managed.clientIpSo
 expect_gateway_ip_source ""
 echo "OK: managed gateway takes CLAWQL_CLIENT_IP_SOURCE from dashboard.managed.clientIpSource"
 
+# The gateway must know how long Kubernetes waits, or it is killed before it has saved everything.
+expect_gateway_grace() {
+  local want="$1" rendered
+  shift
+  rendered="$(helm template test "${CHART}" --namespace clawql "${_LINT_SECRET[@]}" \
+    --show-only templates/deployment.yaml "$@")"
+  if ! grep -qE "^      terminationGracePeriodSeconds: ${want}$" <<<"${rendered}" \
+    || ! grep -A1 'name: CLAWQL_SHUTDOWN_GRACE_SECONDS$' <<<"${rendered}" | grep -q "value: \"${want}\""; then
+    echo "FAIL: gateway grace period and CLAWQL_SHUTDOWN_GRACE_SECONDS must both be ${want} ($*)" >&2
+    exit 1
+  fi
+}
+expect_gateway_grace 30
+expect_gateway_grace 90 --set terminationGracePeriodSeconds=90
+echo "OK: gateway stop limit follows terminationGracePeriodSeconds"
+
 # Disruption budget stays off with a single copy.
 TMP_ONE="$(mktemp --suffix=.yaml)"
 helm template test "${CHART}" --namespace clawql \

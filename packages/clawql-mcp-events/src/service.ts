@@ -149,8 +149,13 @@ export class McpEventsService extends Context.Service<
     >;
     readonly unsubscribe: (params: UnsubscribeParams) => Effect.Effect<Record<string, never>>;
     readonly emit: (event: DeliverableEvent) => Effect.Effect<readonly DeliveryOutcome[]>;
-    /** Flush coalesced stream.changed deliveries that have waited out the min interval. */
-    readonly flushCoalesced: () => Effect.Effect<readonly DeliveryOutcome[]>;
+    /**
+     * Flush coalesced stream.changed deliveries that have waited out the min interval.
+     * With `all`, also those that have not: the process stops and would lose them.
+     */
+    readonly flushCoalesced: (options?: {
+      readonly all?: boolean;
+    }) => Effect.Effect<readonly DeliveryOutcome[]>;
     readonly getSubscription: (id: string) => Effect.Effect<StoredSubscription | undefined>;
     readonly listSubscriptions: (principal: string) => Effect.Effect<readonly PublicSubscription[]>;
     readonly unsubscribeById: (id: string, principal: string) => Effect.Effect<{ ok: boolean }>;
@@ -290,9 +295,10 @@ export function makeMcpEventsService(
       }
     });
 
-  const flushCoalescedInternal = (): Effect.Effect<readonly DeliveryOutcome[]> =>
+  const flushCoalescedInternal = (alsoHeld = false): Effect.Effect<readonly DeliveryOutcome[]> =>
     Effect.gen(function* () {
       const ready = flushReadyPending(coalesce, {
+        ...(alsoHeld ? { now: Number.POSITIVE_INFINITY } : {}),
         canDeliver: () => true,
       });
       const outcomes: DeliveryOutcome[] = [];
@@ -655,7 +661,7 @@ export function makeMcpEventsService(
         })
       ),
 
-    flushCoalesced: () => flushCoalescedInternal(),
+    flushCoalesced: (options) => flushCoalescedInternal(options?.all),
 
     getSubscription: (id) => store.get(id),
 
