@@ -1,14 +1,16 @@
 /** Public Supabase Auth flags for clawql.com managed signup (browser-safe). */
 
+import { publicEnv, type PublicEnv } from './public-env'
+
 export function isSupabaseAuthConfigured(
-  env: NodeJS.ProcessEnv = process.env,
+  env: PublicEnv = publicEnv,
 ): boolean {
   return Boolean(
     env.NEXT_PUBLIC_SUPABASE_URL?.trim() && env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim(),
   )
 }
 
-export function supabasePublicConfig(env: NodeJS.ProcessEnv = process.env): {
+export function supabasePublicConfig(env: PublicEnv = publicEnv): {
   url: string
   anonKey: string
 } | null {
