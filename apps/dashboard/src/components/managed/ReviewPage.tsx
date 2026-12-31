@@ -735,7 +735,7 @@ function ReviewDetail({
               Approving lets the agent run exactly this call, once. “Deny once” refuses this
               request, and the agent may ask again.
               {item.change?.blockCovers
-                ? ` “Deny and block” also refuses the same call in ${item.change.blockCovers}, without a new request here, until someone lifts the block.`
+                ? ` “Deny and block” also refuses the same call in ${item.change.blockCovers}, without a new request here, until that session ends or someone lifts the block.`
                 : null}
             </section>
           </>
