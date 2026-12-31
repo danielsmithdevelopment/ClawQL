@@ -1882,6 +1882,8 @@ export async function fetchManagedAudit(): Promise<{
   incident: ManagedAuditApiIncident | null;
   chain: ManagedAuditApiChain;
   source: "live" | "fixture";
+  /** Older tool calls that only the export has. */
+  olderToolEntries?: number;
 }> {
   return getJson("/api/managed/audit");
 }

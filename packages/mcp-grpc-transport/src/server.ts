@@ -152,6 +152,8 @@ export type GrpcAuthorizeResult = {
   readonly aiProvider?: string;
   readonly ownerUserId?: string;
   readonly tokenUse?: string;
+  /** Id (never the secret) of the verified API key or grant. */
+  readonly keyId?: string;
 };
 
 export type GrpcAuthContext = {
@@ -165,6 +167,8 @@ export type GrpcAuthContext = {
   readonly aiProvider?: string;
   readonly ownerUserId?: string;
   readonly tokenUse?: string;
+  /** Id (never the secret) of the verified API key or grant. */
+  readonly keyId?: string;
 };
 
 /**
@@ -195,6 +199,7 @@ export function grpcAuthContextFromAuthorizeResult(result: GrpcAuthorizeResult):
     aiProvider: result.aiProvider?.trim() || undefined,
     ownerUserId: result.ownerUserId?.trim() || undefined,
     tokenUse: result.tokenUse?.trim() || undefined,
+    keyId: result.keyId?.trim() || undefined,
   };
 }
 

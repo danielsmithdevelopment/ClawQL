@@ -6,8 +6,13 @@
 /** Match org-export / org-delete fresh sign-in window (5 minutes). */
 export const AUDIT_EXPORT_FRESH_SIGN_IN_SECONDS = 300;
 
-/** Hard caps on audit chain export size. */
-export const AUDIT_EXPORT_MAX_ENTRIES = 50_000;
+/** Tool calls make up most of a busy company's log. The page lists this many of the newest. */
+export const AUDIT_PAGE_TOOL_ENTRIES = 500;
+
+/** A longer log is exported in parts of this many entries. */
+export const AUDIT_EXPORT_PART_ENTRIES = 20_000;
+/** Response header with the number of parts. */
+export const AUDIT_EXPORT_PARTS_HEADER = "x-audit-export-parts";
 export const AUDIT_EXPORT_MAX_BYTES = 50 * 1024 * 1024; // 50 MiB
 
 /**

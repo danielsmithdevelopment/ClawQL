@@ -10,7 +10,7 @@ import { describe, expect, it } from "vitest";
 import {
   AUDIT_EXPORT_FRESH_SIGN_IN_SECONDS,
   AUDIT_EXPORT_MAX_BYTES,
-  AUDIT_EXPORT_MAX_ENTRIES,
+  AUDIT_EXPORT_PART_ENTRIES,
   ORG_DELETE_AUDIT_RETENTION_NOTICE,
   VERIFY_AUDIT_CHAIN_SCRIPT,
   AuditExportError,
@@ -40,7 +40,7 @@ function billingAdminSession(orgId: string, authTimeSec: number): ManagedSession
 describe("audit-export (T35-5)", () => {
   it("documents the same 5-minute fresh sign-in window and caps", () => {
     expect(AUDIT_EXPORT_FRESH_SIGN_IN_SECONDS).toBe(300);
-    expect(AUDIT_EXPORT_MAX_ENTRIES).toBe(50_000);
+    expect(AUDIT_EXPORT_PART_ENTRIES).toBe(20_000);
     expect(AUDIT_EXPORT_MAX_BYTES).toBe(50 * 1024 * 1024);
   });
 
@@ -79,6 +79,81 @@ describe("audit-export (T35-5)", () => {
     expect(err).toBeInstanceOf(AuditExportError);
     expect(err.status).toBe(401);
     expect(err.code).toBe("reauthentication_required");
+  });
+
+  it("exports a long log in parts that can be checked together", async () => {
+    const home = mkdtempSync(join(tmpdir(), "clawql-audit-export-parts-"));
+    const env = {
+      ...process.env,
+      CLAWQL_HOME: home,
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+      CLAWQL_MANAGED_DATA_SOURCE: "live",
+    };
+    const orgId = "org_export_parts";
+    const { createOrg } = await import("clawql-payments");
+    await createOrg(
+      {
+        orgId,
+        billingAdminTenantId: "user_admin_1",
+        billingAdminEmail: "admin@example.test",
+        planId: "starter",
+      },
+      { ...env, CLAWQL_CREDITS_ENABLED: "1" }
+    );
+    for (let i = 1; i <= 7; i += 1) {
+      await Effect.runPromise(
+        appendManagedAuditChainEntryEffect({
+          env,
+          entry: {
+            id: `aud_tool_${i}`,
+            orgId,
+            time: "10:00:00",
+            actor: "dana",
+            action: i % 2 ? "tool.call" : "tool.refused",
+            outcome: `call ${i}`,
+            tone: "ok",
+          },
+        })
+      );
+    }
+    const session = billingAdminSession(orgId, Math.floor(Date.now() / 1000));
+    const files: string[] = [];
+    const outcomes: string[] = [];
+    // Each export adds its own entry, so the log grows from 7 to 9 while its parts are made.
+    for (const part of [1, 2, 3]) {
+      const result = await Effect.runPromise(
+        buildOrgAuditExportEffect({ session, env, part, partEntries: 3 })
+      );
+      expect(result.filename).toContain(`-part-${part}-of-3.zip`);
+      expect(result.payload.manifest).toMatchObject({
+        part: { number: part, of: 3, firstSeq: part * 3 - 2, lastSeq: part * 3 },
+        chainVerification: { ok: true },
+      });
+      outcomes.push(...result.payload.entries.map((entry) => entry.outcome));
+      const file = join(home, `part-${part}.jsonl`);
+      writeFileSync(file, unzipSync(result.bytes)["audit-chain.raw.jsonl"]!);
+      files.push(file);
+    }
+    expect(outcomes.slice(0, 7)).toEqual([1, 2, 3, 4, 5, 6, 7].map((i) => `call ${i}`));
+
+    const script = join(home, "verify.mjs");
+    writeFileSync(script, VERIFY_AUDIT_CHAIN_SCRIPT);
+    const verify = (...args: string[]) => {
+      try {
+        return JSON.parse(execFileSync(process.execPath, [script, ...args], { encoding: "utf8" }));
+      } catch (error) {
+        return JSON.parse((error as { stdout: string }).stdout);
+      }
+    };
+    expect(verify(...files)).toMatchObject({ ok: true, records: 9, fromGenesis: true });
+    expect(verify(files[0]!, files[2]!)).toMatchObject({ ok: false });
+    expect(verify(files[1]!)).toMatchObject({ ok: false });
+    expect(verify("--later-part", files[1]!)).toMatchObject({ ok: true, fromGenesis: false });
+
+    const missing = await Effect.runPromise(
+      buildOrgAuditExportEffect({ session, env, part: 9, partEntries: 3 }).pipe(Effect.flip)
+    );
+    expect(missing).toMatchObject({ status: 404, code: "export_part_not_found" });
   });
 
   it("builds a zip with decrypted entries, raw encrypted JSONL, T43 redaction, and working verify-audit-chain.mjs", async () => {
