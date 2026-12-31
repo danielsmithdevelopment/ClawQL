@@ -40,9 +40,7 @@ export function makeExecuteLive(loadSpecFn: LoadSpecFn = loadSpec): Layer.Layer<
             },
             loadSpecFn
           ).pipe(
-            Effect.tapError((error) =>
-              own ? saved(() => closeFailedToolCall(call, error)) : Effect.void
-            )
+            Effect.tapError(() => (own ? saved(() => closeFailedToolCall(call)) : Effect.void))
           );
           if (own) yield* saved(() => closeToolCall(call, { content }));
           return { content };
