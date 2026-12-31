@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { repoRoot, runtimeDir, evidenceDir, chromeExecutable } from "./paths.mjs";
-import { evid, notChecked, passIf, passIfTools, record, section, staleToken } from "./matrix-lib.mjs";
+import { evid, issuedKeySecret, notChecked, passIf, passIfTools, record, section, staleToken } from "./matrix-lib.mjs";
+import { agentSession, holdOutsideWrite, outsideWritesAfter } from "./outside-write.mjs";
 import { createRequire } from "node:module";
 import { createHmac, randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
@@ -249,40 +250,48 @@ record("PK-08", reuse.status >= 400, `reuse ${reuse.status} ${JSON.stringify(reu
 const login = await fetch(`${BASE}/api/auth/login`, { method: "POST", headers: { origin: BASE, "content-type": "application/json" }, body: JSON.stringify({ email: "ana@org-a.example", password: "throwaway-ana" }) });
 const cookies = typeof login.headers.getSetCookie === "function" ? login.headers.getSetCookie() : [];
 const cookie = cookies.map((c) => c.split(";")[0]).join("; ");
-const issued = await fetch(`${BASE}/api/managed/keys`, { method: "POST", headers: { cookie, origin: BASE, "content-type": "application/json" }, body: JSON.stringify({ name: "review6", scope: ["clawql_settings_update", "search"] }) });
+const issued = await fetch(`${BASE}/api/managed/keys`, { method: "POST", headers: { cookie, origin: BASE, "content-type": "application/json" }, body: JSON.stringify({ name: "review6", scope: ["execute", "search"] }) });
 const issuedJson = await issued.json();
-const KEY = issuedJson.secret;
-if (KEY) {
-  const headers = { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${KEY}`, "mcp-protocol-version": "2024-11-05" };
-  const init = await fetch("http://127.0.0.1:18080/mcp", { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "chatgpt-sim", version: "0" } } }) });
-  const sid = init.headers.get("mcp-session-id");
-  if (sid) headers["mcp-session-id"] = sid;
-  await fetch("http://127.0.0.1:18080/mcp", { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) });
-  await fetch("http://127.0.0.1:18080/mcp", { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "clawql_settings_update", arguments: { set: { approvalTimeoutMinutes: 25 } } } }) });
+const KEY = issuedKeySecret("review6", issued.status, issuedJson);
+const review = async () => (await profile.evaluate(async () => (await fetch("/api/managed/review")).json())).items || [];
+const decide = (body) => profile.evaluate(async (body) => {
+  const res = await fetch("/api/managed/review", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  return { status: res.status, body: await res.json().catch(() => ({})) };
+}, body);
+const connected = await profile.evaluate(async () => {
+  const res = await fetch("/api/managed/connections", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "add_account", providerId: "github", secret: "ghp_throwaway_review", handle: "review6" }) });
+  return res.status;
+});
+const callAgent = await agentSession(KEY);
+
+// REV-02 and REV-07: two tabs approve the same outside write at the same time.
+const approved = await holdOutsideWrite(callAgent, "approved");
+const listedBefore = (await review()).some((item) => item.id === approved.executionId);
+const tabs = [];
+if (approved.executionId) {
+  for (const tab of ["first", "second"]) {
+    const challenge = await decide({ action: "approve_challenge", id: approved.executionId, kind: "change", decision: "approve" });
+    tabs.push({ tab, challenge: challenge.status, proof: challenge.status === 200 ? await proveKey("key-2", challenge.body.options) : null });
+  }
 }
-const review = await profile.evaluate(async () => (await fetch("/api/managed/review")).json());
-const pending = (review.items || []).find((i) => i.kind === "change");
-let approve = { status: 0, body: {} };
-let again = { status: 0, body: {} };
-if (pending) {
-  const ch = await profile.evaluate(async (id) => {
-    const res = await fetch("/api/managed/review", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "approve_challenge", id, kind: "change", decision: "approve" }) });
-    return { status: res.status, body: await res.json() };
-  }, pending.id);
-  if (ch.status === 200) {
-    const proof = await proveKey("key-2", ch.body.options);
-    approve = await profile.evaluate(async ({ id, proof }) => {
-      const res = await fetch("/api/managed/review", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id, kind: "change", decision: "approve", approvalProof: { method: "webauthn", response: proof } }) });
-      return { status: res.status, body: await res.json().catch(() => ({})) };
-    }, { id: pending.id, proof });
-    again = await profile.evaluate(async ({ id, proof }) => {
-      const res = await fetch("/api/managed/review", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id, kind: "change", decision: "approve", approvalProof: { method: "webauthn", response: proof } }) });
-      return { status: res.status, body: await res.json().catch(() => ({})) };
-    }, { id: pending.id, proof });
-  } else approve = ch;
-}
-record("REV-02", approve.status === 200, `approve ${approve.status} ${JSON.stringify(approve.body).slice(0, 160)}`, [evid("REV-02", "approve.json", { pending, approve })]);
-record("REV-07", approve.status === 200 && again.status >= 400, `first ${approve.status} second ${again.status} ${JSON.stringify(again.body).slice(0, 120)}`, [evid("REV-07", "second.json", { approve, again })]);
+const answers = await Promise.all(tabs.map(({ proof }) => decide({ id: approved.executionId, kind: "change", decision: "approve", approvalProof: { method: "webauthn", response: proof } })));
+const approvals = answers.filter((a) => a.status === 200).length;
+const approvedWrites = await outsideWritesAfter(approved.title, approvals > 0 ? 90_000 : 0);
+const listedAfter = (await review()).some((item) => item.id === approved.executionId);
+const linked = approved.executionId ? (await auditEntries()).filter((e) => JSON.stringify(e).includes(approved.executionId)) : [];
+const approvalLogged = linked.some((e) => e.action.startsWith("review."));
+const actionLogged = linked.some((e) => !e.action.startsWith("review.") && JSON.stringify(e).includes("done"));
+const approvedEvidence = { connected, approved, tabs: tabs.map(({ tab, challenge }) => ({ tab, challenge })), answers, approvedWrites, linked };
+record("REV-02", listedBefore && approvals === 1 && approvedWrites.length === 1 && !listedAfter && approvalLogged && actionLogged, `held: ${approved.status}; in Review ${listedBefore}; approvals ${approvals}; outside calls ${approvedWrites.length} (one expected); still in Review ${listedAfter}; audit has the approval ${approvalLogged}, the action ${actionLogged}`, [evid("REV-02", "approve.json", approvedEvidence)]);
+record("REV-07", tabs.length === 2 && approvals === 1 && approvedWrites.length === 1, `held: ${approved.status}; two approvals answered ${answers.map((a) => a.status).join(", ") || "nothing"}; outside calls ${approvedWrites.length} (one expected)`, [evid("REV-07", "two-tabs.json", approvedEvidence)]);
+
+// REV-03: the action never runs, and the agent is told that it was declined.
+const refused = await holdOutsideWrite(callAgent, "declined");
+const declined = refused.executionId ? await decide({ id: refused.executionId, kind: "change", decision: "decline" }) : { status: 0, body: null };
+const repeated = await holdOutsideWrite(callAgent, "declined", refused.title);
+const refusedWrites = await outsideWritesAfter(refused.title, 0, 30_000);
+const heldAgain = repeated.executionId !== null && repeated.executionId !== refused.executionId;
+record("REV-03", refused.executionId !== null && declined.status === 200 && refusedWrites.length === 0 && repeated.status === "declined" && !heldAgain, `held: ${refused.status}; decline ${declined.status}; outside calls ${refusedWrites.length} (none expected); the same call again: ${repeated.status}, new hold ${heldAgain}`, [evid("REV-03", "decline.json", { refused, declined, repeated, refusedWrites })]);
 
 // PK-05: with a third key in place, a fresh sign-in alone may revoke it and a
 // sign-in older than five minutes may not.

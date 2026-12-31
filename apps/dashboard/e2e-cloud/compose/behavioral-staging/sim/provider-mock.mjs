@@ -10,6 +10,9 @@ function json(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
+/** Every request that could change something, so a row can check that it was sent, and how often. */
+const writes = [];
+
 function tokenFrom(req) {
   const auth = req.headers.authorization || "";
   if (auth.toLowerCase().startsWith("bearer ")) return auth.slice(7).trim();
@@ -22,6 +25,15 @@ createServer((req, res) => {
   if (url.pathname === "/healthz") {
     json(res, 200, { ok: true, service: "provider-mock" });
     return;
+  }
+  if (url.pathname === "/__writes") {
+    json(res, 200, writes);
+    return;
+  }
+  if (!["GET", "HEAD"].includes(req.method)) {
+    const write = { at: new Date().toISOString(), method: req.method, path: url.pathname, body: "" };
+    writes.push(write);
+    req.on("data", (chunk) => (write.body += chunk));
   }
   const token = tokenFrom(req);
   if (!token) {

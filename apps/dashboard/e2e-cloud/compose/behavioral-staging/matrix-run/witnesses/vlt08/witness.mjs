@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { pathToFileURL } from "node:url";
 import { repoRoot, runtimeDir, evidenceDir, dashboardPackageJson, chromeExecutable } from "../../paths.mjs";
-import { listenerPid, serviceEnv } from "../../matrix-lib.mjs";
+import { issuedKeySecret, listenerPid, serviceEnv } from "../../matrix-lib.mjs";
 /**
  * VLT-08 live witness. No git, no run-results.json.
  * Evidence is redacted: no access tokens, refresh tokens, Vault tokens, or client secrets.
@@ -239,8 +239,7 @@ const issuedKey = await consoleReq("/api/managed/keys", session.tok, {
   method: "POST",
   body: JSON.stringify({ name: `vlt08-${Date.now()}`, scope: ["execute", "search", "memory"] }),
 });
-KEY = issuedKey.json?.secret || "";
-if (!KEY) throw new Error(`could not issue a gateway key: ${issuedKey.status}`);
+KEY = issuedKeySecret("vlt08", issuedKey.status, issuedKey.json);
 
 const catalog = await consoleReq("/api/managed/connections?view=catalog", session.tok);
 const catalogOauth = (catalog.json?.catalog || [])
