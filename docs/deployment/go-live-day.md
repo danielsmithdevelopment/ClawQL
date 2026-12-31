@@ -106,15 +106,16 @@ On staging, complete the manual T22 Part 1 sanity checks: sign-up, add a model k
 ```bash
 export RELEASE_CONSOLE_DIGEST="sha256:<from-verified-release-digests-summary>"
 export RELEASE_GATEWAY_DIGEST="sha256:<from-verified-release-digests-summary>"
+export RELEASE_BACKUP_DIGEST="sha256:<from-verified-release-digests-summary>"
 ```
 
-**Undo staging:** Re-run `deploy-console.yml` with `deploy_target=staging`, `image_digest=<previous-staging-console-digest>`, and `gateway_image_digest=<previous-staging-gateway-digest>`, or let automatic rollback revert a failed rollout.
+**Undo staging:** Re-run `deploy-console.yml` with `deploy_target=staging`, `image_digest=<previous-staging-console-digest>`, `gateway_image_digest=<previous-staging-gateway-digest>`, and `backup_image_digest=<previous-staging-backup-digest>`, or let automatic rollback revert a failed rollout.
 
 ---
 
 ## Step 3 — Production deploy by exact same digest (Daniel approval required)
 
-Do **not** build new images for production. Promote the exact console and gateway `sha256:...` digests verified on staging.
+Do **not** build new images for production. Promote the exact console, gateway, and backup `sha256:...` digests verified on staging. All three must come from the same run. If backups are enabled in the Helm values and `backup_image_digest` is missing, the workflow stops before it deploys to that environment.
 
 1. If Step 2 used `deploy_target=staging-and-production`, Daniel approves the pending `production` environment deployment in GitHub Actions for `${RUN_ID}`.
 2. If Step 2 used `deploy_target=staging`, start a promotion run on `main` reusing the verified digests:
@@ -124,7 +125,8 @@ gh workflow run deploy-console.yml --ref main \
   -f deploy_target=staging-and-production \
   -f t22_journey_mode=boot \
   -f image_digest="${RELEASE_CONSOLE_DIGEST}" \
-  -f gateway_image_digest="${RELEASE_GATEWAY_DIGEST}"
+  -f gateway_image_digest="${RELEASE_GATEWAY_DIGEST}" \
+  -f backup_image_digest="${RELEASE_BACKUP_DIGEST}"
 ```
 
 Then Daniel approves the protected `production` GitHub Environment gate.
@@ -264,13 +266,14 @@ and fails the workflow job.
 
 ### Manual application rollback (after deploy completed)
 
-1. Trigger `.github/workflows/deploy-console.yml` on `main` with the previous green console and gateway digests:
+1. Trigger `.github/workflows/deploy-console.yml` on `main` with the previous green console, gateway, and backup digests:
 
 ```bash
 gh workflow run deploy-console.yml --ref main \
   -f deploy_target=production-rollback \
   -f image_digest="sha256:<previous-console-digest>" \
-  -f gateway_image_digest="sha256:<previous-gateway-digest>"
+  -f gateway_image_digest="sha256:<previous-gateway-digest>" \
+  -f backup_image_digest="sha256:<previous-backup-digest>"
 ```
 
 2. Daniel approves the protected `production` GitHub Environment.

@@ -24,6 +24,14 @@ BACKUP_DIGEST="sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
 KUBECONFIG_B64="$(printf 'apiVersion: v1\nkind: Config\n' | base64 | tr -d '\n')"
 ENV_VALUES_B64="$(printf 'dashboard:\n  managed:\n    supabaseUrl: https://staging.supabase.test\n' | base64 | tr -d '\n')"
 
+BACKUPS_ON_VALUES_B64="$(printf 'backups:\n  enabled: true\n' | base64 | tr -d '\n')"
+
+REAL_HELM="$(command -v helm)" || {
+  echo "FAIL: helm is required to resolve merged values" >&2
+  exit 1
+}
+export REAL_HELM
+
 MOCK_BIN="${TMP_DIR}/bin"
 mkdir -p "${MOCK_BIN}"
 
@@ -44,6 +52,16 @@ case "${1:-}" in
       exit 1
     fi
     exit 0
+    ;;
+  template)
+    exec "${REAL_HELM}" "$@"
+    ;;
+  get)
+    if [[ "${MOCK_HELM_GET_FAIL:-0}" == "1" ]]; then
+      echo "simulated helm get values failure" >&2
+      exit 1
+    fi
+    printf 'backups:\n  enabled: %s\n' "${MOCK_RELEASE_BACKUPS:-false}"
     ;;
   rollback)
     printf 'ROLLBACK:%s\n' "$*" >>"${MOCK_ROLLBACK_LOG}"
@@ -197,9 +215,9 @@ run_deploy() {
     DEPLOY_ENV="${env_name}" \
     DEPLOY_DIGEST="${CONSOLE_DIGEST}" \
     GATEWAY_DIGEST="${GATEWAY_DIGEST}" \
-    BACKUP_DIGEST="${BACKUP_DIGEST}" \
+    BACKUP_DIGEST="${RUN_BACKUP_DIGEST-${BACKUP_DIGEST}}" \
     KUBECONFIG_B64="${KUBECONFIG_B64}" \
-    HELM_VALUES_B64="${ENV_VALUES_B64}" \
+    HELM_VALUES_B64="${RUN_VALUES_B64-${ENV_VALUES_B64}}" \
     HELM_RELEASE="clawql" \
     KUBE_NAMESPACE="clawql-${env_name}" \
     CONSOLE_URL="${BASE_URL}" \
@@ -360,5 +378,56 @@ if DEPLOY_ENV=dev DEPLOY_DIGEST="${CONSOLE_DIGEST}" GATEWAY_DIGEST="${GATEWAY_DI
   exit 1
 fi
 echo "OK: invalid DEPLOY_ENV rejected"
+
+# (j) Backups enabled without a backup digest stops before any helm upgrade
+assert_refused_before_deploy() {
+  local expected="$1"
+  grep -qF "${expected}" "${TMP_DIR}/err.txt"
+  if grep -q '^helm upgrade' "${TMP_DIR}/cmd.log" || [[ -s "${TMP_DIR}/rb.log" ]]; then
+    echo "FAIL: deploy or rollback ran after the backup digest check refused" >&2
+    exit 1
+  fi
+}
+
+for env_name in staging production; do
+  if RUN_VALUES_B64="${BACKUPS_ON_VALUES_B64}" RUN_BACKUP_DIGEST="" run_deploy "${env_name}" 2>"${TMP_DIR}/err.txt"; then
+    echo "FAIL: expected ${env_name} deploy with backups enabled and no backup digest to fail" >&2
+    exit 1
+  fi
+  assert_refused_before_deploy "Backups are enabled in the ${env_name} Helm values, but no backup image digest was given."
+done
+echo "OK: backups enabled without a backup digest is refused before helm upgrade"
+
+# (k) Backups enabled with a digest deploys that digest
+RUN_VALUES_B64="${BACKUPS_ON_VALUES_B64}" run_deploy production
+grep -q "backups.image.digest=${BACKUP_DIGEST}" "${TMP_DIR}/cmd.log"
+echo "OK: backups enabled with a backup digest deploys by digest"
+
+# (l) Backups disabled needs no backup digest
+RUN_BACKUP_DIGEST="" run_deploy production
+grep -q '^helm upgrade' "${TMP_DIR}/cmd.log"
+if grep -q "backups.image" "${TMP_DIR}/cmd.log"; then
+  echo "FAIL: backup image set without a backup digest" >&2
+  exit 1
+fi
+echo "OK: backups disabled deploys without a backup digest"
+
+# (m) With no values secret, the check reads the live release that --reuse-values would keep
+if MOCK_RELEASE_BACKUPS=true RUN_VALUES_B64="" RUN_BACKUP_DIGEST="" run_deploy production 2>"${TMP_DIR}/err.txt"; then
+  echo "FAIL: expected reused release values with backups enabled and no backup digest to fail" >&2
+  exit 1
+fi
+assert_refused_before_deploy "Backups are enabled in the production Helm values"
+MOCK_RELEASE_BACKUPS=false RUN_VALUES_B64="" RUN_BACKUP_DIGEST="" run_deploy production
+grep -q -- '--reuse-values' "${TMP_DIR}/cmd.log"
+echo "OK: reused release values are checked for backups"
+
+# (n) Values that cannot be read are refused, not treated as backups disabled
+if MOCK_HELM_GET_FAIL=1 RUN_VALUES_B64="" RUN_BACKUP_DIGEST="" run_deploy production 2>"${TMP_DIR}/err.txt"; then
+  echo "FAIL: expected unreadable release values to fail" >&2
+  exit 1
+fi
+assert_refused_before_deploy "Could not tell whether backups are enabled"
+echo "OK: unreadable values are refused"
 
 echo "test-deploy-console-helm OK"
