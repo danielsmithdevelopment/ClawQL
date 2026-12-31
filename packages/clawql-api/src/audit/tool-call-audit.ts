@@ -7,7 +7,9 @@
  * its result. The code that starts the real work calls {@link recordToolCallAllowed} first.
  *
  * Where a record goes:
- * - WORM, when it is on: the decision, and later the outcome of an allowed call.
+ * - WORM, when it is on: the decision, and later the outcome of an allowed call. When entries are
+ *   required, the first entry says `requested`: whether the call may run depends on that very
+ *   save, and a saved entry cannot be changed. The outcome entry says `allowed` or `refused`.
  * - The company audit chain, when it is in Postgres: one entry per call, plus one for the outcome
  *   of a call that was held. The console Audit page reads only this chain.
  *
@@ -86,6 +88,7 @@ const NAME_MAX = 200;
 const WORM_LIMIT_MS = 5_000;
 
 const FAILED_BEFORE = "The call failed before it ran";
+const RECORD_NOT_SAVED = "The audit entry could not be saved";
 const NOT_SAVED =
   "This call did not run because its audit entry could not be saved. Try again later.";
 
@@ -253,13 +256,25 @@ const appendWorm = (
         timestamp: type === "TOOL_CALL_ATTEMPT" ? record.at : new Date().toISOString(),
         sessionId: record.sessionId ?? "",
         ...(record.keyId ? { virtualKeyId: record.keyId } : {}),
-        metadata: wormMetadata(record, extra),
+        metadata: {
+          ...wormMetadata(record, extra),
+          ...(type === "TOOL_CALL_ATTEMPT" && record.decision === "allowed" && isWormRequired()
+            ? { decision: "requested" }
+            : {}),
+        },
       })
       .pipe(Effect.mapError((error) => new Error(error.reason, { cause: error })));
     if (!saved) {
       return yield* Effect.fail(
         new Error("the WORM trail is not running or refused the entry (see the server log)")
       );
+    }
+    if (
+      isWormRequired() &&
+      audit.processWormWaitsForRemote() &&
+      !saved.backendAcks.includes("remote")
+    ) {
+      return yield* Effect.fail(new Error("the entry could not be copied to the remote store"));
     }
   }).pipe(
     Effect.timeoutOrElse({
@@ -339,7 +354,7 @@ const saveEffect = (record: ToolCallRecord): Effect.Effect<void, ToolCallAuditEr
     const wormError = yield* worm;
     const chainError = yield* appendChain(
       wormError && record.decision === "allowed"
-        ? { ...record, decision: "refused", reason: "The audit entry could not be saved" }
+        ? { ...record, decision: "refused", reason: RECORD_NOT_SAVED }
         : record
     ).pipe(reported("chain"));
     const error = wormError ?? chainError;
@@ -418,31 +433,40 @@ function outcomeOf(result: unknown): { readonly ok: boolean; readonly detail?: s
   return { ok: false, detail: `error_body_sha256_16=${hash};len=${text.length}` };
 }
 
-/** The outcome goes to WORM only. The work is done, so a failed save cannot stop anything. */
-const saveOutcome = (call: ToolCall, ok: boolean, detail?: string): Promise<void> =>
-  Effect.runPromise(
-    appendWorm("TOOL_CALL_RESULT", toRecord(call, "allowed"), { ok, detail }).pipe(
+/**
+ * The outcome goes to WORM only, and a failed save cannot stop anything any more: the work is
+ * done, or the call was refused because its first entry could not be saved.
+ */
+const saveOutcome = (call: ToolCall, ok: boolean, detail?: string): Promise<void> => {
+  const record: ToolCallRecord = call.allowed
+    ? toRecord(call, "allowed")
+    : { ...toRecord(call, "refused"), reason: RECORD_NOT_SAVED };
+  return Effect.runPromise(
+    appendWorm("TOOL_CALL_RESULT", record, { ok: call.allowed && ok, detail }).pipe(
       reported("worm"),
       Effect.asVoid
     )
   );
+};
 
 /** The call failed with an exception, before or after it was allowed. */
-export async function closeFailedToolCall(call: ToolCall, error: unknown): Promise<void> {
+export async function closeFailedToolCall(call: ToolCall): Promise<void> {
   if (!call.recorded) await save(call, "refused", FAILED_BEFORE);
-  else await saveOutcome(call, false, error instanceof ToolCallAuditError ? NOT_SAVED : undefined);
+  else await saveOutcome(call, false);
 }
 
 /** The call returned. If nothing allowed it before, its result says what was decided. */
 export async function closeToolCall(call: ToolCall, result: unknown): Promise<void> {
   if (call.recorded) {
     const { ok, detail } = outcomeOf(result);
-    return saveOutcome(call, call.allowed && ok, call.allowed ? detail : NOT_SAVED);
+    return saveOutcome(call, ok, call.allowed ? detail : undefined);
   }
   const derived = decisionFromResult(result);
   if (derived.executionId) call.executionId = clean(derived.executionId, NAME_MAX);
   await save(call, derived.decision, derived.reason);
-  if (derived.decision === "allowed") await saveOutcome(call, true);
+  if (derived.decision !== "allowed") return;
+  call.allowed = true;
+  await saveOutcome(call, true);
 }
 
 /**
@@ -476,7 +500,7 @@ export async function auditToolCall<T>(
     try {
       result = await run();
     } catch (error) {
-      await closeFailedToolCall(call, error);
+      await closeFailedToolCall(call);
       throw error;
     }
     await closeToolCall(call, result);
