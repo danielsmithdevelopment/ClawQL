@@ -90,7 +90,7 @@ helm upgrade --install clawql ./manifests/charts/clawql-mcp \
 
 ### Fixed
 
-- **Two ways to deny a held call.** "Deny once" refuses one request. "Deny and block" also refuses the same call for the rest of the agent's session, until a person lifts it in Review. A call that an agent sends again while it waits is no longer held twice. See [`docs/specs/risk/execute-pause-resume-v0.1.md`](docs/specs/risk/execute-pause-resume-v0.1.md#denying-and-sending-the-same-call-again).
+- **Two ways to deny a held call.** "Deny once" refuses one request. "Deny and block" also refuses the same call for the rest of the session that asked. It ends when that session ends, or earlier when a person lifts it in Review. A call that an agent sends again while it waits is no longer held twice. See [`docs/specs/risk/execute-pause-resume-v0.1.md`](docs/specs/risk/execute-pause-resume-v0.1.md#denying-and-sending-the-same-call-again).
 - **One decision per held call.** Approving or declining succeeds only while the call is still pending, also when two people decide at the same moment. The audit entry is written only for the decision that wins.
 - **Outside writes are held on the hosted gateway.** A write that needs approval failed there with "org_id is required for pending_executions". It is now held for the company of the verified session, also when several companies call at the same moment.
 - **Pulumi edge CI 401 on account-scoped Cloudflare tokens** — `/user/tokens/verify` often returns 401 for Workers account tokens after R2 bucket create succeeds. Accept `CLOUDFLARE_API_TOKEN_ID` (or explicit `CLAWQL_R2_*` S3 keys) when deriving R2 credentials for the Pulumi state backend ([`scripts/pulumi/ensure-r2-state-backend.sh`](scripts/pulumi/ensure-r2-state-backend.sh)).

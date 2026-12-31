@@ -104,9 +104,7 @@ function sessionInWords(record: PendingExecutionRecord): string | null {
   const { requester } = record;
   if (!requester) return null;
   if (requester.tokenUse === "agent-chat-turn") return "this chat thread";
-  if (requester.keyId?.startsWith("cqk_")) return "every session that uses this API key";
-  if (requester.keyId || requester.sub) return "every session with this sign-in";
-  return "this session";
+  return requester.scope ? "this session" : null;
 }
 
 function changeDetail(record: PendingExecutionRecord, canApprove: boolean): ReviewChangeDetail {

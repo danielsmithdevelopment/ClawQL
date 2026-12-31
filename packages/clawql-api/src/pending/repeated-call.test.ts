@@ -18,7 +18,7 @@ import {
   updatePendingStatusEffect,
   writePendingExecutionEffect,
 } from "./pending-execution-store.js";
-import { agentSessionScope } from "./requester.js";
+import { agentSessionScope, requesterFromContext } from "./requester.js";
 import { Effect } from "effect";
 
 const databaseUrl = pendingDatabaseUrl();
@@ -93,9 +93,10 @@ describe.each(["postgres", "sqlite", "file"])("a call that is sent again, %s sto
     for (let i = 0; i < 3; i += 1) {
       expect(await ask()).toMatchObject({ status: "blocked", executionId: first.executionId });
     }
-    // Other arguments, another key and another company are not blocked.
+    // Other arguments, another session and another company are not blocked.
     expect((await ask(agent(), "second")).status).toBe("mandate_required");
-    expect((await ask(agent({ keyId: "cqk_2" }))).status).toBe("mandate_required");
+    expect((await ask(agent({ keyId: "cqk_2" }))).status).toBe("blocked");
+    expect((await ask(agent({ sessionId: "mcp-9" }))).status).toBe("mandate_required");
     expect((await ask(agent({ tenantId: "other", orgId: "other" }))).status).toBe(
       "mandate_required"
     );
@@ -113,11 +114,22 @@ describe.each(["postgres", "sqlite", "file"])("a call that is sent again, %s sto
     expect(again.executionId).not.toBe(first.executionId);
   });
 
-  test("a new session id does not get around a block", async () => {
+  test("a block lasts for its MCP session and ends when the client reconnects", async () => {
     const first = await ask();
     await deny(first.executionId, true);
 
-    expect((await ask(agent({ sessionId: "mcp-2" }))).status).toBe("blocked");
+    expect((await ask()).status).toBe("blocked");
+    expect((await ask(agent({ sessionId: "mcp-2" }))).status).toBe("mandate_required");
+  });
+
+  test("a call with no session of its own can be denied once, but not blocked", async () => {
+    const noSession = agent({ sessionId: "mcp" });
+    const first = await ask(noSession);
+
+    await expect(deny(first.executionId, true)).rejects.toThrow(/only be denied once/);
+    await deny(first.executionId);
+    // With no session, the same call cannot be known to be the same session's.
+    expect((await ask(noSession)).status).toBe("mandate_required");
   });
 
   test("a block in one chat thread does not reach another thread", async () => {
@@ -179,17 +191,36 @@ describe.each(["postgres", "sqlite", "file"])("a call that is sent again, %s sto
 });
 
 describe("agentSessionScope", () => {
-  it("ignores the MCP session id unless nothing else is known", () => {
+  it("is the MCP session, so a client that reconnects with a new one is a new session", () => {
     const key = { keyId: "k", sub: "u" };
     expect(agentSessionScope({ ...key, sessionId: "a" })).toBe(
+      agentSessionScope({ sessionId: "a" })
+    );
+    expect(agentSessionScope({ ...key, sessionId: "a" })).not.toBe(
       agentSessionScope({ ...key, sessionId: "b" })
     );
-    expect(agentSessionScope({ sessionId: "a" })).not.toBe(agentSessionScope({ sessionId: "b" }));
-    expect(agentSessionScope(undefined)).toBe(agentSessionScope({}));
+  });
+
+  it("is the chat thread in Agent Chat, whatever key the turn uses", () => {
+    expect(agentSessionScope({ tokenUse: "agent-chat-turn", sessionId: "t1", keyId: "a" })).toBe(
+      agentSessionScope({ tokenUse: "agent-chat-turn", sessionId: "t1", keyId: "b" })
+    );
+    expect(agentSessionScope({ tokenUse: "agent-chat-turn", sessionId: "t1" })).not.toBe(
+      agentSessionScope({ sessionId: "t1" })
+    );
+  });
+
+  it("is unknown without a session of its own", () => {
+    expect(agentSessionScope(undefined)).toBeUndefined();
+    expect(agentSessionScope({})).toBeUndefined();
+    expect(agentSessionScope({ keyId: "k", sub: "u" })).toBeUndefined();
+    // What the gateway puts in when a request has no MCP session.
+    expect(agentSessionScope({ keyId: "k", sessionId: "mcp" })).toBeUndefined();
+    expect(requesterFromContext({ keyId: "k", sessionId: "mcp" }).scope).toBeUndefined();
   });
 
   it("does not let a key claim to be a chat thread", () => {
-    expect(agentSessionScope({ keyId: "k", tokenUse: "agent-chat-turn" })).not.toContain("chat");
+    expect(agentSessionScope({ keyId: "k", tokenUse: "agent-chat-turn" })).toBeUndefined();
     expect(agentSessionScope({ keyId: "chat", sub: "t1" })).not.toBe(
       agentSessionScope({ tokenUse: "agent-chat-turn", sessionId: "t1" })
     );

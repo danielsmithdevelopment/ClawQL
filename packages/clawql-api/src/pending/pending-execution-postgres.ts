@@ -363,11 +363,17 @@ export const holdOncePostgresEffect = (
   Effect.tryPromise({
     try: async () => {
       const orgId = resolvePendingOrgId({ ...scope, orgId: scope?.orgId ?? record.orgId, env });
-      const session = record.requester?.scope ?? "";
+      const session = record.requester?.scope;
       const p = await ensureSchema(env);
       const client = await p.connect();
       try {
         await client.query("BEGIN");
+        // Without a session, no earlier call can be known to be from the same one.
+        if (!session) {
+          await writeRow(client, record, orgId);
+          await client.query("COMMIT");
+          return { kind: "new" as const };
+        }
         await client.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [
           JSON.stringify(["hold", orgId, session, record.argsHash]),
         ]);

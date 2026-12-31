@@ -353,11 +353,13 @@ const holdOnceUnderLock = (
         () =>
           Effect.runPromise(
             Effect.gen(function* () {
-              const same = yield* listSameCallEffect(record.argsHash, home, orgId);
-              const answer = answerRepeatedCall(
-                same.filter((earlier) => earlier.requester?.scope === session),
-                Date.now()
-              );
+              // Without a session, no earlier call can be known to be from the same one.
+              const same = session
+                ? (yield* listSameCallEffect(record.argsHash, home, orgId)).filter(
+                    (earlier) => earlier.requester?.scope === session
+                  )
+                : [];
+              const answer = answerRepeatedCall(same, Date.now());
               if (answer.kind === "new") yield* writePendingExecutionEffect(record, home, orgId);
               if (answer.kind === "ended") {
                 const reportedAt = new Date().toISOString();
