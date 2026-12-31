@@ -70,7 +70,7 @@ export async function listDiskFilesRecursive(root: string): Promise<string[]> {
   return out;
 }
 
-function spawnReplicaNode(input: {
+export function spawnReplicaNode(input: {
   readonly name: string;
   readonly home: string;
   readonly env: NodeJS.ProcessEnv;

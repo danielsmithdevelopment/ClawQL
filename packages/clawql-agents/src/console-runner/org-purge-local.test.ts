@@ -9,13 +9,15 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { RunnerDisconnectedError, runCloudClient } from "./cloud-client.js";
-import { ensureProjectWorktree } from "./customer-workspace.js";
+import { checkpointStoreDir, ensureProjectWorktree } from "./customer-workspace.js";
 import {
   appendThreadTranscript,
   enqueueOutbox,
+  purgeRunnerLocalOrgCopies,
   quarantineOutboxSession,
   writeRunnerCredentials,
 } from "./runner-files.js";
+import { beginRunnerTurnCheckpoint } from "./runner-session-control.js";
 import {
   CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
   decodeSessionEnvelopeSync,
@@ -36,6 +38,15 @@ afterEach(() => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+function saveCheckpoint(sessionId: string, worktree: string, env: NodeJS.ProcessEnv): void {
+  writeFileSync(join(worktree, ".env.local"), "UNTRACKED_SECRET\n");
+  const saved = beginRunnerTurnCheckpoint(
+    { sessionId, workspaceRoot: worktree, ownerUserId: "usr_1", turnWorking: false },
+    env
+  );
+  expect(saved).not.toBeNull();
+}
 
 describe("org.purge_local runner local-copy wipe (T35 step 4)", () => {
   it("decodes org.purge_local envelope, wipes worktrees, journals, outbox, outbox-aside, checkpoints, and credentials, preserves customer repo, and disconnects cleanly", async () => {
@@ -88,11 +99,9 @@ describe("org.purge_local runner local-copy wipe (T35 step 4)", () => {
       },
       env
     );
-    mkdirSync(join(home, "runner", "checkpoints"), { recursive: true });
-    writeFileSync(
-      join(home, "runner", "checkpoints", "acs_purge_1.json"),
-      JSON.stringify({ sessionId: "acs_purge_1", checkpoints: { ckpt_1: { hash: "abc" } } })
-    );
+    saveCheckpoint("acs_purge_1", worktree, env);
+    const store = checkpointStoreDir("acs_purge_1", env);
+    expect(existsSync(store)).toBe(true);
     writeRunnerCredentials(
       {
         runnerId: "rnr_1111111111111111",
@@ -166,10 +175,49 @@ describe("org.purge_local runner local-copy wipe (T35 step 4)", () => {
     expect(existsSync(join(home, "runner", "thread-memory.json"))).toBe(false);
     expect(existsSync(join(home, "runner", "credentials.json"))).toBe(false);
     expect(existsSync(join(home, "runner", "checkpoints", "acs_purge_1.json"))).toBe(false);
+    expect(existsSync(store)).toBe(false);
     expect(existsSync(join(home, "runner", "outbox-aside", "000000000001.json"))).toBe(false);
     expect(existsSync(join(home, "runner", "outbox", "000000000002.json"))).toBe(false);
 
     // Customer's own checkout is NEVER touched.
     expect(existsSync(join(projectRepo, "app.ts"))).toBe(true);
   }, 30_000);
+
+  it("removes only the deleted company's checkpoints when another company also used this computer", async () => {
+    const root = makeTempDir("clawql-purge-two-");
+    const projectRepo = join(root, "customer-repo");
+    mkdirSync(projectRepo, { recursive: true });
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-c", "user.name=Dev", "-c", "user.email=dev@example.com", ...args], {
+        cwd: projectRepo,
+      });
+    git("init", "-q");
+    writeFileSync(join(projectRepo, "app.ts"), "export const keep = true;\n");
+    git("add", "app.ts");
+    git("commit", "-q", "-m", "init");
+
+    const env: NodeJS.ProcessEnv = { ...process.env, CLAWQL_HOME: join(root, "runner-home") };
+    for (const [sessionId, orgId] of [
+      ["acs_gone", "org_gone"],
+      ["acs_stays", "org_stays"],
+    ] as const) {
+      const worktree = ensureProjectWorktree({
+        projectFolder: projectRepo,
+        sessionId,
+        orgId,
+        ownerUserId: "usr_1",
+        env,
+      });
+      saveCheckpoint(sessionId, worktree, env);
+    }
+
+    const report = purgeRunnerLocalOrgCopies({ orgId: "org_gone", env });
+    expect(report.checkpointsRemoved).toBe(1);
+    const registry = (id: string) =>
+      join(root, "runner-home", "runner", "checkpoints", `${id}.json`);
+    expect(existsSync(checkpointStoreDir("acs_gone", env))).toBe(false);
+    expect(existsSync(registry("acs_gone"))).toBe(false);
+    expect(existsSync(checkpointStoreDir("acs_stays", env))).toBe(true);
+    expect(existsSync(registry("acs_stays"))).toBe(true);
+  });
 });
