@@ -46,8 +46,9 @@ import {
   taintLabelsForActivity,
 } from "@/lib/managed/live/agent-chat-governance";
 import {
-  gatewayRecordsToolCall,
+  gatewayRecordIdForCall,
   gatewayTaintLabelsFromText,
+  skipConsoleToolCallEntry,
   mcpInjectionForCodingAgent,
   policyDecisionForAcpToolActivity,
   publicMcpInjectionNote,
@@ -198,7 +199,7 @@ export const runCodingAgentTurnEffect = (input: {
         if (!current) return;
         const detail = gatewayRefusalText(update) ?? (text || title);
         const wormEntryId =
-          kind === "tool" && mcpAttached && gatewayRecordsToolCall(title, env)
+          kind === "tool" && mcpAttached && skipConsoleToolCallEntry(gatewayRecordIdForCall(update))
             ? null
             : savedAuditId(
                 await audit(
