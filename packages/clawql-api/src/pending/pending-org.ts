@@ -10,6 +10,9 @@ import { basename, dirname, resolve } from "node:path";
 import { Effect, Exit } from "effect";
 import { getMcpRequestContext, sanitizeOrgIdEffect } from "clawql-core";
 
+/** An agent can see this, so it does not say which companies. */
+const MISMATCH = "Cross-tenant org_id mismatch on pending_executions";
+
 function envTruthy(raw: string | undefined): boolean {
   const v = (raw ?? "").trim().toLowerCase();
   return v === "1" || v === "true" || v === "yes" || v === "on";
@@ -68,19 +71,13 @@ export function resolvePendingOrgId(scope: PendingOrgScope = {}): string {
   const fromCtx = ctx?.orgId?.trim() || ctx?.tenantId?.trim() || undefined;
 
   if (explicit && fromHome && explicit !== fromHome) {
-    throw new Error(
-      `Cross-tenant org_id mismatch on pending_executions (explicit=${explicit}, home=${fromHome})`
-    );
+    throw new Error(MISMATCH);
   }
   if (explicit && fromCtx && explicit !== fromCtx) {
-    throw new Error(
-      `Cross-tenant org_id mismatch on pending_executions (explicit=${explicit}, context=${fromCtx})`
-    );
+    throw new Error(MISMATCH);
   }
   if (fromHome && fromCtx && fromHome !== fromCtx) {
-    throw new Error(
-      `Cross-tenant org_id mismatch on pending_executions (home=${fromHome}, context=${fromCtx})`
-    );
+    throw new Error(MISMATCH);
   }
 
   const candidate = explicit ?? fromHome ?? fromCtx;

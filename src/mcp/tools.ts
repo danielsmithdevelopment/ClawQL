@@ -80,7 +80,11 @@ import {
   handleAgentChatStartChildToolInput,
   handleAgentChatWaitChildToolInput,
 } from "./agent-chat-env-tools.js";
-import { getMcpRequestContext, tenantScopedSessionId } from "./mcp-request-context.js";
+import {
+  getMcpRequestContext,
+  runWithMcpRequestContext,
+  tenantScopedSessionId,
+} from "./mcp-request-context.js";
 import { noteProcessRegisteredCapabilityTools } from "clawql-core";
 import { LOCAL_ONLY_OUTBOUND_ERROR, sessionBlocksOutboundTools } from "./local-only-outbound.js";
 import { resolveOrgConnectionHome } from "../provider-vault/org-connection-secrets.js";
@@ -245,14 +249,18 @@ export async function handleClawqlSearchToolInput(
 export async function handleClawqlExecuteToolInput(
   raw: unknown
 ): Promise<{ content: { type: "text"; text: string }[] }> {
+  // Read before the Effect starts. Inside it, after an async step, the context of another request
+  // can be current: the Effect scheduler runs waiting work of several requests in one turn.
+  const requestContext = getMcpRequestContext();
   return getClawqlApi().run(
     Effect.gen(function* () {
       const params = yield* decodeExecuteInput(raw);
       // Host-only: bind IFC labels to this MCP session (never from agent args).
-      const mcpCtx = getMcpRequestContext();
-      const sessionId = tenantScopedSessionId(mcpCtx);
-      const tenantId = mcpCtx?.tenantId?.trim();
-      const blocked = yield* Effect.promise(() => sessionBlocksOutboundTools());
+      const sessionId = tenantScopedSessionId(requestContext);
+      const tenantId = requestContext?.tenantId?.trim();
+      const blocked = yield* Effect.promise(() =>
+        runWithMcpRequestContext(requestContext ?? {}, () => sessionBlocksOutboundTools())
+      );
       if (blocked) {
         return {
           content: [
@@ -284,7 +292,8 @@ export async function handleClawqlExecuteToolInput(
         ...params,
         ...(sessionId ? { sessionId } : {}),
         ...(tenantId ? { tenantId } : {}),
-        requester: requesterFromContext(mcpCtx),
+        requester: requesterFromContext(requestContext),
+        requestContext: requestContext ?? {},
       });
       return { content: [...content] };
     })
