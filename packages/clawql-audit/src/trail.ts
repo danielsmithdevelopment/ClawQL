@@ -18,13 +18,14 @@ import {
   type ExportOptions,
   type ExportResult,
 } from "./query/export.js";
-import { DualAckReplicator } from "./replication/dual-ack.js";
+import { DualAckReplicator, type WormUploadStatus } from "./replication/dual-ack.js";
 import {
   encryptWormMetadataForOrgEffect,
+  isPersonalSessionId,
+  pseudonymousSessionIdEffect,
   hasSensitiveWormMetadata,
   isHostedMultiTenantWormMode,
   isHostedProductionWormVaultRequired,
-  isWormEntryEncrypted,
   isWormVaultConfigured,
   type WormOrgCryptoConfig,
 } from "./org-crypto.js";
@@ -54,6 +55,11 @@ export type WORMAuditTrailConfig = {
   apiKey?: string;
   /** Background outbox drain interval (ms). Default 2000; 0 disables. */
   reconcileIntervalMs?: number;
+  /**
+   * Appends return only after the remote copy, or after its last failed try. Default false
+   * for a remote reached over the network. An entry is never refused because of the remote.
+   */
+  waitForRemote?: boolean;
   /** Seal + store a Merkle root every N appends (default 100). 0 disables. */
   merkleBatchSize?: number;
   /**
@@ -126,6 +132,8 @@ export class WORMAuditTrailService extends Context.Service<
     ) => Effect.Effect<MerkleRoot, AuditError>;
     readonly listMerkleRoots: () => Effect.Effect<MerkleRoot[], AuditError>;
     readonly drainOutbox: () => Effect.Effect<void, AuditError>;
+    /** Entries that still wait for the remote copy. Null without a network remote. */
+    readonly uploadStatus: () => Effect.Effect<WormUploadStatus | null, AuditError>;
     readonly stop: () => Effect.Effect<void, AuditError>;
   }
 >()("clawql-audit/WORMAuditTrail") {}
@@ -140,7 +148,7 @@ function retryFromConfig(config: WORMAuditTrailConfig): RetryConfig {
 
 /**
  * Live Layer for {@link WORMAuditTrailService}.
- * Loads chain tip and drains outbox before serving appends.
+ * Loads the chain tip before serving appends, and starts to drain the outbox.
  * Call `stop` to tear down HTTP / reconciler (Layer is not scoped — host owns lifetime).
  */
 export const makeWORMAuditTrailLayer = (
@@ -181,9 +189,10 @@ const makeWORMAuditTrailLayerWithMeta = (
       const replicator = new DualAckReplicator(
         config.local,
         config.remote,
-        retryFromConfig(config)
+        retryFromConfig(config),
+        { waitForRemote: config.waitForRemote }
       );
-      yield* replicator.drainOutbox().pipe(Effect.catch(() => Effect.void));
+      yield* replicator.catchUp().pipe(Effect.catch(() => Effect.void));
       const merkle = new MerkleBatchLayer();
       const tee = config.tee;
       const batchSize = config.merkleBatchSize ?? 100;
@@ -229,11 +238,18 @@ const makeWORMAuditTrailLayerWithMeta = (
       const service = WORMAuditTrailService.of({
         merkle,
         drainOutbox: () => replicator.drainOutbox(),
+        uploadStatus: () => replicator.uploadStatus(),
         listMerkleRoots: () => config.local.listMerkleRoots(),
         sealMerkleBatch,
         stop: () =>
           Effect.gen(function* () {
             if (reconciler) yield* reconciler.stop();
+            // What is not delivered in time stays in the outbox for the next start.
+            if (config.remote.deliverInBackground) {
+              yield* replicator
+                .drainOutbox()
+                .pipe(Effect.timeoutOption("5 seconds"), Effect.ignore);
+            }
             if (http) yield* http.close();
           }),
         append: (input, options) =>
@@ -309,29 +325,43 @@ const makeWORMAuditTrailLayerWithMeta = (
                 Boolean(orgIdRaw) &&
                 config.orgCrypto?.enabled !== false &&
                 (config.orgCrypto?.enabled === true || vaultConfigured);
+              const orgKeyOptions = {
+                env: cryptoEnv,
+                isOrgDeleted: config.orgCrypto?.isOrgDeleted,
+                reuseKeyMs: config.orgCrypto?.reuseKeyMs,
+                hasExistingEncryptedEntries: async (targetOrgId: string) => {
+                  if (await config.orgCrypto?.hasExistingEncryptedEntries?.(targetOrgId)) {
+                    return true;
+                  }
+                  return Effect.runPromise(config.local.hasEncryptedEntriesFor(targetOrgId));
+                },
+              };
+              const { sessionId } = input;
+              const hideSession =
+                (shouldEncryptOrg || isHostedProductionWormVaultRequired(cryptoEnv)) &&
+                isPersonalSessionId(sessionId, baseMetadata);
               const finalMetadata = shouldEncryptOrg
                 ? yield* encryptWormMetadataForOrgEffect({
                     entryId,
                     orgId: orgIdRaw,
                     type: input.type,
-                    metadata: baseMetadata,
-                    env: cryptoEnv,
-                    isOrgDeleted: config.orgCrypto?.isOrgDeleted,
-                    hasExistingEncryptedEntries: async (targetOrgId) => {
-                      if (config.orgCrypto?.hasExistingEncryptedEntries) {
-                        if (await config.orgCrypto.hasExistingEncryptedEntries(targetOrgId)) {
-                          return true;
-                        }
-                      }
-                      const localEntries = await Effect.runPromise(config.local.all());
-                      return localEntries.some(
-                        (row) => isWormEntryEncrypted(row) && row.metadata?.orgId === targetOrgId
-                      );
-                    },
+                    metadata: hideSession ? { ...baseMetadata, sessionId } : baseMetadata,
+                    ...orgKeyOptions,
                   })
                 : baseMetadata;
               const stampedInput: WORMAppendInput = {
                 ...input,
+                ...(hideSession
+                  ? {
+                      sessionId: shouldEncryptOrg
+                        ? yield* pseudonymousSessionIdEffect({
+                            orgId: orgIdRaw,
+                            sessionId,
+                            ...orgKeyOptions,
+                          })
+                        : "hidden",
+                    }
+                  : {}),
                 metadata: finalMetadata,
               };
               // C3/C4: reject non-plain objects and ill-formed Unicode before seal.
@@ -410,9 +440,7 @@ const makeWORMAuditTrailLayerWithMeta = (
               );
               sinceLastRoot += 1;
               if (batchSize > 0 && sinceLastRoot >= batchSize) {
-                const from = lastRootToIndex + 1;
-                const all = yield* replicator.all();
-                const slice = all.filter((e) => e.chainIndex >= from);
+                const slice = yield* replicator.entriesFrom(lastRootToIndex + 1);
                 if (slice.length) yield* sealMerkleBatch(slice);
               }
               return final;
@@ -474,8 +502,8 @@ const makeWORMAuditTrailLayerWithMeta = (
       // Append is idempotent under the write lock (returnExistingOfType) so concurrent
       // MCP / CLI / inference boots sharing CLAWQL_HOME treat "already exists" as success.
       if (config.writeDialectFixedOnBoot !== false) {
-        const existing = yield* replicator.all();
-        const sessionId = existing[existing.length - 1]?.sessionId || "worm-dialect";
+        const newest = yield* config.local.latestEntry();
+        const sessionId = newest?.sessionId || "worm-dialect";
         yield* service.append(
           {
             type: WORM_DIALECT_FIXED,

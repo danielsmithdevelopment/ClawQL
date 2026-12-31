@@ -1,9 +1,10 @@
 import { Effect } from "effect";
 import type { WORMEntry, WORMFilter } from "../entry.js";
 import { AuditError } from "../errors.js";
+import { WORM_CRYPTO_VERSION } from "../org-crypto.js";
 import type { MerkleRoot } from "../merkle.js";
 import { applyWORMFilter } from "../query/filter.js";
-import type { AppendSealedFromTipOptions, LocalStorageBackend } from "./types.js";
+import type { AppendSealedFromTipOptions, LocalStorageBackend, OutboxStats } from "./types.js";
 
 export type MemoryBackendOptions = {
   /**
@@ -102,7 +103,25 @@ export class MemoryBackend implements LocalStorageBackend {
           : new AuditError({ reason: "MemoryBackend appendSealedFromTip failed", cause }),
     });
 
-  outboxList = (): Effect.Effect<WORMEntry[], never> => Effect.sync(() => [...this.outbox]);
+  outboxList = (limit?: number, skip = 0): Effect.Effect<WORMEntry[], never> =>
+    Effect.sync(() => this.outbox.slice(skip, limit === undefined ? undefined : skip + limit));
+
+  outboxStats = (): Effect.Effect<OutboxStats, never> =>
+    Effect.sync(() => ({
+      waiting: this.outbox.length,
+      oldestAt: this.outbox[0]?.writtenAt ?? null,
+    }));
+
+  entriesFrom = (chainIndex: number): Effect.Effect<WORMEntry[], never> =>
+    Effect.sync(() => this.entries.filter((entry) => entry.chainIndex >= chainIndex));
+
+  hasEncryptedEntriesFor = (orgId: string): Effect.Effect<boolean, never> =>
+    Effect.sync(() =>
+      this.entries.some(
+        (entry) =>
+          entry.metadata?.orgId === orgId && entry.metadata.cryptoVersion === WORM_CRYPTO_VERSION
+      )
+    );
 
   outboxDelete = (id: string): Effect.Effect<void, never> =>
     Effect.sync(() => {

@@ -1,11 +1,13 @@
 import { Effect } from "effect";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { AuditError } from "./errors.js";
 import {
   auditFailureText,
   bootProcessWormFromEnv,
   bootProcessWormFromEnvEffect,
   appendProcessWormEffect,
+  getProcessWormAppendFailureCount,
+  getProcessWormService,
   processWormBootState,
   resetProcessWormForTests,
 } from "./process-worm.js";
@@ -16,6 +18,78 @@ import {
   appendWebEventToWormEffect,
   wormInputFromPanguardDeny,
 } from "./sinks.js";
+
+describe("process WORM in a host", () => {
+  const saved = { ...process.env };
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await Effect.runPromise(resetProcessWormForTests());
+    for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
+    Object.assign(process.env, saved);
+  });
+  const append = (metadata: Record<string, unknown> = {}) =>
+    Effect.runPromise(
+      appendProcessWormEffect({
+        type: "PAYMENT_TEST" as never,
+        timestamp: "2026-12-30T00:00:00.000Z",
+        sessionId: "s",
+        metadata,
+      })
+    );
+  const start = (env: Record<string, string> = {}) => {
+    delete process.env.CLAWQL_WORM_ENABLED;
+    Object.assign(process.env, {
+      CLAWQL_WORM_LOCAL: "memory",
+      CLAWQL_WORM_RECONCILE_MS: "0",
+      ...env,
+    });
+    return Effect.runPromise(
+      bootProcessWormFromEnvEffect(process.env, {
+        orgCrypto: { hasExistingEncryptedEntries: () => false },
+      })
+    );
+  };
+
+  it("counts and prints an entry when the trail is not running", async () => {
+    const print = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    delete process.env.CLAWQL_WORM_ENABLED;
+    const before = getProcessWormAppendFailureCount();
+    expect(await append()).toBeNull();
+    expect(await append()).toBeNull();
+    expect(getProcessWormAppendFailureCount()).toBe(before + 2);
+    const lines = print.mock.calls.map(([line]) => String(line));
+    expect(lines.filter((line) => line.includes("is not running in this process"))).toHaveLength(1);
+
+    process.env.CLAWQL_WORM_ENABLED = "0";
+    await append();
+    expect(getProcessWormAppendFailureCount()).toBe(before + 2);
+  });
+
+  it("is one trail for every copy of the package in the process", async () => {
+    await start();
+    vi.resetModules();
+    const copy = await import("./process-worm.js");
+    expect(copy.appendProcessWormEffect).not.toBe(appendProcessWormEffect);
+    expect(copy.getProcessWormService()).toBe(getProcessWormService());
+  });
+
+  it("keeps the company an entry names, and gives an entry without one no other", async () => {
+    await start();
+    expect((await append())?.metadata).not.toHaveProperty("orgId");
+    expect((await append({ orgId: "org-entry" }))?.metadata?.orgId).toBe("org-entry");
+  });
+
+  it("saves a hosted entry without a company, but not its personal fields", async () => {
+    await start({
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+      NODE_ENV: "production",
+      CLAWQL_ENV: "production",
+    });
+    const entry = await append({ source: "payments", summary: "Dana paid", correlationId: "c" });
+    expect(entry?.metadata).toMatchObject({ category: "no_company", correlationId: "c" });
+    expect(JSON.stringify(entry)).not.toContain("Dana");
+  });
+});
 
 describe("process WORM boot + append", () => {
   afterEach(async () => {

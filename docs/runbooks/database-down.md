@@ -5,6 +5,7 @@
 - `ClawQLDatabaseDown` (`severity: critical`)
 - `ClawQLHighErrorRate` (`severity: critical`)
 - `ClawQLAuditRecordUnsaved` (`severity: critical`)
+- `ClawQLWormAppendFailing` (`severity: critical`)
 
 ## Symptoms
 
@@ -24,12 +25,17 @@
    - Check whether a failover or maintenance event is in progress at the managed Postgres provider.
    - Check NetworkPolicy egress on TCP `5432` (`dashboard.networkPolicy.extraEgress`).
 4. Check for lock contention on `clawql_state` or `clawql_audit_chain`:
+
    ```sql
    SELECT pid, state, wait_event_type, wait_event, now() - query_start AS age, left(query, 120)
    FROM pg_stat_activity
    WHERE datname = current_database() AND state <> 'idle'
    ORDER BY age DESC;
    ```
+
+5. For `ClawQLAuditRecordUnsaved` from the gateway, read `worm.toolCalls` in its detailed health answer. `lastFailure` names the store (`worm` or `chain`) and the reason. By default tool calls keep running without a record. In the regulated profile they are refused.
+
+6. For `ClawQLWormAppendFailing`, read the log of the gateway and the console for `[clawql-audit]`. The console and the gateway need the same `CLAWQL_WORM_POSTGRES_URL`.
 
 ## Mitigation and Recovery
 

@@ -29,6 +29,7 @@ import {
   executeToolZodShape,
   resumeToolZodShape,
   ExecuteService,
+  recordToolCallAllowed,
   getPackageRoot,
   loadSpec,
   resolveBundledProvider,
@@ -79,6 +80,12 @@ import {
   handleAgentChatWaitChildToolInput,
 } from "./agent-chat-env-tools.js";
 import { getMcpRequestContext, tenantScopedSessionId } from "./mcp-request-context.js";
+
+/** The company of this request, read once. A later read can fall into another company's request. */
+function companyOfThisRequest(): string | undefined {
+  const context = getMcpRequestContext();
+  return context?.orgId?.trim() || context?.tenantId?.trim() || undefined;
+}
 import { noteProcessRegisteredCapabilityTools } from "clawql-core";
 import { LOCAL_ONLY_OUTBOUND_ERROR, sessionBlocksOutboundTools } from "./local-only-outbound.js";
 import { resolveOrgConnectionHome } from "../provider-vault/org-connection-secrets.js";
@@ -266,6 +273,10 @@ export async function handleClawqlExecuteToolInput(
       }
       const useCelld = yield* Effect.promise(() => coreCelldProxyEnabledAsync());
       if (useCelld) {
+        yield* Effect.tryPromise({
+          try: () => recordToolCallAllowed(),
+          catch: (e) => (e instanceof Error ? e : new Error(String(e))),
+        });
         const proxied = yield* callCoreCelldToolEffect("execute", {
           operationId: params.operationId,
           args: params.args ?? {},
@@ -305,6 +316,7 @@ export async function handleClawqlResumeToolInput(
 export async function handleSourcesProposeToolInput(
   raw: unknown
 ): Promise<{ content: { type: "text"; text: string }[] }> {
+  const orgId = companyOfThisRequest();
   const sources = await loadSourcesMod();
   return getClawqlApi().run(
     Effect.gen(function* () {
@@ -320,9 +332,7 @@ export async function handleSourcesProposeToolInput(
       const proposedBy = yield* sources.agentPrincipalFromSessionIdEffect(
         typeof o.sessionId === "string" ? o.sessionId : undefined
       );
-      const ctx = getMcpRequestContext();
-      const orgKey = ctx?.orgId?.trim() || ctx?.tenantId?.trim();
-      const home = resolveOrgConnectionHome(orgKey) ?? undefined;
+      const home = resolveOrgConnectionHome(orgId) ?? undefined;
       if (!home) {
         return {
           content: [
@@ -347,6 +357,7 @@ export async function handleSourcesProposeToolInput(
         dryRun: o.dryRun !== false,
         proposedBy,
         home,
+        ...(orgId ? { orgId } : {}),
         ...(sourcesProposeFetchForTests
           ? { unsafeFetchForTests: sourcesProposeFetchForTests }
           : {}),
@@ -546,6 +557,7 @@ async function makeMcpProgramHost(): Promise<import("clawql-api/program").Progra
 export async function handleExecuteProgramToolInput(
   raw: unknown
 ): Promise<{ content: { type: "text"; text: string }[] }> {
+  const orgId = companyOfThisRequest();
   const program = await loadProgramMod();
   const host = await makeMcpProgramHost();
   const o = (raw ?? {}) as Record<string, unknown>;
@@ -562,10 +574,11 @@ export async function handleExecuteProgramToolInput(
             programId: typeof o.programId === "string" ? o.programId : undefined,
             timeoutMs,
             sessionId,
+            orgId,
           },
           host
         )
-      : program.runProgramEffect({ source: source ?? "", timeoutMs, sessionId }, host)
+      : program.runProgramEffect({ source: source ?? "", timeoutMs, sessionId, orgId }, host)
   );
   return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
 }
@@ -611,6 +624,7 @@ async function makeMcpProgramSubmitHost(): Promise<import("clawql-api/program").
 export async function handleSubmitProgramProposalsToolInput(
   raw: unknown
 ): Promise<{ content: { type: "text"; text: string }[] }> {
+  const orgId = companyOfThisRequest();
   const program = await loadProgramMod();
   const host = await makeMcpProgramSubmitHost();
   const o = (raw ?? {}) as Record<string, unknown>;
@@ -621,6 +635,7 @@ export async function handleSubmitProgramProposalsToolInput(
         proposals: o.proposals,
         sessionId:
           typeof o.sessionId === "string" ? o.sessionId : process.env.CLAWQL_SESSION_ID?.trim(),
+        orgId,
       },
       host
     )

@@ -24,8 +24,8 @@ describe("gateway-auth WORM sink", () => {
     delete process.env.CLAWQL_AUTH_MODE;
   });
 
-  it("wires authEventSink into issued API key store", async () => {
-    process.env.CLAWQL_WORM_ENABLED = "1";
+  it("copies key changes to WORM, which is on by default, but not every use of a key", async () => {
+    delete process.env.CLAWQL_WORM_ENABLED;
     process.env.CLAWQL_WORM_LOCAL = "memory";
     process.env.CLAWQL_WORM_REMOTE = "memory";
     process.env.CLAWQL_WORM_RECONCILE_MS = "0";
@@ -56,8 +56,13 @@ describe("gateway-auth WORM sink", () => {
     expect(validated.ok).toBe(true);
     await new Promise((r) => setTimeout(r, 20));
 
-    const used = await Effect.runPromise(svc!.query({ type: "API_KEY_USED" }));
-    expect(used.length).toBeGreaterThanOrEqual(1);
+    expect((await Effect.runPromise(auth.apiKeys!.validate(`${secret.slice(0, -4)}zzzz`))).ok).toBe(
+      false
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    for (const type of ["API_KEY_USED", "API_KEY_INVALID"]) {
+      expect(await Effect.runPromise(svc!.query({ type }))).toEqual([]);
+    }
   });
 
   it("accepts console-issued keys stored under orgs/<orgId>/Auth", async () => {

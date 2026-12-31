@@ -84,6 +84,8 @@ export type PaymentWormEventLike = {
   summary: string;
   correlationId?: string;
   payload?: Record<string, unknown>;
+  /** The company the payment belongs to. */
+  orgId?: string;
 };
 
 export type InferenceCallLike = {
@@ -194,6 +196,7 @@ export const wormInputFromPaymentEvent = (
     sessionId: "",
     metadata: {
       source: "payments",
+      ...(entry.orgId ? { orgId: entry.orgId } : {}),
       category: entry.category,
       summary: entry.summary,
       correlationId: entry.correlationId,

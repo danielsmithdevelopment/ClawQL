@@ -90,6 +90,7 @@ export {
 } from "./storage/s3.js";
 export {
   PostgresBackend,
+  databaseUnreachableCode,
   type PostgresAppendOnlyTriggersStatus,
   type PostgresBackendOptions,
 } from "./storage/postgres.js";
@@ -137,12 +138,15 @@ export {
   appendProcessWormEffect,
   bootProcessWormFromEnv,
   bootProcessWormFromEnvEffect,
+  retryProcessWormBootEffect,
   getProcessWormAppendFailureCount,
   getProcessWormBackendStatus,
+  processWormWaitsForRemote,
   getProcessWormService,
   processWormBackendStatus,
   processWormBootState,
   processWormReady,
+  processWormUploadStatusEffect,
   processWormRequiredFromEnv,
   recordProcessWormDisabledEffect,
   resetProcessWormForTests,
@@ -186,6 +190,8 @@ export {
   decryptWormEntryDetailsEffect,
   emitWormCryptoCriticalAlert,
   encryptWormMetadataForOrgEffect,
+  isPersonalSessionId,
+  pseudonymousSessionIdEffect,
   getOrCreateWormOrgAuditKeyEffect,
   hasSensitiveWormMetadata,
   isHostedMultiTenantWormMode,
@@ -201,3 +207,7 @@ export {
   type WormEncryptedDetailsEnvelope,
   type WormOrgCryptoConfig,
 } from "./org-crypto.js";
+
+export type { WormUploadStatus } from "./replication/dual-ack.js";
+
+export { isWormEnabled, isWormRequired } from "./enabled.js";

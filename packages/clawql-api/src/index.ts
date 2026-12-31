@@ -22,6 +22,23 @@ export * from "./execute/index.js";
 export * from "./execute-service.js";
 export * from "./ifc/index.js";
 export * from "./governance/index.js";
+export {
+  auditToolCall,
+  recordBeforeHandler,
+  recordRefusedToolCalls,
+  recordToolCallAllowed,
+  rememberToolNames,
+  setToolCallRefusalReason,
+  ToolCallAuditError,
+  type ToolCallIdentity,
+} from "./audit/tool-call-audit.js";
+export {
+  resetToolCallAuditHealthForTests,
+  toolCallAuditHealth,
+  type ToolCallAuditHealth,
+} from "./audit/tool-call-audit-health.js";
+export { bootHostWormEffect } from "./audit/boot-host-worm.js";
+export { isWormEnabled, isWormRequired } from "clawql-audit/enabled";
 // console_link is tiny (env flag + URL builder); keep on Ready.
 export * from "./console/index.js";
 // sources / injection-drills / heavy program runner: subpath entries (Ready RSS).

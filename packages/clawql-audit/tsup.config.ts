@@ -3,6 +3,7 @@ import { defineConfig } from "tsup";
 export default defineConfig({
   entry: {
     index: "src/index.ts",
+    enabled: "src/enabled.ts",
     "storage/sqlite": "src/storage/sqlite.ts",
     "storage/s3": "src/storage/s3.ts",
     "storage/memory": "src/storage/memory.ts",

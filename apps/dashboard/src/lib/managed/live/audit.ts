@@ -5,8 +5,10 @@ import { isSharedMultiTenantWithoutDeployOrg } from "@/lib/managed/deploy-scoped
 import { AUDIT_ENTRIES, AUDIT_INCIDENT } from "@/lib/managed/fixtures-ops";
 import {
   fixtureAuditChainUnverified,
-  loadManagedAuditChainRecordsEffect,
+  hydrateRawAuditRecordsEffect,
+  loadRawManagedAuditChainRecordsEffect,
   verifyManagedAuditChainEffect,
+  type ManagedAuditChainRawRecord,
   type ManagedAuditChainStatus,
 } from "@/lib/managed/live/audit-chain";
 import {
@@ -51,6 +53,18 @@ function fixtureIncident(): ManagedAuditIncident {
   };
 }
 
+/** All other entries, and the newest `max` tool calls. */
+function limitToolEntries(
+  records: readonly ManagedAuditChainRawRecord[],
+  max: number
+): readonly ManagedAuditChainRawRecord[] {
+  let left = max;
+  return records
+    .toReversed()
+    .filter((record) => !record.action.startsWith("tool.") || (left -= 1) >= 0)
+    .reverse();
+}
+
 /**
  * List audit for one org. Runtime (impersonation / passkey) entries are
  * partitioned by orgId. Live responses always include a **fresh** hash-chain
@@ -64,11 +78,15 @@ export const listManagedAuditEffect = (input: {
   readonly orgId: string;
   readonly requesterUserId?: string | null;
   readonly env?: NodeJS.ProcessEnv;
+  /** Leave out older tool calls above this number. Without it, all are listed. */
+  readonly maxToolEntries?: number;
 }): Effect.Effect<{
   readonly entries: readonly ManagedAuditEntry[];
   readonly incident: ManagedAuditIncident | null;
   readonly chain: ManagedAuditChainStatus;
   readonly source: "live" | "fixture";
+  /** Older tool calls that are in the log but not in `entries`. */
+  readonly olderToolEntries: number;
 }> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
@@ -95,15 +113,22 @@ export const listManagedAuditEffect = (input: {
       )
     );
 
-    const durable = yield* loadManagedAuditChainRecordsEffect({ orgId, env }).pipe(
-      Effect.map((records) =>
-        [...records].reverse().map((e) => ({
-          ...resolveAuditEntryForDisplay(e, resolutionCtx, input.requesterUserId),
-          writtenAt: e.writtenAt,
-        }))
-      ),
-      Effect.catch(() => Effect.succeed([] as ManagedAuditEntry[]))
+    // Loaded once: the check needs the whole chain, the list only a part of it.
+    const chainRecords = yield* loadRawManagedAuditChainRecordsEffect({ orgId, env }).pipe(
+      Effect.orElseSucceed(() => undefined)
     );
+    const listed = limitToolEntries(chainRecords ?? [], input.maxToolEntries ?? Infinity);
+    const olderToolEntries = (chainRecords?.length ?? 0) - listed.length;
+    const durable: ManagedAuditEntry[] = (yield* hydrateRawAuditRecordsEffect({
+      orgId,
+      env,
+      rawRecords: listed,
+    }))
+      .toReversed()
+      .map((e) => ({
+        ...resolveAuditEntryForDisplay(e, resolutionCtx, input.requesterUserId),
+        writtenAt: e.writtenAt,
+      }));
 
     // Prefer durable (hash-chained) rows; prepend any in-memory runtime ids not yet on disk.
     const durableIds = new Set(durable.map((e) => e.id));
@@ -113,12 +138,17 @@ export const listManagedAuditEffect = (input: {
       isSharedMultiTenantWithoutDeployOrg(env) || readManagedDataSource(env) === "live";
 
     if (refuseFixture) {
-      const chain = yield* verifyManagedAuditChainEffect({ orgId, env });
+      const chain = yield* verifyManagedAuditChainEffect({
+        orgId,
+        env,
+        loadedRecords: chainRecords,
+      });
       return {
         entries: merged,
         incident: null,
         chain,
         source: "live" as const,
+        olderToolEntries,
       };
     }
 
@@ -130,16 +160,22 @@ export const listManagedAuditEffect = (input: {
         incident: fixtureIncident(),
         chain: fixtureAuditChainUnverified(),
         source: "fixture" as const,
+        olderToolEntries: 0,
       };
     }
 
     if (merged.length > 0) {
-      const chain = yield* verifyManagedAuditChainEffect({ orgId, env });
+      const chain = yield* verifyManagedAuditChainEffect({
+        orgId,
+        env,
+        loadedRecords: chainRecords,
+      });
       return {
         entries: merged,
         incident: null,
         chain,
         source: "live" as const,
+        olderToolEntries,
       };
     }
 
@@ -148,6 +184,7 @@ export const listManagedAuditEffect = (input: {
       incident: fixtureIncident(),
       chain: fixtureAuditChainUnverified(),
       source: "fixture" as const,
+        olderToolEntries: 0,
     };
   });
 

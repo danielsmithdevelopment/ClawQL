@@ -6,6 +6,7 @@
  * |------------------|----------|---------|
  * | org-export       | 3 / min  | 6 / min |
  * | audit-export     | 3 / min  | 6 / min |
+ * | audit-export-part | 30 / min | 60 / min |
  * | audit-verify     | 10 / min | 20 / min |
  * | org-delete       | 5 / min  | 10 / min |
  * | security-keys    | 20 / min | 40 / min |
@@ -96,6 +97,7 @@ export type ManagedRateLimitRoute =
   | "auth-signup"
   | "org-export"
   | "audit-export"
+  | "audit-export-part"
   | "audit-verify"
   | "org-delete"
   | "security-keys"
@@ -150,6 +152,7 @@ const DEFAULT_USER_PER_MIN: Record<ManagedRateLimitRoute, number> = {
   "auth-signup": 3,
   "org-export": 3,
   "audit-export": 3,
+  "audit-export-part": 30,
   "audit-verify": 10,
   "org-delete": 5,
   "security-keys": 20,

@@ -117,3 +117,37 @@ describe.skipIf(!ownerUrl)("PostgresBackend least-privilege app role (real Postg
     expect(rows).toEqual([{ hash: "h0" }]);
   }, 60_000);
 });
+
+describe.skipIf(!ownerUrl)("PostgresBackend on an empty database (real Postgres)", () => {
+  it("lets several servers start at the same moment", async () => {
+    const admin = loadPool(ownerUrl!);
+    for (let round = 0; round < 5; round += 1) {
+      const schema = `worm_first_start_${round}`;
+      await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+      await admin.query(`CREATE SCHEMA ${schema}`);
+      const url = new URL(ownerUrl!);
+      url.searchParams.set("options", `-c search_path=${schema}`);
+      const servers = Array.from(
+        { length: 6 },
+        () => new PostgresBackend({ connectionString: url.href })
+      );
+      try {
+        await Promise.all(servers.map((s) => Effect.runPromise(s.ensureSchemaReady())));
+        expect(servers.map((s) => s.getAppendOnlyTriggersStatus())).toEqual(
+          servers.map(() => "present")
+        );
+        const outbox = () => Effect.runPromise(servers[0]!.outboxStats());
+        expect(await outbox()).toEqual({ waiting: 0, oldestAt: null });
+        await admin.query(
+          `INSERT INTO ${schema}.worm_outbox (id, entry_json, enqueued_at)
+           VALUES ('a', '{}', '2026-12-30T10:00:00Z'), ('b', '{}', '2026-12-30T09:00:00Z')`
+        );
+        expect(await outbox()).toEqual({ waiting: 2, oldestAt: "2026-12-30T09:00:00.000Z" });
+      } finally {
+        for (const server of servers) await Effect.runPromise(server.close());
+        await admin.query(`DROP SCHEMA ${schema} CASCADE`);
+      }
+    }
+    await admin.end();
+  }, 60_000);
+});

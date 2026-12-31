@@ -4,9 +4,14 @@ import {
   getDefaultAuditRingBuffer,
   resetDefaultAuditRingBufferForTests,
 } from "clawql-core";
+import { bootProcessWormFromEnvEffect, resetProcessWormForTests } from "clawql-audit";
 import { Effect, Result, Layer } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
-import { buildX402PaymentReceivedEntry } from "../audit/events.js";
+import {
+  buildAccountDeletedEntry,
+  buildX402PaymentReceivedEntry,
+  type PaymentWormEntry,
+} from "../audit/events.js";
 import { PaymentAuditService, paymentAuditLiveLayer } from "./payment-audit-service.js";
 import { lokiPushLiveLayer } from "../audit/loki.js";
 import { PaymentError } from "../errors/payment-errors.js";
@@ -113,5 +118,87 @@ describe("PaymentAuditService", () => {
     if (Result.isFailure(result)) {
       expect(result.failure).toBeInstanceOf(PaymentError);
     }
+  });
+});
+
+describe("copy of payment entries in WORM", () => {
+  const saved = { ...process.env };
+  afterEach(async () => {
+    await Effect.runPromise(resetProcessWormForTests());
+    for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
+    Object.assign(process.env, saved);
+  });
+
+  async function appendWith(entry: PaymentWormEntry, env: Record<string, string>) {
+    Object.assign(process.env, { CLAWQL_WORM_LOCAL: "memory", CLAWQL_WORM_RECONCILE_MS: "0" });
+    delete process.env.CLAWQL_WORM_ENABLED;
+    const trail = await Effect.runPromise(
+      bootProcessWormFromEnvEffect(process.env, {
+        orgCrypto: { hasExistingEncryptedEntries: () => false },
+      })
+    );
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        return yield* (yield* PaymentAuditService).appendEntry(entry);
+      }).pipe(
+        Effect.provide(paymentAuditLiveLayer({ ...process.env, ...env })),
+        Effect.provide(lokiPushLiveLayer(process.env)),
+        Effect.provide(AuditTestLayer),
+        Effect.result
+      )
+    );
+    const rows = await Effect.runPromise(trail!.query({ type: entry.action }));
+    return { result, rows };
+  }
+
+  it("is made even when the payments log refuses the entry, and the caller gets that error", async () => {
+    const entry = buildX402PaymentReceivedEntry({
+      tenantId: "t1",
+      amountUsdc: 1,
+      resource: "tool:search",
+    });
+    const { result, rows } = await appendWith(entry, {
+      CLAWQL_PAYMENTS_AUDIT_STORE: "jsonl",
+      // A file cannot be a folder, so the log cannot be written.
+      CLAWQL_HOME: "/dev/null/home",
+    });
+    expect(Result.isFailure(result) && result.failure).toMatchObject({
+      reason: "payment audit append failed",
+    });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.metadata).toMatchObject({ source: "payments", summary: entry.summary });
+  });
+
+  it("names the company only when the entry does, and a hosted trail saves both", async () => {
+    process.env.CLAWQL_MANAGED_MULTI_TENANT = "1";
+    process.env.NODE_ENV = "production";
+    process.env.CLAWQL_ENV = "production";
+    const entry = buildAccountDeletedEntry({
+      deletionJobId: "job-1",
+      orgCount: 1,
+      stripeCustomerCount: 0,
+      supabaseSubjectCount: 1,
+      correlationId: "job-1",
+    });
+    const { result, rows } = await appendWith(entry, { CLAWQL_PAYMENTS_AUDIT_STORE: "memory" });
+    expect(Result.isSuccess(result)).toBe(true);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.metadata).toMatchObject({ category: "no_company", correlationId: "job-1" });
+    expect(rows[0]!.metadata).not.toHaveProperty("payload");
+    expect(rows[0]!.metadata).not.toHaveProperty("orgId");
+  });
+
+  it("keeps the company a payment entry names", async () => {
+    const entry = buildX402PaymentReceivedEntry({
+      tenantId: "t1",
+      amountUsdc: 1,
+      resource: "tool:search",
+      orgId: "org-pay",
+      correlationId: "pay-1",
+    });
+    const { result, rows } = await appendWith(entry, { CLAWQL_PAYMENTS_AUDIT_STORE: "memory" });
+    expect(Result.isSuccess(result)).toBe(true);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.metadata?.orgId).toBe("org-pay");
   });
 });

@@ -1,3 +1,4 @@
+import { getMcpRequestContext } from "clawql-core";
 import { Context, Effect, Layer } from "effect";
 import { PaymentsConfigService } from "../config/payments-config-service.js";
 import { PaymentAuditService } from "../plugin/payment-audit-service.js";
@@ -163,6 +164,7 @@ export function mppVerificationLiveLayer(
         fetchImpl?: typeof fetch;
         tenantId: string;
         correlationId?: string;
+        orgId?: string;
       }) =>
         Effect.gen(function* () {
           const paymentPayload =
@@ -240,6 +242,7 @@ export function mppVerificationLiveLayer(
                 resource: input.gate.resource,
                 agentId: verified.payer,
                 correlationId: input.correlationId,
+                orgId: input.orgId,
               })
             )
             .pipe(Effect.catch(() => Effect.void));
@@ -450,6 +453,8 @@ export function mppVerificationLiveLayer(
 
       const verifyCredential = (input: VerifyMppCredentialInput) =>
         Effect.gen(function* () {
+          const claim = getMcpRequestContext();
+          const orgId = claim?.orgId?.trim() || claim?.tenantId?.trim() || undefined;
           const runEnv = input.env ?? env;
           if (!isMppEnabled(runEnv)) {
             return yield* Effect.fail(
@@ -509,6 +514,7 @@ export function mppVerificationLiveLayer(
               fetchImpl: input.fetchImpl,
               tenantId,
               correlationId: input.correlationId,
+              orgId,
             });
           }
 
