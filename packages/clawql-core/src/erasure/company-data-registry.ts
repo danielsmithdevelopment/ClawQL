@@ -891,6 +891,28 @@ export const COMPANY_DATA_REGISTRY: readonly CompanyDataStoreEntry[] = [
     containsPersonalOrDocText: false,
   },
   {
+    id: "state.org.chatgpt_settings",
+    name: "Each person's settings for the ChatGPT app",
+    category: "settings_and_config",
+    storageKind: "clawql_state_org",
+    location: "orgs/<orgId>/Dashboard/chatgpt-settings.json",
+    statePaths: ["Dashboard/chatgpt-settings.json"],
+    exportPolicy: "never_export",
+    privateVisibility: "owner_only",
+    retention: "until_org_delete",
+    retentionDescription:
+      "Display choices and an approval timeout per person, retained until organization deletion.",
+    onOrgDelete: "delete",
+    onMemberRemoval: {
+      action: "preserve_company_data",
+      detail:
+        "Entries hold an opaque user id and display choices only; removed on organization deletion.",
+    },
+    onNoteErasure: NOT_APPLICABLE_NOTE,
+    containsDocText: false,
+    containsPersonalOrDocText: false,
+  },
+  {
     id: "state.org.webauthn_and_passkey_recovery",
     name: "Passkey credentials and recovery records",
     category: "auth_and_security",

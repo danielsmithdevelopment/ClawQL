@@ -36,6 +36,7 @@ import {
   defaultUserSettings,
   settingsReadPayload,
   updateUserSettings,
+  type SettingsOwner,
   type UserSettings,
 } from "../settings-store.js";
 import { readUiResource } from "../ui-resources.js";
@@ -53,12 +54,12 @@ export class ChatgptExtensionsService extends Context.Service<
       env?: NodeJS.ProcessEnv
     ) => Effect.Effect<{ items: MentionItem[] }>;
     readonly readSettings: (
-      userId: string
-    ) => Effect.Effect<ReturnType<typeof settingsReadPayload>>;
+      owner: SettingsOwner
+    ) => Effect.Effect<Awaited<ReturnType<typeof settingsReadPayload>>, Error>;
     readonly updateSettings: (
-      userId: string,
+      owner: SettingsOwner,
       set: Partial<UserSettings>
-    ) => Effect.Effect<UserSettings>;
+    ) => Effect.Effect<UserSettings, Error>;
     readonly buildMandateForm: (
       change: MandateChange
     ) => Effect.Effect<Record<string, unknown> | null>;
@@ -89,6 +90,12 @@ export class ChatgptExtensionsService extends Context.Service<
   }
 >()("clawql/ChatgptExtensionsService") {}
 
+const fromPromise = <A>(run: () => Promise<A>): Effect.Effect<A, Error> =>
+  Effect.tryPromise({
+    try: run,
+    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+  });
+
 export const ChatgptExtensionsServiceLive = Layer.succeed(
   ChatgptExtensionsService,
   ChatgptExtensionsService.of({
@@ -99,8 +106,8 @@ export const ChatgptExtensionsServiceLive = Layer.succeed(
       Effect.promise(() => loadVaultMentionSources(env)).pipe(
         Effect.map((sources) => searchMentions(query, sources))
       ),
-    readSettings: (userId) => Effect.sync(() => settingsReadPayload(userId)),
-    updateSettings: (userId, set) => Effect.sync(() => updateUserSettings(userId, set)),
+    readSettings: (owner) => fromPromise(() => settingsReadPayload(owner)),
+    updateSettings: (owner, set) => fromPromise(() => updateUserSettings(owner, set)),
     buildMandateForm: (change) =>
       Effect.sync(() => (canElicitMandateForm(change) ? buildMandateApprovalForm(change) : null)),
     resolveMandate: (input) => Effect.sync(() => resolveMandateDecision(input)),

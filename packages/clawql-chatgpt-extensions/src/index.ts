@@ -54,8 +54,9 @@ export {
   settingsReadPayload,
   readUserSettings,
   updateUserSettings,
-  resetSettingsStoreForTests,
+  settingsOwner,
   defaultUserSettings,
+  type SettingsOwner,
 } from "./settings-store.js";
 export { readUiResource, UI_RESOURCE_URIS, MCP_APP_MIME } from "./ui-resources.js";
 export {

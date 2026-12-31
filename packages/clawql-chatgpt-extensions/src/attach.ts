@@ -23,6 +23,7 @@ import { loadVaultMentionSources, searchMentions } from "./mentions.js";
 import {
   readUserSettings,
   settingsReadPayload,
+  settingsOwner,
   settingsUserId,
   updateUserSettings,
 } from "./settings-store.js";
@@ -108,7 +109,7 @@ function registerSettingsTools(server: McpServer): void {
       _meta: settingsToolMeta(),
     },
     governNativeHandler("clawql_settings_read", async () =>
-      textResult(settingsReadPayload(settingsUserId()))
+      textResult(await settingsReadPayload(settingsOwner()))
     )
   );
 
@@ -133,8 +134,8 @@ function registerSettingsTools(server: McpServer): void {
       if (Object.keys(set).length === 0) {
         return textResult({ error: "Set at least one setting." });
       }
-      const next = updateUserSettings(
-        settingsUserId(),
+      const next = await updateUserSettings(
+        settingsOwner(),
         set as Parameters<typeof updateUserSettings>[1]
       );
       return textResult({ values: next });
@@ -176,7 +177,7 @@ function registerUiTools(server: McpServer, env: NodeJS.ProcessEnv): void {
       const a = args as { action?: string; threadId?: string };
       const userId = settingsUserId();
       const threadId = a.threadId?.trim() || "session";
-      const detail = readUserSettings(userId).evidenceDetail;
+      const detail = (await readUserSettings(settingsOwner())).evidenceDetail;
       const entries = listEvidenceForThread({ threadId, userId, detail });
       if (a.action === "verify") {
         return textResult({
