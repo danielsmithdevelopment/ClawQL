@@ -90,6 +90,7 @@ export {
 } from "./storage/s3.js";
 export {
   PostgresBackend,
+  databaseUnreachableCode,
   type PostgresAppendOnlyTriggersStatus,
   type PostgresBackendOptions,
 } from "./storage/postgres.js";
@@ -137,6 +138,7 @@ export {
   appendProcessWormEffect,
   bootProcessWormFromEnv,
   bootProcessWormFromEnvEffect,
+  retryProcessWormBootEffect,
   getProcessWormAppendFailureCount,
   getProcessWormBackendStatus,
   getProcessWormService,

@@ -10,6 +10,7 @@ import { Effect } from "effect";
 import type { WORMEntry, WORMFilter } from "../entry.js";
 import { AuditError } from "../errors.js";
 import type { MerkleRoot } from "../merkle.js";
+import { surviveLostPoolConnections, type PgPoolEvents } from "./lost-connection.js";
 import type { LocalStorageBackend } from "./types.js";
 
 type PgPoolClient = {
@@ -21,10 +22,14 @@ type PgPool = {
   connect: () => Promise<PgPoolClient>;
   query: (text: string, params?: unknown[]) => Promise<{ rows: unknown[] }>;
   end: () => Promise<void>;
-};
+} & PgPoolEvents;
 
 type PgModule = {
-  Pool: new (config: { connectionString: string; max?: number }) => PgPool;
+  Pool: new (config: {
+    connectionString: string;
+    max?: number;
+    connectionTimeoutMillis?: number;
+  }) => PgPool;
 };
 
 function loadPg(): PgModule {
@@ -174,6 +179,27 @@ export type PostgresBackendOptions = {
 
 export type PostgresAppendOnlyTriggersStatus = "present" | "missing" | "unknown";
 
+/** A database that does not answer must not hold up the start or an append for ever. */
+const CONNECTION_TIMEOUT_MS = 5_000;
+const UNREACHABLE =
+  /^(ECONNREFUSED|ECONNRESET|EHOSTUNREACH|ENETUNREACH|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EPIPE|08...|57P0[123]|53300)$/;
+
+/**
+ * The code of a failure to reach the database, or null for any other failure, for example a wrong
+ * password or missing rights, which trying again does not fix.
+ */
+export function databaseUnreachableCode(error: unknown): string | null {
+  for (let cause = error, depth = 0; cause instanceof Error && depth < 8; depth += 1) {
+    const { code } = cause as { code?: unknown };
+    if (typeof code === "string" && UNREACHABLE.test(code)) return code;
+    if (/^(timeout exceeded when trying to connect|Connection terminated)/.test(cause.message)) {
+      return "ETIMEDOUT";
+    }
+    cause = cause.cause;
+  }
+  return null;
+}
+
 export class PostgresBackend implements LocalStorageBackend {
   private readonly pool: PgPool;
   private schemaReady = false;
@@ -184,7 +210,9 @@ export class PostgresBackend implements LocalStorageBackend {
     this.pool = new pg.Pool({
       connectionString: options.connectionString,
       max: options.max ?? 4,
+      connectionTimeoutMillis: CONNECTION_TIMEOUT_MS,
     });
+    surviveLostPoolConnections(this.pool);
   }
 
   /** Whether both abort UPDATE/DELETE triggers are installed (after schema init). */

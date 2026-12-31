@@ -34,6 +34,7 @@ import { readFile, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { Context, Data, Effect, Layer } from "effect";
 import pg from "pg";
+import { surviveLostPgConnection } from "./pg-pool-errors.js";
 
 import { sealHashChainRecord, type HashChainLink } from "../hash-chain/index.js";
 import { readJsonObjectFile } from "./atomic-json-file.js";
@@ -867,7 +868,10 @@ async function hasExistingEncryptedWormEntriesForCoreRaw(
   const fallbackPgUrl = explicitWormPgUrl ? null : stateDatabaseUrl(env);
   const pgUrl = explicitWormPgUrl || fallbackPgUrl;
   if (pgUrl) {
-    const client = new pg.Client({ connectionString: pgUrl, connectionTimeoutMillis: 2_000 });
+    const client = surviveLostPgConnection(
+      new pg.Client({ connectionString: pgUrl, connectionTimeoutMillis: 2_000 }),
+      "WORM"
+    );
     try {
       await client.connect();
       try {
