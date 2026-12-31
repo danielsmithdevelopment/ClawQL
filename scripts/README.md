@@ -10,7 +10,7 @@ Operational and maintenance scripts live under grouped subdirectories. Prefer **
 | **`workflows/`** | Benchmarks, smoke tests, multi-provider MCP harnesses, and markdown/json report helpers. |
 | **`release/`**   | Git tag helpers aligned with npm releases (`git-release-tag.sh`, `git-backfill-npm-release-tags.sh`). |
 | **`dev/`**       | Ad hoc developer utilities (e.g. `grpc-memory-recall.mjs`, `assert-lighthouse-scores.mjs`, GitHub repo description patcher). |
-| **`docs-checks/`** | Checks the built website and docs site: links (`check-links.mjs`), commands (`check-commands.mjs`, needs Docker and a built checkout) and claims (`check-page-claims.mjs`). Problems waiting for a page fix are in `known-issues.json`. A new problem fails, and so does a fixed one that is still listed. CI: `public-page-checks.yml`. |
+| **`docs-checks/`** | Checks the built website and docs site: links (`check-links.mjs`), commands (`check-commands.mjs`, needs Docker and a built checkout), claims (`check-page-claims.mjs`) and other hosts that a website page contacts (`check-outside-hosts.mjs`, needs Chrome). Problems waiting for a page fix are in `known-issues.json`. A new problem fails, and so does a fixed one that is still listed. CI: `public-page-checks.yml`. |
 | **`ops/`**       | Operator drills (e.g. `$CLAWQL_HOME` backup/restore into scratch + integrity checks: `backup-restore-drill.sh`). |
 
 Shell scripts that need the repo root compute it from their own path and `cd` there where required, so you can invoke them from any working directory.

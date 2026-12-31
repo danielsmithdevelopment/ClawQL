@@ -25,6 +25,7 @@ import { shouldShowSignupConsoleSignInLink } from '@/lib/signup-guard'
 import { site } from '@/lib/site'
 import { getSiteOrigin } from '@/lib/site-url'
 import type { Metadata, Viewport } from 'next'
+import './fonts.css'
 import './globals.css'
 
 const defaultTitle = 'ClawQL — Agentic Infrastructure for Regulated Industries'
@@ -112,18 +113,6 @@ export default function RootLayout({
   const showConsoleSignIn = shouldShowSignupConsoleSignInLink()
   return (
     <html lang="en">
-      <head>
-        <link rel="preconnect" href="https://fonts.googleapis.com" />
-        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="" />
-        <link
-          href="https://fonts.googleapis.com/css2?family=Mona+Sans:ital,wdth,wght@0,112.5,200..900;1,112.5,200..900&display=swap"
-          rel="stylesheet"
-        />
-        <link
-          href="https://fonts.googleapis.com/css2?family=Inter:ital,opsz,wght@0,14..32,100..900;1,14..32,100..900&display=swap"
-          rel="stylesheet"
-        />
-      </head>
       <body>
         <>
           <a
