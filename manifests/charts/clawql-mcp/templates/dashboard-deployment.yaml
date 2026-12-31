@@ -152,6 +152,9 @@
 {{- end -}}
 {{- end -}}
 {{- range concat (.Values.extraEnv | default list) (.Values.extraEnvAppend | default list) -}}
+{{- if has .name (list "CLAWQL_MANAGED_MULTI_TENANT" "CLAWQL_HOSTED_BILLING") -}}
+{{- fail (printf "dashboard managed profile refuses %s in extraEnv or extraEnvAppend; the gateway must stay hosted" .name) -}}
+{{- end -}}
 {{- if eq .name "CLAWQL_NATS_ALLOW_INSECURE" -}}
 {{- fail "dashboard managed profile refuses to start: gateway must not receive CLAWQL_NATS_ALLOW_INSECURE from extraEnv or extraEnvAppend" -}}
 {{- end -}}
