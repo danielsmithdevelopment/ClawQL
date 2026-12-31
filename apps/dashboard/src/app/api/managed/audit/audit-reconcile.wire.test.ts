@@ -143,6 +143,7 @@ describe("console audit log", () => {
         args: { id },
         risk: { level: "MEDIUM", policy: "mandate", source: "spec-default", reason: "HTTP PATCH" },
         home: join(world.home, "orgs", ORG),
+        requester: { scope: '["session","agent-session-1"]' },
       });
 
     let note = "";

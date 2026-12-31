@@ -84,11 +84,14 @@ describe("Review journey", () => {
   const NOTE = { title: "Supplier terms", insights: "supplierapprovalword net 45 days" };
 
   /** What the agent does and what it is told. */
+  /** One agent in one MCP session, as a connected client would be. */
+  const AGENT_SESSION = { sessionId: "agent-session-1" };
+
   async function agentSaves(
     args: Record<string, unknown>,
     approvedExecutionId?: string
   ): Promise<AgentReply> {
-    const result = await runWithMcpRequestContext({}, () =>
+    const result = await runWithMcpRequestContext(AGENT_SESSION, () =>
       ingest({ ...args, ...(approvedExecutionId ? { approvedExecutionId } : {}) } as never)
     );
     return JSON.parse(result.content[0]!.text) as AgentReply;
@@ -451,7 +454,7 @@ describe("Review journey", () => {
       return { content: [{ type: "text" as const, text: "sent" }] };
     });
     const reply = JSON.parse(
-      (await runWithMcpRequestContext({}, () => notify())).content[0]!.text
+      (await runWithMcpRequestContext(AGENT_SESSION, () => notify())).content[0]!.text
     ) as AgentReply;
     expect(reply.status).toBe("mandate_required");
     expect(ran).toBe(0);
