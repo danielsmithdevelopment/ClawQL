@@ -287,7 +287,7 @@
     "@fastify/busboy": "3.2.2",
     "esbuild": "0.28.1",
     "hono": "4.13.28",
-    "js-yaml": "4.3.2",
+    "js-yaml": "4.3.3",
     "path-to-regexp": "8.4.0",
     "picomatch": "4.0.4",
     "postcss": "8.5.23",
@@ -312,7 +312,7 @@
         "protobufjs": "8.8.1"
       }
     },
-    "ws": "8.23.1",
+    "ws": "8.23.4",
     "vite": "8.3.7",
     "tsup": {
       "esbuild": "0.28.1"
@@ -332,7 +332,7 @@
     },
     "minimatch": "11.0.25",
     "cross-spawn": "7.1.2",
-    "glob": "14.0.6",
+    "glob": "15.0.14",
     "tar": "8.2.2",
     "terser": "5.51.4",
     "node-forge": "1.4.4",
