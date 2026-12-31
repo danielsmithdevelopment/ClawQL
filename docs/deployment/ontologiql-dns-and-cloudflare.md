@@ -163,3 +163,63 @@ bash scripts/deploy/configure-ontologiql-dns-cloudflare.sh \
 ```
 
 `--rollback` reverts **only** what this script changed: it deletes newly created DNS records by exact record ID, restores DNS records modified or deleted by this script, removes this script's managed Cloudflare rules (preserving pre-existing and later-added custom rules), and restores modified TLS/SSL/WebSockets settings. Any unrelated DNS changes made after `--apply` (such as newly added email SPF/DKIM/DMARC/MX records or external edits) are listed as differences and left untouched.
+
+## 6. Accept only Cloudflare at the Ingress
+
+The hosted console and gateway read the visitor's address from `CF-Connecting-IP` (`dashboard.managed.clientIpSource: cloudflare`). Cloudflare always sets this header itself. But whoever knows the address of the Ingress can connect to it directly and write any address into the header. The limits per address, for sign-in and for failed tokens, can then be avoided, or used up for somebody else.
+
+The pods cannot tell the difference, because every request reaches them from the Ingress. So the Ingress has to refuse these connections.
+
+### Address list in the chart
+
+```yaml
+dashboard:
+  managed:
+    cloudflareIngress:
+      allowlist: true # default: false
+```
+
+The console and gateway Ingress then answer **403** to every connection that does not come from an address in [`files/cloudflare-ip-ranges.txt`](../../manifests/charts/clawql-mcp/files/cloudflare-ip-ranges.txt), whatever its headers say. The chart refuses to render when the setting would protect nothing: outside the hosted profile, or with another Ingress controller than ingress-nginx.
+
+**It is off, because it needs settings that this chart does not control.** Check these on the cluster first:
+
+1. **The Ingress controller sees the real address of each connection.** The Service of ingress-nginx needs `externalTrafficPolicy: Local`, or PROXY protocol on both the load balancer and the controller. Otherwise every connection seems to come from a cluster node, and **all visitors get 403**.
+
+   ```bash
+   kubectl -n ingress-nginx get service ingress-nginx-controller -o jsonpath='{.spec.externalTrafficPolicy}{"\n"}'
+   kubectl -n ingress-nginx logs deployment/ingress-nginx-controller --tail=20   # each line starts with the address
+   ```
+
+   For requests through Cloudflare, the lines must start with an address from the list.
+
+2. **The controller does not trust forwarded headers.** `use-forwarded-headers` and `enable-real-ip` must not be `true` in its ConfigMap. The controller would then take the address from `X-Forwarded-For`: real visitors get 403, and a direct request that writes a Cloudflare address there gets in.
+
+   ```bash
+   kubectl -n ingress-nginx get configmap ingress-nginx-controller -o yaml
+   ```
+
+3. **All hostnames of the Ingress are proxied** (orange cloud) in Cloudflare.
+
+Turn it on for staging first. Afterwards, a direct request must get 403 and the public address must still work:
+
+```bash
+curl -sk -o /dev/null -w '%{http_code}\n' --resolve staging.ontologiql.com:443:<ingress-ip> https://staging.ontologiql.com/api/healthz   # 403
+curl -s  -o /dev/null -w '%{http_code}\n' https://staging.ontologiql.com/api/healthz                                                    # 200
+```
+
+To undo it, set `allowlist: false` and upgrade the release again.
+
+**What the list cannot do.** It proves that a connection comes from Cloudflare, not that it comes from our zone. Other Cloudflare customers use the same addresses, and a Worker of theirs that calls the Ingress directly [can set `CF-Connecting-IP` itself](https://developers.cloudflare.com/fundamentals/reference/http-headers/#cf-connecting-ip-in-worker-subrequests). Only Authenticated Origin Pulls with our own certificate closes that gap. The list is a second layer next to it.
+
+A firewall rule in front of the load balancer that allows only these addresses on ports 80 and 443 does the same one step earlier. It is set up at the cloud provider, not in this chart.
+
+### Keep the list current
+
+Cloudflare publishes the list at `https://api.cloudflare.com/client/v4/ips`, changes it rarely, and [adds new addresses there before using them](https://developers.cloudflare.com/fundamentals/concepts/cloudflare-ip-addresses/). An old list refuses visitors who arrive through a new address.
+
+```bash
+scripts/kubernetes/cloudflare-ip-ranges.sh           # exits 1 and shows the difference
+scripts/kubernetes/cloudflare-ip-ranges.sh --write   # updates the file, then upgrade the release
+```
+
+The script needs no Cloudflare account. Run it before each hosted deployment, and at least once a month while the list is on. Nothing runs it automatically yet.

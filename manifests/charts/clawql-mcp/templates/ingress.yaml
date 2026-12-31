@@ -5,9 +5,9 @@ metadata:
   name: {{ include "clawql-mcp.fullname" . }}
   labels:
     {{- include "clawql-mcp.labels" . | nindent 4 }}
-  {{- with .Values.ingress.annotations }}
+  {{- with include "clawql-mcp.publicIngressAnnotations" (dict "root" $ "ingress" .Values.ingress "name" "ingress") }}
   annotations:
-    {{- toYaml . | nindent 4 }}
+    {{- . | nindent 4 }}
   {{- end }}
 spec:
   {{- with .Values.ingress.className }}

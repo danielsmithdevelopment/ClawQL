@@ -670,3 +670,44 @@ render this one fragment and read the same Secret key.
 {{- end -}}
 {{- $port -}}
 {{- end }}
+
+{{/*
+Annotations of a public ingress (console, gateway), with dashboard.managed.cloudflareIngress
+added. Call with (dict "root" $ "ingress" <values of the ingress> "name" <its values path>).
+*/}}
+{{- define "clawql-mcp.publicIngressAnnotations" -}}
+{{- $annotations := deepCopy (.ingress.annotations | default dict) }}
+{{- $managed := .root.Values.dashboard.managed | default dict }}
+{{- $cloudflare := $managed.cloudflareIngress | default dict }}
+{{- $added := dict }}
+{{- if $cloudflare.allowlist }}
+{{- $ranges := list }}
+{{- range .root.Files.Lines "files/cloudflare-ip-ranges.txt" }}
+{{- $line := trim . }}
+{{- if and $line (not (hasPrefix "#" $line)) }}
+{{- $ranges = append $ranges $line }}
+{{- end }}
+{{- end }}
+{{- if not $ranges }}
+{{- fail "files/cloudflare-ip-ranges.txt has no address ranges" }}
+{{- end }}
+{{- $_ := set $added "nginx.ingress.kubernetes.io/whitelist-source-range" (join "," $ranges) }}
+{{- end }}
+{{- if $added }}
+{{- /* Settings that protect nothing must not look as if they did. */}}
+{{- if not $managed.enabled }}
+{{- fail "dashboard.managed.cloudflareIngress needs dashboard.managed.enabled=true" }}
+{{- end }}
+{{- if not (contains "nginx" (.ingress.className | default "")) }}
+{{- fail (printf "dashboard.managed.cloudflareIngress only works with ingress-nginx, but %s.className is %q" .name (.ingress.className | default "")) }}
+{{- end }}
+{{- range $key, $_ := $added }}
+{{- if hasKey $annotations $key }}
+{{- fail (printf "%s is set by dashboard.managed.cloudflareIngress; remove it from the ingress annotations" $key) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- with merge $added $annotations }}
+{{- toYaml . }}
+{{- end }}
+{{- end -}}
