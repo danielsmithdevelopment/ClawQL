@@ -4,8 +4,9 @@
  */
 
 import { Effect } from "effect";
-import { runWithMcpRequestContext } from "clawql-core";
+import { runWithMcpRequestContext, type McpRequestContext } from "clawql-core";
 import { ArgsHash, ExecutionId, name, type Named } from "clawql-gdp";
+import { isManagedMultiTenant } from "clawql-auth/provider";
 import { loadSpec, resolveApiBaseUrlForOperation, type OpenAPIDoc } from "../spec/spec-loader.js";
 import type { Operation } from "../spec/operation-types.js";
 import type { LoadSpecFn } from "../search/search-core.js";
@@ -38,14 +39,19 @@ import {
 import { executeRestOperation, type ExecuteRestOptions } from "./rest-operation.js";
 import type { ExecuteClawqlOperationParams, McpTextContent } from "./types.js";
 
+function requestContextOf(params: ExecuteClawqlOperationParams): McpRequestContext | undefined {
+  if (params.requestContext) return params.requestContext;
+  const tenantId = params.tenantId?.trim();
+  return tenantId ? { tenantId, sessionId: params.sessionId } : undefined;
+}
+
 /** Effect fibers can drop MCP ALS; restore tenant for org connection secrets. */
 function withExecuteRequestContext<A>(
   params: ExecuteClawqlOperationParams,
   fn: () => Promise<A>
 ): Promise<A> {
-  const tenantId = params.tenantId?.trim();
-  if (!tenantId) return fn();
-  return Promise.resolve(runWithMcpRequestContext({ tenantId, sessionId: params.sessionId }, fn));
+  const context = requestContextOf(params);
+  return context ? runWithMcpRequestContext(context, fn) : fn();
 }
 
 function fromPromise<A>(fn: () => Promise<A>): Effect.Effect<A, Error> {
@@ -176,13 +182,24 @@ export function executeClawqlOperationEffect(
       return yield* textContentEffect(JSON.stringify(ifcBlock));
     }
     let consumedMandateId: string | undefined;
+    // Held calls are kept per company. Every step on them runs in the context of this request. When
+    // that is unknown it runs in none, and never in the context that happens to be current.
+    const requestContext = requestContextOf(params);
+    const heldCall = <A>(step: () => Promise<A>): Effect.Effect<A, Error> =>
+      fromPromise(() => runWithMcpRequestContext(requestContext ?? {}, step));
+    // Other gateways keep held calls where `clawql resume`, which has no session, finds them.
+    const orgId = isManagedMultiTenant()
+      ? requestContext?.orgId?.trim() || requestContext?.tenantId
+      : undefined;
 
     if (enforceRisk && risk?.policy === "mandate") {
       const approvedId = params.approvedExecutionId?.trim();
       if (approvedId) {
         const livePayload = { operationId, args, fields, where };
         const argsHash = yield* hashPendingArgsEffect(livePayload);
-        const existing = yield* fromPromise(() => loadPendingExecution(approvedId, params.home));
+        const existing = yield* heldCall(() =>
+          loadPendingExecution(approvedId, params.home, orgId)
+        );
         // Keyed redrive: already consumed (outcome_unknown) + connector honors Idempotency-Key.
         // Never a second consume — same clawql-mandate:<id> on the wire.
         if (existing && mayAutoRetryOutcomeUnknown(existing)) {
@@ -225,16 +242,22 @@ export function executeClawqlOperationEffect(
           consumedMandateId = approvedId;
         } else {
           // Atomic consume before any side effect (CAS: approved + digest + not expired).
-          const consumed = yield* fromPromise(() =>
+          const consumed = yield* heldCall(() =>
             tryConsumeApprovedMandate({
               executionId: approvedId,
               argsHash,
               home: params.home,
+              orgId,
             })
           );
           if (!consumed) {
-            const refusal = yield* fromPromise(() =>
-              explainUnusableMandate({ executionId: approvedId, argsHash, home: params.home })
+            const refusal = yield* heldCall(() =>
+              explainUnusableMandate({
+                executionId: approvedId,
+                argsHash,
+                home: params.home,
+                orgId,
+              })
             );
             return yield* textContentEffect(
               JSON.stringify({
@@ -247,14 +270,15 @@ export function executeClawqlOperationEffect(
             );
           }
           if (consumed.operationId !== operationId) {
-            yield* fromPromise(() =>
+            yield* heldCall(() =>
               markPendingCompleted(
                 approvedId,
                 {
                   ok: false,
                   error: "approved executionId is bound to a different operationId",
                 },
-                params.home
+                params.home,
+                orgId
               )
             );
             return yield* textContentEffect(
@@ -279,14 +303,15 @@ export function executeClawqlOperationEffect(
               })
           );
           if (!mandateOk) {
-            yield* fromPromise(() =>
+            yield* heldCall(() =>
               markPendingCompleted(
                 approvedId,
                 {
                   ok: false,
                   error: "MandateArgsMatch proof failed",
                 },
-                params.home
+                params.home,
+                orgId
               )
             );
             return yield* textContentEffect(
@@ -303,7 +328,7 @@ export function executeClawqlOperationEffect(
           consumedMandateId = approvedId;
         }
       } else {
-        const parked = yield* fromPromise(() =>
+        const parked = yield* heldCall(() =>
           parkMandateExecute({
             operationId,
             args,
@@ -311,6 +336,7 @@ export function executeClawqlOperationEffect(
             where,
             risk,
             idempotencyCapable: op.riskHints?.idempotencyCapable === true,
+            orgId,
           })
         );
         return yield* textContentEffect(JSON.stringify(parked));
@@ -331,10 +357,13 @@ export function executeClawqlOperationEffect(
         const selectedFields = outputFields?.length
           ? outputFields.join("\n        ")
           : "__typename";
-        const exec = yield* fromPromise(async () => {
-          const { executeNativeGraphQL } = await import("./native-graphql.js");
-          return executeNativeGraphQL(op as Operation, args, selectedFields);
-        });
+        // The provider key is looked up from the request context, which another request's can be here.
+        const exec = yield* fromPromise(() =>
+          withExecuteRequestContext(params, async () => {
+            const { executeNativeGraphQL } = await import("./native-graphql.js");
+            return executeNativeGraphQL(op as Operation, args, selectedFields);
+          })
+        );
         if (!exec.ok) {
           return yield* textContentEffect(
             JSON.stringify({
@@ -353,10 +382,12 @@ export function executeClawqlOperationEffect(
       }
 
       if (op.protocolKind === "grpc" && op.nativeGrpc) {
-        const exec = yield* fromPromise(async () => {
-          const { executeNativeGrpc } = await import("./native-grpc.js");
-          return executeNativeGrpc(op as Operation, args);
-        });
+        const exec = yield* fromPromise(() =>
+          withExecuteRequestContext(params, async () => {
+            const { executeNativeGrpc } = await import("./native-grpc.js");
+            return executeNativeGrpc(op as Operation, args);
+          })
+        );
         if (!exec.ok) {
           return yield* textContentEffect(
             JSON.stringify({
@@ -518,15 +549,20 @@ export function executeClawqlOperationEffect(
       Effect.catch((err) => {
         if (!consumedMandateId) return Effect.fail(err);
         const message = err instanceof Error ? err.message : String(err);
-        return fromPromise(() =>
-          markPendingCompleted(consumedMandateId!, { ok: false, error: message }, params.home)
+        return heldCall(() =>
+          markPendingCompleted(
+            consumedMandateId!,
+            { ok: false, error: message },
+            params.home,
+            orgId
+          )
         ).pipe(Effect.andThen(Effect.fail(err)));
       })
     );
 
     if (consumedMandateId) {
       const outcome = interpretExecuteOutcome(content);
-      yield* fromPromise(() => markPendingCompleted(consumedMandateId!, outcome, params.home));
+      yield* heldCall(() => markPendingCompleted(consumedMandateId!, outcome, params.home, orgId));
     }
 
     // Accumulate read labels only after a successful execute (ADR 0015 session IFC).
