@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-31T06:07:09.347Z",
+  "updatedAt": "2026-12-31T14:22:36.543Z",
   "latestRelease": {
     "version": "8.0.0",
-    "published": "2026-12-30",
-    "commit": "ac84fe8a32533223b63322031d3ffaacd167ff27",
+    "published": "2026-12-31",
+    "commit": "fa39ca576276344c13c1133d520dc7b9ba894d35",
     "sbomFormat": "cyclonedx-json",
     "sbomArtifactName": "sbom-cyclonedx-repository",
-    "sbomArtifactUrl": "https://github.com/danielsmithdevelopment/ClawQL/actions/runs/52746221824#artifacts",
+    "sbomArtifactUrl": "https://github.com/danielsmithdevelopment/ClawQL/actions/runs/52965676604#artifacts",
     "image": {
       "repository": "ghcr.io/danielsmithdevelopment/clawql-mcp",
       "digest": null,
@@ -15,6 +15,100 @@
     }
   },
   "runs": [
+    {
+      "runId": "52965676604",
+      "timestamp": "2026-12-31T12:38:47.702Z",
+      "commit": "fa39ca576276344c13c1133d520dc7b9ba894d35",
+      "branch": "main",
+      "scanners": {
+        "trivy": {
+          "result": "fail",
+          "findings": [
+            {
+              "cveId": "CVE-2026-162278",
+              "severity": "high",
+              "package": "js-yaml",
+              "fixedVersion": "3.15.3, 4.3.3"
+            },
+            {
+              "cveId": "CVE-2026-162278",
+              "severity": "high",
+              "package": "js-yaml",
+              "fixedVersion": "3.15.3, 4.3.3"
+            },
+            {
+              "cveId": "CVE-2026-162250",
+              "severity": "high",
+              "package": "ws",
+              "fixedVersion": "5.2.10, 6.2.9, 7.5.16, 8.23.4"
+            },
+            {
+              "cveId": "CVE-2026-162251",
+              "severity": "high",
+              "package": "ws",
+              "fixedVersion": "5.2.10, 6.2.9, 7.5.16, 8.23.4"
+            },
+            {
+              "cveId": "CVE-2026-162252",
+              "severity": "high",
+              "package": "ws",
+              "fixedVersion": "5.2.9, 6.2.8, 7.5.15, 8.23.2"
+            },
+            {
+              "cveId": "CVE-2026-162253",
+              "severity": "high",
+              "package": "ws",
+              "fixedVersion": "5.2.9, 6.2.8, 7.5.15, 8.23.2"
+            },
+            {
+              "cveId": "CVE-2026-162278",
+              "severity": "high",
+              "package": "js-yaml",
+              "fixedVersion": "3.15.3, 4.3.3"
+            },
+            {
+              "cveId": "CVE-2026-162250",
+              "severity": "high",
+              "package": "ws",
+              "fixedVersion": "5.2.10, 6.2.9, 7.5.16, 8.23.4"
+            },
+            {
+              "cveId": "CVE-2026-162251",
+              "severity": "high",
+              "package": "ws",
+              "fixedVersion": "5.2.10, 6.2.9, 7.5.16, 8.23.4"
+            },
+            {
+              "cveId": "CVE-2026-162252",
+              "severity": "high",
+              "package": "ws",
+              "fixedVersion": "5.2.9, 6.2.8, 7.5.15, 8.23.2"
+            },
+            {
+              "cveId": "CVE-2026-162253",
+              "severity": "high",
+              "package": "ws",
+              "fixedVersion": "5.2.9, 6.2.8, 7.5.15, 8.23.2"
+            }
+          ]
+        },
+        "osv": {
+          "result": "fail"
+        }
+      },
+      "sbom": {
+        "generated": true,
+        "format": "cyclonedx-json",
+        "artifactUrl": "https://github.com/danielsmithdevelopment/ClawQL/actions/runs/52965676604#artifacts",
+        "artifactName": "sbom-cyclonedx-repository"
+      },
+      "signing": {
+        "signed": false,
+        "imageDigest": null
+      },
+      "overallResult": "blocked",
+      "ciRunUrl": "https://github.com/danielsmithdevelopment/ClawQL/actions/runs/52965676604"
+    },
     {
       "runId": "52746221824",
       "timestamp": "2026-12-30T12:07:54.619Z",
@@ -768,32 +862,6 @@
       },
       "overallResult": "merged",
       "ciRunUrl": "https://github.com/danielsmithdevelopment/ClawQL/actions/runs/52064663769"
-    },
-    {
-      "runId": "52060088846",
-      "timestamp": "2026-12-27T05:03:55.605Z",
-      "commit": "d2c8595d075847e03eeee779166cb891389cefe5",
-      "branch": "main",
-      "scanners": {
-        "trivy": {
-          "result": "pass"
-        },
-        "osv": {
-          "result": "pass"
-        }
-      },
-      "sbom": {
-        "generated": true,
-        "format": "cyclonedx-json",
-        "artifactUrl": "https://github.com/danielsmithdevelopment/ClawQL/actions/runs/52060088846#artifacts",
-        "artifactName": "sbom-cyclonedx-repository"
-      },
-      "signing": {
-        "signed": false,
-        "imageDigest": null
-      },
-      "overallResult": "merged",
-      "ciRunUrl": "https://github.com/danielsmithdevelopment/ClawQL/actions/runs/52060088846"
     }
   ]
 }
