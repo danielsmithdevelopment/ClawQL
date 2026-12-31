@@ -52,6 +52,8 @@ export type NativeToolGateBlock = {
     | "data_flow"
     | "park_destructive_write"
     | "park_write"
+    | "declined_by_person"
+    | "blocked_by_person"
     | "resume_consume_failed"
     | "resume_operation_mismatch"
     | "policy_path";
@@ -324,10 +326,17 @@ export async function gateNativeToolBeforeInvoke(opts: {
   });
   return deny({
     ok: false,
-    status: "mandate_required",
+    status: parked.status,
     reason: parked.reason,
     toolName,
-    mechanism: policy.kind === "write" ? "park_write" : "park_destructive_write",
+    mechanism:
+      parked.status === "blocked"
+        ? "blocked_by_person"
+        : parked.status === "declined"
+          ? "declined_by_person"
+          : policy.kind === "write"
+            ? "park_write"
+            : "park_destructive_write",
     executionId: parked.executionId,
     risk,
   });

@@ -326,6 +326,7 @@ export function executeClawqlOperationEffect(
             risk,
             idempotencyCapable: op.riskHints?.idempotencyCapable === true,
             orgId,
+            requester: params.requester,
           })
         );
         return yield* textContentEffect(JSON.stringify(parked));

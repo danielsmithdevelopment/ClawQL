@@ -33,6 +33,7 @@ export function makeExecuteLive(loadSpecFn: LoadSpecFn = loadSpec): Layer.Layer<
               approvedExecutionId: input.approvedExecutionId,
               sessionId: input.sessionId,
               tenantId: input.tenantId,
+              requester: input.requester,
               // Regulated / CLAWQL_WORM_REQUIRED: rejects when the entry cannot be saved.
               beforeRun: () => recordToolCallAllowed(call),
             },

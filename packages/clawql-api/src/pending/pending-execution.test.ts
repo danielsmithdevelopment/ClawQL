@@ -9,6 +9,7 @@ import { executeClawqlOperationEffect } from "../execute/execute-core.js";
 import { resumeClawqlExecutionEffect } from "../execute/resume-core.js";
 import type { Operation } from "../spec/operation-types.js";
 import { hashPendingArgs } from "./args-hash.js";
+import type { ParkExecuteResult } from "./pending-execution-types.js";
 import { decidePendingExecution, parkMandateExecute } from "./pending-execution-service.js";
 import { resetPendingSqliteCacheForTests } from "./pending-execution-store.js";
 
@@ -110,7 +111,7 @@ describe("pending execute park + resume", () => {
     });
     expect(parked.executionId).toMatch(/^pex_/);
     expect(parked.status).toBe("mandate_required");
-    expect(parked.approval.cli).toContain(parked.executionId);
+    expect((parked as ParkExecuteResult).approval.cli).toContain(parked.executionId);
 
     const requested = (await Effect.runPromise(trail!.query({}))).find(
       (e) => e.type === "HUMAN_DECISION_REQUESTED"

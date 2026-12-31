@@ -284,6 +284,8 @@ function parse(argv: string[]): {
     else if (a === "--no-meter") flags.noMeter = true;
     else if (a === "--force") flags.force = true;
     else if (a === "--decline") flags.decline = true;
+    else if (a === "--block") flags.block = true;
+    else if (a === "--unblock") flags.unblock = true;
     else if (a === "--provider") flags.provider = argv[++i] ?? "";
     else if (a === "--bucket") flags.bucket = argv[++i] ?? "";
     else if (a === "--project") flags.project = argv[++i] ?? "";
@@ -533,7 +535,7 @@ Usage:
   ontologiql sources add --kind cli --command <bin> [--args a,b] [--name NAME]
   ontologiql sources add --kind webmcp <https-url> [--name NAME] [--webmcp-cdp-url http://127.0.0.1:9222]
   ontologiql toolkit list | show <id>
-  ontologiql resume <executionId> | ontologiql resume --decline <executionId>
+  ontologiql resume <executionId> | resume --decline [--block] <executionId> | resume --unblock <executionId>
   ontologiql agent-chat-env list|start-child|prompt-child|wait-child --token TOKEN --console-url URL
   ontologiql release init | collect | manifest | publish | verify <path>
   ontologiql ontology lint [--dir PATH] [files...] | generate --out DIR [--dir PATH]
@@ -896,6 +898,8 @@ async function main(): Promise<void> {
     process.exitCode = await runResume({
       executionId,
       decline: Boolean(flags.decline),
+      block: Boolean(flags.block),
+      unblock: Boolean(flags.unblock),
       home,
     });
     return;

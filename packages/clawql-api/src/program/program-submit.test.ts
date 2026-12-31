@@ -571,6 +571,7 @@ describe("parkedMandateStatusEffect", () => {
         load: (id) => Effect.succeed((records[id] as PendingExecutionRecord | undefined) ?? null),
         park: unused,
         decide: unused,
+        liftBlock: unused,
         tryConsume: unused,
         markCompleted: unused,
         resolveOutcomeUnknown: unused,

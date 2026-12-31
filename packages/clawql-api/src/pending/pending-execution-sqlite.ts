@@ -416,6 +416,22 @@ export const listPendingSqliteIdsEffect = (
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   });
 
+export const listSameCallSqliteEffect = (
+  argsHash: string,
+  home = resolveClawqlHome(),
+  orgId?: string
+): Effect.Effect<readonly PendingExecutionRecord[], Error> =>
+  Effect.try({
+    try: () => {
+      const scopeOrgId = resolvePendingOrgId({ home, orgId });
+      const rows = openDb(home)
+        .prepare(`SELECT payload_json FROM pending_executions WHERE org_id = ? AND args_hash = ?`)
+        .all(scopeOrgId, argsHash) as { payload_json: string }[];
+      return rows.map((row) => rowToRecord(row.payload_json));
+    },
+    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+  });
+
 export const deletePendingSqliteEffect = (
   executionId: string,
   home = resolveClawqlHome(),
