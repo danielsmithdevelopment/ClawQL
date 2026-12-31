@@ -191,6 +191,7 @@ const POSTGRES_STATE_FILES = new Set([
   "Payments/outbound-pending-quotes.json",
   "Payments/cloudflare-virtual-wallets.json",
   "Payments/p4-fake-stripe-creates.json",
+  "Payments/used-forms.json",
   "Inference/pipeline.json",
   "Inference/fallback-chains.json",
   "Inference/tier-map.json",
