@@ -386,7 +386,32 @@ export const decideAgentChatPermissionEffect = (input: {
           );
           return { sessions: replaceAgentChatSession(rows, noted), result: noted };
         },
-      });
+      }).pipe(
+        Effect.tap((decided) =>
+          surfaceChildApprovalOnParentEffect({
+            orgId: input.orgId,
+            child: decided,
+            kind: "decided",
+            permissionId: input.permissionId,
+            decision: input.decision,
+            wormEntryId,
+            env,
+          })
+        ),
+        Effect.tap(() => {
+          if (input.decision !== "reject-once") return Effect.void;
+          // The reject is already on its way. Do not wait on the audit log.
+          void auditOrKeep({
+            orgId: input.orgId,
+            actor: input.actor,
+            action: "agent_chat.permission_decided",
+            outcome: auditOutcome,
+            tone: "warn",
+            env,
+          });
+          return Effect.void;
+        })
+      );
     }
 
     if (current.runnerKind === "remote") {

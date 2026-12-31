@@ -58,8 +58,12 @@ export function policyBadgeLabel(
 
 /** True when labels came from the path-scrape heuristic, not gateway taint. */
 export function taintLabelsAreHeuristic(labels: readonly string[] | null | undefined): boolean {
-  if (!labels || labels.length === 0) return false;
-  return labels.some((label) => label.startsWith("heuristic:"));
+  return heuristicTaintLabel(labels) !== null;
+}
+
+/** The label itself, for example `heuristic:ignore-previous`. Null for gateway taint. */
+export function heuristicTaintLabel(labels: readonly string[] | null | undefined): string | null {
+  return labels?.find((label) => label.startsWith("heuristic:")) ?? null;
 }
 
 export function taintSourceLabel(labels: readonly string[] | null | undefined): string | null {

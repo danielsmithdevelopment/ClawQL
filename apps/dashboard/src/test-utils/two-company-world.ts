@@ -28,7 +28,9 @@ import {
   updateRunnerCapabilitiesEffect,
 } from "@/lib/managed/live/runners";
 import { bindAgentChatSessionToRunnerEffect } from "@/lib/managed/live/runner-channel";
+import { waitForDocumentJobDrainForTests } from "@/lib/managed/live/document-jobs";
 import { uploadManagedMemoryFileEffect } from "@/lib/managed/live/memory-upload";
+import { waitForOrgExportJobForTests } from "@/lib/managed/live/org-export";
 import { resolveManagedOrgActor } from "@/lib/managed/org-actor";
 import { resetManagedRateLimitBucketsForTests } from "@/lib/managed/rate-limit";
 import {
@@ -325,6 +327,11 @@ export async function startTwoCompanyWorld(extra: Record<string, string | undefi
     // The approvals store closes this company's SQLite file when another company's is opened,
     // and closing it folds the write-ahead log into the main file.
     resetPendingSqliteCacheForTests();
+    // An export or a document can pause for longer than the gap between two snapshots, so
+    // wait for the job itself. An export saves its id before the request that starts it returns.
+    const exportIds = (await snapshot(orgId)).match(/\bexp_[0-9a-z]+_[0-9a-f]{12}\b/g) ?? [];
+    await Promise.all([...new Set(exportIds)].map(waitForOrgExportJobForTests));
+    await waitForDocumentJobDrainForTests(orgId);
     for (let last = "", now = "."; last !== now;) {
       last = now;
       await new Promise((resolve) => setTimeout(resolve, 40));
