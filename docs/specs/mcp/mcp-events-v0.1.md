@@ -96,7 +96,7 @@ At-rest AES-256-GCM for schedule projections requires a key from the environment
 4. Challenge: POST `{ type: "verification", challenge }` signed with Standard Webhooks; require `2xx` + echoed challenge before activating.
 5. Cache successful verification by `(principal, url)` for a bounded window.
 6. One event per request; body ≤ 256 KiB.
-7. Headers: `webhook-id` (= `eventId`), `webhook-timestamp`, `webhook-signature`, `X-MCP-Subscription-Id`.
+7. Headers: `webhook-id` (random `msg_…` per delivery, kept across retries; not the `eventId`), `webhook-timestamp`, `webhook-signature`, `X-MCP-Subscription-Id`.
 8. Retry with backoff; preserve `eventId`; **no retry** on `410` / `413`.
 9. Recheck access for the life of the subscription; stop delivery if revoked.
 10. Screen instruction-like wrappers; redact PII via gateway redaction before delivery.
@@ -140,7 +140,7 @@ SSE uses CloudEvents 1.0 (`com.clawql.<name>`). Webhook deliveries stay on the C
 1. Producers publish once to `clawql.events.<type>.<tenant>` after redaction.
 2. Webhook sender, SSE fan-out, and MCP delivery are consumers.
 3. SSE `Last-Event-ID` maps to the JetStream sequence (in-process buffer is the single-process stand-in).
-4. `Nats-Msg-Id` = event id so JetStream drops duplicate publishes; webhook retries keep the same id.
+4. `Nats-Msg-Id` = event id so JetStream drops duplicate publishes; webhook retries keep the same `eventId` and `webhook-id`.
 5. CloudEvents uses the official NATS binding — the `/events` envelope travels unchanged.
 6. Inbound webhooks publish into the same stream after signature verify.
 7. Never expose NATS to customers. Per-tenant NATS accounts stay internal; edge gateways may connect as leaf nodes.

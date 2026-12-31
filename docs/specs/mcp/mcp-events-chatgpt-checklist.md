@@ -54,7 +54,7 @@ For **each** row: subscribe → real trigger → ChatGPT delivery → fill **Eve
 
 **Where to find evidence**
 
-- **Event ID** — MCP Events `eventId` (also Standard Webhooks `webhook-id` header on the delivery request). Same id is preserved across retries.
+- **Event ID** — MCP Events `eventId`, from the delivery body (not the `webhook-id` header, which is a separate id per delivery). Same id is preserved across retries.
 - **WORM** — host trail entry for type `mcp_events.delivery` (and subscribe as `mcp_events.subscribe`) whose payload includes that `eventId`. Record `worm_ref` / entry hash / Merkle leaf id as your store exposes it. If WORM is missing for a delivery, the tick is incomplete — fix the sink and re-run that event.
 
 | Event                            | Subscribe args                    | Real trigger                                            | Expect in `data`                                            | Trigger | Delivery | Event ID          | WORM (`mcp_events.delivery` / ref)                                 |

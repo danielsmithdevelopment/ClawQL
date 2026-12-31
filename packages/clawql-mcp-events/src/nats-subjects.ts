@@ -65,7 +65,7 @@ export const natsEventSubjectEffect = (
     return `${root}.${type}.${ten}`;
   });
 
-/** Standard Webhooks / JetStream dedup key — same id on publish and webhook retry. */
+/** JetStream dedup key: the event id, so publishing the same event twice is dropped. */
 export const natsMsgIdEffect = (eventId: string): Effect.Effect<string> =>
   Effect.sync(() => eventId.trim());
 
