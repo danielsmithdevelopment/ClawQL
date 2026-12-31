@@ -190,7 +190,6 @@ export const completeLocalAgentChatTurnEffect = (input: {
             diffSource: diff.source,
             diffFallbackNote: diff.fallbackNote,
           });
-      endLiveTurn(session.id);
       const saved = yield* Effect.tryPromise({
         try: () => saveSession(input.orgId, env, finished),
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
@@ -211,7 +210,6 @@ export const completeLocalAgentChatTurnEffect = (input: {
       return metered;
     } catch (error) {
       recordAgentTurnMetric({ turnType: "local_model", outcome: "error" });
-      endLiveTurn(session.id);
       const reason = error instanceof Error ? error.message : String(error);
       const current =
         (yield* getAgentChatSessionEffect({
@@ -249,4 +247,4 @@ export const completeLocalAgentChatTurnEffect = (input: {
       });
       return yield* Effect.fail(error instanceof Error ? error : new Error(String(error)));
     }
-  });
+  }).pipe(Effect.ensuring(Effect.sync(() => endLiveTurn(input.session.id))));

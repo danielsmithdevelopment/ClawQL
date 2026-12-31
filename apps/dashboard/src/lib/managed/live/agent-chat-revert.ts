@@ -339,14 +339,19 @@ export const revertAgentChatTurnEffect = (input: {
         env,
         timeoutMs: input.runnerTimeoutMs,
         pollIntervalMs: input.runnerPollIntervalMs,
-      })) as { paths?: string[] };
+      })) as { paths?: string[]; restored?: unknown; removed?: unknown };
       const paths = Array.isArray(payload?.paths) ? payload.paths : [];
+      // Older runners report only the paths.
+      const counts =
+        typeof payload?.restored === "number" && typeof payload?.removed === "number"
+          ? `restored ${payload.restored}, removed ${payload.removed}`
+          : "counts not reported by this runner version";
 
       const outcomeSeal = yield* trySealRevertOutcomeEffect({
         orgId: input.orgId,
         actor: input.actor,
         intentId,
-        outcomeText: `${checkpoint.id}: runner_rewind paths=${paths.length}`,
+        outcomeText: `${checkpoint.id}: runner_rewind ${counts}, paths ${paths.length}`,
         env,
       });
 

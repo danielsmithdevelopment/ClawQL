@@ -1,5 +1,6 @@
 import { createServer } from "node:http";
-import { mkdtemp, stat } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -178,6 +179,30 @@ describe("runner cloud client", () => {
     await cloud.close();
     expect(logs).toContain(RUNNER_DISCONNECTED);
     expect(logs.join("\n")).not.toContain("clrnr_secret_token");
+  });
+
+  it("removes saved checkpoints when Ontologiql refuses the token, not when a proxy answers 401", async () => {
+    for (const [body, kept] of [
+      ["<html>Sign in to the company network</html>", true],
+      [JSON.stringify({ error: "Pairing failed" }), false],
+    ] as const) {
+      const home = await mkdtemp(join(tmpdir(), "clawql-runner-401-"));
+      const store = join(home, "runner", "checkpoint-stores", "acs_1.git");
+      const registry = join(home, "runner", "checkpoints", "acs_1.json");
+      await mkdir(store, { recursive: true });
+      await mkdir(join(registry, ".."), { recursive: true });
+      await writeFile(registry, "{}");
+      await expect(
+        runCloudClient({
+          credentials: { runnerId: "rnr_1", token: "t", url: "http://127.0.0.1:9", label: "box" },
+          env: { CLAWQL_HOME: home, PATH: process.env.PATH ?? "" },
+          runnerVersion: "8.0.0",
+          log: () => undefined,
+          fetchImpl: async () => new Response(body, { status: 401 }),
+        })
+      ).rejects.toThrow(RUNNER_DISCONNECTED);
+      expect([existsSync(store), existsSync(registry)]).toEqual([kept, kept]);
+    }
   });
 
   it("keeps unsent events when the network drops mid-turn", async () => {

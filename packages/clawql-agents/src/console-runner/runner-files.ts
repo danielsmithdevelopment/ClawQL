@@ -445,6 +445,16 @@ export function rememberThreadChangePaths(
   );
 }
 
+/**
+ * Remove every rewind checkpoint on this computer. Once a computer is
+ * disconnected no thread can use them, and they hold copies of untracked files.
+ * The work folders stay.
+ */
+export function clearRunnerCheckpoints(env: NodeJS.ProcessEnv = process.env): number {
+  clearDirectoryEntries(join(runnerDir(env), "checkpoint-stores"));
+  return clearDirectoryEntries(join(runnerDir(env), "checkpoints"));
+}
+
 export type RunnerLocalOrgPurgeReport = {
   readonly orgId: string;
   readonly worktreesRemoved: number;
@@ -507,6 +517,11 @@ export function purgeRunnerLocalOrgCopies(input: {
     }
   }
 
+  const checkpointsDir = join(rDir, "checkpoints");
+  let checkpointsRemoved = [...matchingSessionIds].filter((sessionId) =>
+    existsSync(join(checkpointsDir, `${sessionId}.json`))
+  ).length;
+
   let worktreesRemoved = 0;
   for (const sessionId of matchingSessionIds) {
     const res = removeSessionWorktree({ sessionId, env });
@@ -532,20 +547,8 @@ export function purgeRunnerLocalOrgCopies(input: {
     }
   }
 
-  // Wipe checkpoints (`~/.ClawQL/runner/checkpoints/*`).
-  const checkpointsDir = join(rDir, "checkpoints");
-  let checkpointsRemoved = 0;
-  if (purgeWholeRunnerState) {
-    checkpointsRemoved = clearDirectoryEntries(checkpointsDir);
-  } else if (existsSync(checkpointsDir)) {
-    for (const sessionId of matchingSessionIds) {
-      const cpPath = join(checkpointsDir, `${sessionId}.json`);
-      if (existsSync(cpPath)) {
-        rmSync(cpPath, { force: true });
-        checkpointsRemoved += 1;
-      }
-    }
-  }
+  // `removeSessionWorktree` already removed the checkpoints of each matching thread.
+  if (purgeWholeRunnerState) checkpointsRemoved += clearRunnerCheckpoints(env);
 
   // Wipe outbox and set-aside outbox events (`outbox/*` and `outbox-aside/*`).
   const outboxDir = join(rDir, "outbox");

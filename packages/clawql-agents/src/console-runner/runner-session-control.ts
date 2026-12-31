@@ -16,6 +16,7 @@ import {
   writeContainedUtf8File,
 } from "./contained-path.js";
 import { acceptSessionWorktreeGitConfig, readSessionStartCommit } from "./customer-workspace.js";
+import { moveLegacyCheckpoints } from "./checkpoint-store.js";
 import {
   anchorGitCheckpointRef,
   applyGitCheckpointCommit,
@@ -348,19 +349,14 @@ export function beginRunnerTurnCheckpoint(
     env,
     maxUntrackedBytes: options?.maxUntrackedBytes,
   });
-  // Anchor non-HEAD checkpoint commits immediately; clean HEAD checkpoints are
-  // anchored on turn finish to avoid extra git spawns before acp.prompt.
-  const anchorRef =
-    captured.commitHash !== captured.headSha
-      ? anchorGitCheckpointRef(record, checkpointId, captured.commitHash, env)
-      : "";
+  const anchorRef = anchorGitCheckpointRef(record, checkpointId, captured.commitHash, env);
 
   rememberRunnerCheckpoint({
     sessionId: session.sessionId,
     checkpointId,
     beforeGitRef: captured.commitHash,
     beforeHeadSha: captured.headSha,
-    anchorRef: anchorRef || null,
+    anchorRef,
     untrackedTruncated: captured.untrackedTruncated,
     skippedPaths: captured.skippedPaths,
     preexistingUntrackedPaths: captured.preexistingUntrackedPaths,
@@ -396,28 +392,12 @@ export function finishRunnerTurnCheckpoint(input: {
 }): CheckpointCreatedRunnerEvent | null {
   if (!input.pending) return null;
   const pending = input.pending;
-  let anchorRef: string | null = pending.anchorRef || null;
-  if (!anchorRef) {
-    const record = resolveStoredWorktreeRecordOrNull({
-      sessionId: input.session.sessionId,
-      workspaceRoot: input.session.workspaceRoot,
-      env: input.env,
-    });
-    if (record) {
-      anchorRef = anchorGitCheckpointRef(
-        record,
-        pending.checkpointId,
-        pending.beforeGitRef,
-        input.env
-      );
-    }
-  }
   rememberRunnerCheckpoint({
     sessionId: input.session.sessionId,
     checkpointId: pending.checkpointId,
     beforeGitRef: pending.beforeGitRef,
     beforeHeadSha: pending.beforeHeadSha,
-    anchorRef,
+    anchorRef: pending.anchorRef,
     untrackedTruncated: pending.untrackedTruncated,
     skippedPaths: pending.skippedPaths,
     preexistingUntrackedPaths: pending.preexistingUntrackedPaths,
@@ -569,6 +549,7 @@ function previewCheckpoint(
   env: NodeJS.ProcessEnv
 ): RunnerRewindPreviewResult {
   if (!isRunnerCheckpointId(checkpointId)) throw new Error("Invalid checkpoint id.");
+  moveLegacyCheckpoints(session.sessionId, env);
   const row = getRunnerCheckpoint(session.sessionId, checkpointId, env);
   if (!row) throw new Error("Checkpoint not found on this computer.");
   const record = requireStoredWorktreeRecord({
@@ -595,6 +576,8 @@ async function rewindCheckpoint(
   env: NodeJS.ProcessEnv
 ): Promise<{
   readonly paths: readonly string[];
+  readonly restored: number;
+  readonly removed: number;
   readonly sessionReset: true;
   readonly untrackedTruncated: boolean;
   readonly skippedPaths: readonly string[];
@@ -603,6 +586,7 @@ async function rewindCheckpoint(
     throw new Error("Stop the turn before rewinding.");
   }
   if (!isRunnerCheckpointId(checkpointId)) throw new Error("Invalid checkpoint id.");
+  moveLegacyCheckpoints(session.sessionId, env);
   const row = getRunnerCheckpoint(session.sessionId, checkpointId, env);
   if (!row) throw new Error("Checkpoint not found on this computer.");
   const record = requireStoredWorktreeRecord({
@@ -654,6 +638,8 @@ async function rewindCheckpoint(
 
   return {
     paths: applied.paths,
+    restored: applied.restored,
+    removed: applied.deleted,
     sessionReset: true,
     untrackedTruncated: row.untrackedTruncated,
     skippedPaths: row.skippedPaths,
@@ -682,6 +668,7 @@ function workspaceDiff(
   }
   const checkpointId = command.checkpointId?.trim() ?? session.lastCheckpointId?.trim() ?? "";
   if (!checkpointId) throw new Error("checkpointId is required for turn diff.");
+  moveLegacyCheckpoints(session.sessionId, env);
   const row = getRunnerCheckpoint(session.sessionId, checkpointId, env);
   if (!row) throw new Error("Checkpoint not found on this computer.");
   const result = diffAgainstGitCheckpoint(record, row.beforeGitRef, {

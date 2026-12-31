@@ -10,6 +10,7 @@ import { TextInput, View } from "react-native";
 import {
   decideAgentChatPermissionEffect,
   getAgentChatSessionEffect,
+  MobileApiError,
   sendAgentChatTurnEffect,
   stopAgentChatTurnEffect,
   type MobileAgentChatSession,
@@ -30,6 +31,14 @@ import {
   Title,
 } from "@/src/ui/primitives";
 
+const REFRESH_MS = 3_000;
+
+/** `MobileApiError` carries its text in `reason`; its `message` is empty. */
+function agentChatErrorText(err: unknown, fallback: string): string {
+  const reason = err instanceof MobileApiError ? err.reason.trim() : "";
+  return reason && !/^(http_\d+|missing_session)$/.test(reason) ? reason : fallback;
+}
+
 export default function AgentChatThreadScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const { session } = useSession();
@@ -40,6 +49,7 @@ export default function AgentChatThreadScreen() {
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
+  const [answeredId, setAnsweredId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     if (!session || !id) return;
@@ -50,7 +60,7 @@ export default function AgentChatThreadScreen() {
       setThread(found);
       if (!found) setError("Thread not found.");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not load Agent Chat.");
+      setError(agentChatErrorText(err, "Could not load Agent Chat."));
       setThread(null);
     } finally {
       setLoading(false);
@@ -61,25 +71,52 @@ export default function AgentChatThreadScreen() {
     void load();
   }, [load]);
 
+  // The answer, or the next request, arrives while this screen is open.
+  const running = thread?.status === "working" || thread?.status === "waiting_approval";
+  useEffect(() => {
+    if (!session || !id || !running || busy) return;
+    let current = true;
+    const timer = setInterval(() => {
+      void Effect.runPromise(getAgentChatSessionEffect(session, id)).then(
+        (found) => {
+          if (current && found) setThread(found);
+        },
+        // A missed refresh is retried by the next one.
+        () => undefined
+      );
+    }, REFRESH_MS);
+    return () => {
+      current = false;
+      clearInterval(timer);
+    };
+  }, [busy, id, running, session]);
+
+  // A paired computer clears the request only once it has the answer.
+  const pending =
+    thread?.pendingPermission && thread.pendingPermission.id !== answeredId
+      ? thread.pendingPermission
+      : null;
+
   async function decide(decision: "allow-once" | "reject-once") {
-    if (!session || !thread?.pendingPermission) return;
+    if (!session || !pending) return;
     setBusy(true);
     setError(null);
     try {
       const next = await Effect.runPromise(
         decideAgentChatPermissionEffect({
           session,
-          permissionId: thread.pendingPermission.id,
+          permissionId: pending.id,
           decision,
         })
       );
       setThread(next);
+      setAnsweredId(pending.id);
       setNote(decision === "allow-once" ? "Allowed once." : "Rejected.");
       await Effect.runPromise(
         decision === "allow-once" ? hapticSuccessEffect() : hapticErrorEffect()
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not record the decision.");
+      setError(agentChatErrorText(err, "Could not record the decision."));
       await Effect.runPromise(hapticErrorEffect());
     } finally {
       setBusy(false);
@@ -95,10 +132,11 @@ export default function AgentChatThreadScreen() {
         stopAgentChatTurnEffect({ session, sessionId: thread.id })
       );
       setThread(next);
+      setAnsweredId(pending?.id ?? null);
       setNote("Turn cancelled.");
       await Effect.runPromise(hapticSuccessEffect());
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not cancel the turn.");
+      setError(agentChatErrorText(err, "Could not cancel the turn."));
       await Effect.runPromise(hapticErrorEffect());
     } finally {
       setBusy(false);
@@ -123,10 +161,16 @@ export default function AgentChatThreadScreen() {
       );
       setThread(next);
       setDraft("");
+      if (next.status === "blocked") {
+        setNote(null);
+        setError(next.reason ?? "The agent could not start.");
+        await Effect.runPromise(hapticErrorEffect());
+        return;
+      }
       setNote("Sent.");
       await Effect.runPromise(hapticSuccessEffect());
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not send the reply.");
+      setError(agentChatErrorText(err, "Could not send the reply."));
       await Effect.runPromise(hapticErrorEffect());
     } finally {
       setBusy(false);
@@ -136,7 +180,6 @@ export default function AgentChatThreadScreen() {
   const subtitle = [thread?.providerLabel ?? null, thread?.status ?? null]
     .filter(Boolean)
     .join(" · ");
-  const canCancel = thread?.status === "working" || thread?.status === "waiting_approval";
   const messages = thread?.messages ?? [];
   const activity = thread?.activity ?? [];
   const changes = thread?.changes ?? [];
@@ -162,11 +205,11 @@ export default function AgentChatThreadScreen() {
             </Body>
           ) : null}
 
-          {thread?.pendingPermission ? (
+          {pending ? (
             <SurfaceCard testID="agent-chat-pending">
               <Column spacing={space.sm}>
                 <Meta>Waiting on you</Meta>
-                <Body>{thread.pendingPermission.prompt}</Body>
+                <Body>{pending.prompt}</Body>
                 <PrimaryButton
                   testID="agent-chat-allow-once"
                   label={busy ? "Working…" : "Allow once"}
@@ -183,7 +226,7 @@ export default function AgentChatThreadScreen() {
             </SurfaceCard>
           ) : null}
 
-          {canCancel ? (
+          {running ? (
             <SecondaryButton
               testID="agent-chat-cancel"
               label={busy ? "Working…" : "Cancel turn"}
@@ -275,7 +318,7 @@ export default function AgentChatThreadScreen() {
             </SurfaceCard>
           ) : null}
 
-          {thread && !loading && !thread.pendingPermission && messages.length === 0 ? (
+          {thread && !loading && !pending && messages.length === 0 ? (
             <SurfaceCard>
               <Column spacing={space.sm}>
                 <Body>
