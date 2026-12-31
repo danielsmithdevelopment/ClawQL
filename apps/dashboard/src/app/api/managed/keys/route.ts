@@ -6,6 +6,8 @@ import { captureManagedServerError } from "@/lib/managed/error-capture";
 import {
   issueManagedKeyEffect,
   listManagedKeysEffect,
+  refusedKeyPermissions,
+  refusedKeyPermissionsMessage,
   revokeManagedKeyEffect,
 } from "@/lib/managed/live/keys";
 import { resolveTrustedOrgIdEffect } from "@/lib/managed/org-scope";
@@ -147,6 +149,11 @@ export async function POST(req: Request) {
         { status: 400 }
       );
     }
+  }
+
+  const refused = refusedKeyPermissions(body.scope);
+  if (refused.length > 0) {
+    return NextResponse.json({ error: refusedKeyPermissionsMessage(refused) }, { status: 400 });
   }
 
   const exit = await Effect.runPromiseExit(
