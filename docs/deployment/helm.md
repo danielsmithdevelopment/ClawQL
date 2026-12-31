@@ -656,6 +656,10 @@ On `SIGTERM` or `SIGINT` the gateway:
 
 Kubernetes sends the signal and removes the pod from the Service at the same time. New requests that still reach the pod in that moment get the 503 with `Retry-After: 1`.
 
+### The console
+
+The console image stops the same way, with `dashboard.terminationGracePeriodSeconds` (default **120**, so running requests get up to 107 seconds). `/api/healthz` answers 503 meanwhile, and thread updates are ended, because the browser reconnects by itself. A turn that runs on the server and is not part of an open request ends with the process, as before. The desktop app and `next dev` keep the behavior of Next.js.
+
 Outside Kubernetes, `docker stop` waits only 10 seconds by default. Use `docker stop -t 30`, or set `CLAWQL_SHUTDOWN_GRACE_SECONDS=10`.
 
 ## Lint and template (CI / local)

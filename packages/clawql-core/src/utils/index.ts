@@ -3,9 +3,11 @@ export {
   finishBeforeProcessStop,
   onProcessStop,
   onProcessStopOrSignal,
+  processStopLimits,
   resetProcessStopForTests,
   runProcessStopPhaseEffect,
   takeOverProcessStop,
+  type ProcessStopLimits,
   type ProcessStopPhase,
 } from "./process-stop.js";
 export {

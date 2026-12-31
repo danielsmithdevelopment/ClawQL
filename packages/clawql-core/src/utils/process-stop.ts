@@ -30,6 +30,30 @@ type StopRegistry = {
   listening: boolean;
 };
 
+/** The Kubernetes default. */
+const DEFAULT_GRACE_SECONDS = 30;
+/** The process has exited this long before it would be killed. */
+const EXIT_BEFORE_KILL_MS = 5_000;
+/** Kept free for saving and closing when requests use all their time. */
+const SAVE_AND_CLOSE_MS = 8_000;
+export type ProcessStopLimits = {
+  /** How long running requests may take to finish. */
+  readonly requestsMs: number;
+  /** The process exits after this, whatever still runs. */
+  readonly totalMs: number;
+};
+
+/**
+ * How long a server may take to stop. `CLAWQL_SHUTDOWN_GRACE_SECONDS` is the time until the
+ * process is killed. The chart sets it to the pod's `terminationGracePeriodSeconds`.
+ */
+export function processStopLimits(env: NodeJS.ProcessEnv = process.env): ProcessStopLimits {
+  const parsed = Number(env.CLAWQL_SHUTDOWN_GRACE_SECONDS?.trim() || DEFAULT_GRACE_SECONDS);
+  const graceMs = (Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_GRACE_SECONDS) * 1_000;
+  const totalMs = Math.max(graceMs - EXIT_BEFORE_KILL_MS, graceMs / 2);
+  return { totalMs, requestsMs: Math.max(totalMs - SAVE_AND_CLOSE_MS, totalMs * 0.6) };
+}
+
 /** On `globalThis`: the ESM and CJS builds of this package can both be loaded in one process. */
 const registryKey = Symbol.for("clawql.process-stop");
 
