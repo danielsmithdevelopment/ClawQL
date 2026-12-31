@@ -407,6 +407,62 @@ test("a waiting call shows on Home and in the menu, opens from Home, and clears 
   await expect(page.getByTestId("review-nav-badge")).toHaveCount(0);
 });
 
+test("deny once lets the agent ask again, deny and block does not until someone lifts it", async ({
+  browser,
+}) => {
+  const { page } = await live.open(browser, ana, { passkey: true });
+  const { parkMandateExecute } = await import("clawql-api");
+  const ask = (to: string) =>
+    asGateway(() =>
+      parkMandateExecute({
+        operationId: "mail.send",
+        args: { to, subject: "Offer" },
+        risk: {
+          level: "HIGH",
+          policy: "mandate",
+          source: "spec-default",
+          reason: "Sends a message outside the company",
+        },
+        requester: { scope: "agent-session-1" },
+        home: live.orgHome,
+      })
+    );
+
+  const first = await ask("bob@example.com");
+  await page.goto(`/review?item=${first.executionId}`);
+  await expect(page.getByTestId("review-change-arguments")).toContainText("bob@example.com");
+  await page.getByTestId("review-decline").click();
+  await expect(page.getByTestId("review-action-note")).toContainText("Denied once");
+  expect((await ask("bob@example.com")).status).toBe("declined");
+
+  const second = await ask("bob@example.com");
+  expect(second.status).toBe("mandate_required");
+  expect(second.executionId).not.toBe(first.executionId);
+  await page.goto(`/review?item=${second.executionId}`);
+  await page.getByTestId("review-decline-block").click();
+  await expect(page.getByTestId("review-action-note")).toContainText("Denied and blocked");
+  expect((await ask("bob@example.com")).status).toBe("blocked");
+  expect((await ask("eve@example.com")).status).toBe("mandate_required");
+
+  await page.goto("/review");
+  await expect(page.locator('[data-testid^="review-item-"]')).toHaveCount(1);
+  await expect(page.getByTestId("review-change-arguments")).toContainText("eve@example.com");
+  await page.getByTestId("review-decline").click();
+  await expect(page.getByTestId("review-empty")).toBeVisible();
+
+  await page.getByTestId("review-section-blocks").click();
+  await expect(page.getByTestId(`review-block-${second.executionId}`)).toContainText(
+    "bob@example.com"
+  );
+  await page.getByTestId(`review-lift-block-${second.executionId}`).click();
+  await expect(page.getByTestId("review-blocks-empty")).toBeVisible();
+  const third = await ask("bob@example.com");
+  expect(third.status).toBe("mandate_required");
+  await page.goto(`/review?item=${third.executionId}`);
+  await page.getByTestId("review-decline").click();
+  await expect(page.getByTestId("review-empty")).toBeVisible();
+});
+
 // AUD-02, AUD-03
 test("the audit filters return the right rows, and checking the log updates its time on Audit and Home", async ({
   browser,
