@@ -4,11 +4,11 @@
 
 ## Summary
 
-- Total registered stores: **92**
+- Total registered stores: **93**
 - Export allowlist entries (`exportPolicy: "allow"`): **11**
 - Cleaned export entries (`exportPolicy: "allow_cleaned"`): **5**
 - Separate audit export entries (`exportPolicy: "separate_audit_export"`): **6**
-- Deleted or scrubbed on company deletion: **76**
+- Deleted or scrubbed on company deletion: **77**
 - Remote paired-computer cleanup command: **2**
 - Kept with pre-deletion disclosure (`kept_with_disclosure`, zero document text): **10**
 - Immutable backup / PITR with post-restore tombstone replay: **2**
