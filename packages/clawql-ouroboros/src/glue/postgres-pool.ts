@@ -3,6 +3,7 @@
  * Separate from CLAWQL_VECTOR_DATABASE_URL so lineages can target a different DB when needed.
  */
 
+import { surviveLostPgConnections } from "clawql-core";
 import pg from "pg";
 import { runOuroborosPostgresMigrations } from "./postgres-migrations.js";
 import { Effect } from "effect";
@@ -58,10 +59,12 @@ export function getOuroborosPgPool(env: NodeJS.ProcessEnv = process.env): pg.Poo
   if (!config) return null;
   assertOuroborosAllowedInHostedMode(env);
   if (!pool) {
-    pool =
+    pool = surviveLostPgConnections(
       typeof config === "string"
         ? new pg.Pool({ connectionString: config, max: 4 })
-        : new pg.Pool(config);
+        : new pg.Pool(config),
+      "ouroboros"
+    );
   }
   return pool;
 }

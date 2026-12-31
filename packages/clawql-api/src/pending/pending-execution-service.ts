@@ -7,6 +7,7 @@ import { hostname } from "node:os";
 import { Context, Effect, Layer } from "effect";
 import { getMcpRequestContext, tenantScopedSessionId } from "clawql-core";
 import { appendProcessWormLazyEffect } from "../audit/clawql-audit-lazy.js";
+import { recordHeldCallOutcomeEffect } from "../audit/tool-call-audit.js";
 import type { OperationRisk } from "../risk/operation-risk-types.js";
 import {
   formatSourceProposalPrincipalEffect,
@@ -15,6 +16,7 @@ import {
 import { resolveClawqlHome } from "../spec/custom-sources-store.js";
 import { hashPendingArgsEffect } from "./args-hash.js";
 import {
+  decideOnceEffect,
   newExecutionIdEffect,
   pendingTtlHours,
   readPendingExecutionEffect,
@@ -25,6 +27,7 @@ import {
 } from "./pending-execution-store.js";
 import {
   mandateIdempotencyKey,
+  type DecideOnceInput,
   type OutcomeUnknownResolve,
   type ParkExecuteResult,
   type PendingExecutionRecord,
@@ -54,6 +57,11 @@ export type DecidePendingOptions = {
    * Agents never hold this identity; MCP `resume` is decline-only.
    */
   readonly approvedBy?: SourceProposalPrincipal;
+  /**
+   * Saves the caller's own audit entry. Called only for the decision that wins, before it is
+   * saved. If it rejects, the call stays pending.
+   */
+  readonly record?: () => Promise<void>;
 };
 
 export type ConsumeApprovedInput = {
@@ -106,6 +114,20 @@ export function mayAutoRetryOutcomeUnknown(record: PendingExecutionRecord): bool
 
 function isExpired(record: PendingExecutionRecord, now = Date.now()): boolean {
   return Date.parse(record.expiresAt) <= now;
+}
+
+/** The company comes from the held call. The person is known when an agent session asked. */
+function companyAndPerson(record: PendingExecutionRecord): Record<string, string> {
+  const sub = getMcpRequestContext()?.sub?.trim();
+  return { ...(record.orgId ? { orgId: record.orgId } : {}), ...(sub ? { sub } : {}) };
+}
+
+function decisionSessionId(): string {
+  return (
+    tenantScopedSessionId(getMcpRequestContext()) ||
+    process.env.CLAWQL_SESSION_ID?.trim() ||
+    "pending-execute"
+  );
 }
 
 function defaultConsumedBy(): string {
@@ -173,6 +195,7 @@ export const PendingExecutionLive = Layer.succeed(
             riskLevel: input.risk.level,
             expiresAt,
             idempotencyKey: mandateIdempotencyKey(executionId),
+            ...(resolvedOrgId ? { orgId: resolvedOrgId } : {}),
             ...(tenantId ? { tenantId } : {}),
             ...(sub ? { sub } : {}),
           },
@@ -212,18 +235,6 @@ export const PendingExecutionLive = Layer.succeed(
             new Error(`Execution ${executionId} is not pending (status=${record.status})`)
           );
         }
-        if (isExpired(record)) {
-          const expired = yield* updatePendingStatusEffect(
-            executionId,
-            { status: "expired", lastError: "pending execution expired" },
-            home,
-            orgId
-          );
-          return yield* Effect.fail(
-            new Error(`Execution ${executionId} expired at ${expired.expiresAt}`)
-          );
-        }
-
         const expectedHash = yield* hashPendingArgsEffect({
           operationId: record.operationId,
           args: record.args,
@@ -236,28 +247,79 @@ export const PendingExecutionLive = Layer.succeed(
           );
         }
 
+        const { argsHash } = record;
+        const decideOnce = (
+          patch: DecideOnceInput["patch"],
+          beforeCommit?: () => Promise<void>
+        ): Effect.Effect<PendingExecutionRecord, Error> =>
+          Effect.gen(function* () {
+            const decided = yield* decideOnceEffect(
+              executionId,
+              { argsHash, patch, beforeCommit },
+              home,
+              orgId
+            );
+            if (decided) return decided;
+            const now = yield* readPendingExecutionEffect(executionId, home, orgId);
+            return yield* Effect.fail(
+              new Error(
+                now?.status === "pending"
+                  ? `Execution ${executionId} expired at ${now.expiresAt}`
+                  : `Execution ${executionId} is not pending (status=${now?.status ?? "deleted"})`
+              )
+            );
+          });
+
+        if (isExpired(record)) {
+          const expired = yield* decideOnce({
+            status: "expired",
+            lastError: "pending execution expired",
+          });
+          return yield* Effect.fail(
+            new Error(`Execution ${executionId} expired at ${expired.expiresAt}`)
+          );
+        }
+
         const now = new Date().toISOString();
+        const entry = {
+          timestamp: now,
+          sessionId: decisionSessionId(),
+          metadata: {
+            ...companyAndPerson(record),
+            executionId,
+            operationId: record.operationId,
+            argsHash,
+          },
+        };
         if (decision === "decline") {
           const declinedBy = options?.approvedBy
             ? yield* formatSourceProposalPrincipalEffect(options.approvedBy)
             : undefined;
-          const declined = yield* updatePendingStatusEffect(
-            executionId,
+          // The console writes its own review entry for a decision made there.
+          const calledOverMcp = Boolean(getMcpRequestContext());
+          let unsaved: Error | undefined;
+          const declined = yield* decideOnce(
             { status: "declined", approvedAt: null, completedAt: now },
-            home,
-            orgId
+            async () => {
+              await options?.record?.();
+              if (calledOverMcp) {
+                await Effect.runPromise(
+                  recordHeldCallOutcomeEffect({ ...record, outcome: "declined" })
+                );
+              }
+              // A decline still applies when WORM is down. The caller is told below.
+              await Effect.runPromise(
+                appendProcessWormLazyEffect({
+                  type: "HUMAN_REJECTION",
+                  ...entry,
+                  metadata: { ...entry.metadata, ...(declinedBy ? { declinedBy } : {}) },
+                })
+              ).catch((cause: unknown) => {
+                unsaved = cause instanceof Error ? cause : new Error(String(cause));
+              });
+            }
           );
-          yield* appendProcessWormLazyEffect({
-            type: "HUMAN_REJECTION",
-            timestamp: now,
-            sessionId: process.env.CLAWQL_SESSION_ID?.trim() || "pending-execute",
-            metadata: {
-              executionId,
-              operationId: record.operationId,
-              argsHash: record.argsHash,
-              ...(declinedBy ? { declinedBy } : {}),
-            },
-          });
+          if (unsaved) return yield* Effect.fail(unsaved);
           return declined;
         }
 
@@ -271,24 +333,16 @@ export const PendingExecutionLive = Layer.succeed(
           );
         }
         const approvedByFormatted = yield* formatSourceProposalPrincipalEffect(approvedBy);
-        yield* appendProcessWormLazyEffect({
-          type: "HUMAN_APPROVAL",
-          timestamp: now,
-          sessionId: process.env.CLAWQL_SESSION_ID?.trim() || "pending-execute",
-          metadata: {
-            executionId,
-            operationId: record.operationId,
-            argsHash: record.argsHash,
-            approvedBy: approvedByFormatted,
-          },
+        return yield* decideOnce({ status: "approved", approvedAt: now }, async () => {
+          await options?.record?.();
+          await Effect.runPromise(
+            appendProcessWormLazyEffect({
+              type: "HUMAN_APPROVAL",
+              ...entry,
+              metadata: { ...entry.metadata, approvedBy: approvedByFormatted },
+            })
+          );
         });
-        const approved = yield* updatePendingStatusEffect(
-          executionId,
-          { status: "approved", approvedAt: now },
-          home,
-          orgId
-        );
-        return approved;
       }),
 
     tryConsume: (input) =>
@@ -309,8 +363,9 @@ export const PendingExecutionLive = Layer.succeed(
         yield* appendProcessWormLazyEffect({
           type: "MANDATE_CONSUMED",
           timestamp: ts,
-          sessionId: process.env.CLAWQL_SESSION_ID?.trim() || "pending-execute",
+          sessionId: decisionSessionId(),
           metadata: {
+            ...companyAndPerson(consumed),
             executionId: consumed.executionId,
             operationId: consumed.operationId,
             argsHash: consumed.argsHash,
@@ -352,10 +407,11 @@ export const PendingExecutionLive = Layer.succeed(
           orgId
         );
         yield* appendProcessWormLazyEffect({
-          type: outcome.ok ? "MANDATE_FINALIZED" : "MANDATE_FINALIZED",
+          type: "MANDATE_FINALIZED",
           timestamp: completedAt,
-          sessionId: process.env.CLAWQL_SESSION_ID?.trim() || "pending-execute",
+          sessionId: decisionSessionId(),
           metadata: {
+            ...companyAndPerson(existing),
             executionId,
             operationId: existing.operationId,
             argsHash: existing.argsHash,
@@ -363,6 +419,10 @@ export const PendingExecutionLive = Layer.succeed(
             error: outcome.error ?? null,
             idempotencyKey: mandateIdempotencyKey(executionId),
           },
+        });
+        yield* recordHeldCallOutcomeEffect({
+          ...existing,
+          outcome: outcome.ok ? "done" : "failed",
         });
         if (next.redriveClaimedAt || next.redriveClaimedBy) {
           const cleared = { ...next, redriveClaimedAt: null, redriveClaimedBy: null };
@@ -400,8 +460,9 @@ export const PendingExecutionLive = Layer.succeed(
           yield* appendProcessWormLazyEffect({
             type: "MANDATE_FINALIZED",
             timestamp: completedAt,
-            sessionId: process.env.CLAWQL_SESSION_ID?.trim() || "pending-execute",
+            sessionId: decisionSessionId(),
             metadata: {
+              ...companyAndPerson(existing),
               executionId,
               operationId: existing.operationId,
               argsHash: existing.argsHash,
@@ -438,8 +499,9 @@ export const PendingExecutionLive = Layer.succeed(
         yield* appendProcessWormLazyEffect({
           type: "MANDATE_RETRY_AUTHORIZED",
           timestamp: now,
-          sessionId: process.env.CLAWQL_SESSION_ID?.trim() || "pending-execute",
+          sessionId: decisionSessionId(),
           metadata: {
+            ...companyAndPerson(claimed),
             executionId,
             operationId: claimed.operationId,
             argsHash: claimed.argsHash,

@@ -13,6 +13,11 @@
       "import": "./dist/index.js",
       "require": "./dist/index.cjs"
     },
+    "./enabled": {
+      "types": "./dist/enabled.d.ts",
+      "import": "./dist/enabled.js",
+      "require": "./dist/enabled.cjs"
+    },
     "./storage/sqlite": {
       "types": "./dist/storage/sqlite.d.ts",
       "import": "./dist/storage/sqlite.js",

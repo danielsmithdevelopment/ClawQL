@@ -29,6 +29,7 @@ import {
   executeToolZodShape,
   resumeToolZodShape,
   ExecuteService,
+  recordToolCallAllowed,
   getPackageRoot,
   loadSpec,
   resolveBundledProvider,
@@ -266,6 +267,10 @@ export async function handleClawqlExecuteToolInput(
       }
       const useCelld = yield* Effect.promise(() => coreCelldProxyEnabledAsync());
       if (useCelld) {
+        yield* Effect.tryPromise({
+          try: () => recordToolCallAllowed(),
+          catch: (e) => (e instanceof Error ? e : new Error(String(e))),
+        });
         const proxied = yield* callCoreCelldToolEffect("execute", {
           operationId: params.operationId,
           args: params.args ?? {},

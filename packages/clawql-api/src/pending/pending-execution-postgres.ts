@@ -8,10 +8,12 @@
  * Env: CLAWQL_PENDING_DATABASE_URL
  */
 
+import { surviveLostPgConnections } from "clawql-core";
 import { createRequire } from "node:module";
 import { Effect } from "effect";
 import {
   claimOutcomeUnknownRedrive,
+  type DecideOnceInput,
   type PendingExecutionRecord,
   type PendingExecutionStatus,
 } from "./pending-execution-types.js";
@@ -54,7 +56,26 @@ WHERE execution_id = $2
 RETURNING execution_id, payload_json, consumed_at, consumed_by
 `.trim();
 
+/** The row stays locked until commit, so a second decision waits and then finds nothing pending. */
+export const POSTGRES_DECIDE_SQL = `
+UPDATE pending_executions
+SET status = $1,
+    payload_json = payload_json || $2::jsonb,
+    last_error = $3,
+    updated_at = NOW()
+WHERE execution_id = $4
+  AND org_id = $5
+  AND status = 'pending'
+  AND args_hash = $6
+  AND (expires_at <= NOW()) = $7
+RETURNING payload_json
+`.trim();
+
+/** Two processes that start on an empty database would otherwise both create the table. */
+const SCHEMA_LOCK_SQL = `SELECT pg_advisory_xact_lock(hashtextextended('pending_executions', 0));`;
+
 const DDL = `
+${SCHEMA_LOCK_SQL}
 CREATE TABLE IF NOT EXISTS pending_executions (
   execution_id TEXT PRIMARY KEY,
   org_id TEXT NOT NULL DEFAULT '',
@@ -72,6 +93,7 @@ CREATE INDEX IF NOT EXISTS idx_pending_exec_org_status ON pending_executions(org
 `;
 
 const MIGRATE_ORG_ID_DDL = `
+${SCHEMA_LOCK_SQL}
 ALTER TABLE pending_executions ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS idx_pending_exec_org_status ON pending_executions(org_id, status);
 `;
@@ -105,7 +127,7 @@ function getPool(env: NodeJS.ProcessEnv = process.env): PendingPgPool {
     );
   }
   const pg = loadPg();
-  pool = new pg.Pool({ connectionString: url, max: 8 });
+  pool = surviveLostPgConnections(new pg.Pool({ connectionString: url, max: 8 }), "approvals");
   return pool;
 }
 
@@ -279,6 +301,47 @@ export const updatePendingPostgresStatusEffect = (
     };
     yield* writePendingPostgresEffect(next, env, scope);
     return next;
+  });
+
+/** Null when the call is not pending any more, or its expiry does not fit the decision. */
+export const decideOncePostgresEffect = (
+  executionId: string,
+  input: DecideOnceInput,
+  env: NodeJS.ProcessEnv = process.env,
+  scope?: Omit<PendingOrgScope, "env">
+): Effect.Effect<PendingExecutionRecord | null, Error> =>
+  Effect.tryPromise({
+    try: async () => {
+      const orgId = resolvePendingOrgId({ ...scope, env });
+      const p = await ensureSchema(env);
+      const client = await p.connect();
+      try {
+        await client.query("BEGIN");
+        const updated = await client.query(POSTGRES_DECIDE_SQL, [
+          input.patch.status,
+          JSON.stringify(input.patch),
+          input.patch.lastError ?? null,
+          executionId,
+          orgId,
+          input.argsHash,
+          input.patch.status === "expired",
+        ]);
+        const row = updated.rows[0] as { payload_json: unknown } | undefined;
+        if (!row) {
+          await client.query("ROLLBACK");
+          return null;
+        }
+        await input.beforeCommit?.();
+        await client.query("COMMIT");
+        return rowToRecord(row.payload_json);
+      } catch (e) {
+        await client.query("ROLLBACK").catch(() => undefined);
+        throw e;
+      } finally {
+        client.release();
+      }
+    },
+    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   });
 
 export type TryConsumeApprovedInput = {

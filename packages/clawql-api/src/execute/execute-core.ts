@@ -322,6 +322,7 @@ export function executeClawqlOperationEffect(
       : undefined;
 
     const runSideEffect = Effect.gen(function* () {
+      if (params.beforeRun) yield* fromPromise(params.beforeRun);
       const openapiForOp = (
         multi && openapis?.length ? openapis[op.specIndex ?? 0] : openapi
       ) as OpenAPIDoc;

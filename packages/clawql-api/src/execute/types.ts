@@ -26,6 +26,8 @@ export type ExecuteClawqlOperationParams = {
    * Never decoded from agent-supplied MCP `execute` arguments.
    */
   tenantId?: string;
+  /** Host hook, awaited directly before the operation runs. If it rejects, nothing runs. */
+  beforeRun?: () => Promise<void>;
   /** Pending-execution home override (non-default CLAWQL_HOME stores). */
   home?: string;
 };

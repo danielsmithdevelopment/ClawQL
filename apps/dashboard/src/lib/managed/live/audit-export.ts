@@ -6,7 +6,7 @@
  *   - Fresh sign-in within 5 minutes (`AUDIT_EXPORT_FRESH_SIGN_IN_SECONDS`)
  *   - Rate limit (`route: "audit-export"`) + `Cache-Control: no-store`
  *   - Audited (`action: "org.audit_export"`)
- *   - Caps: 50,000 entries and 50 MiB uncompressed
+ *   - Parts of 20,000 entries, each at most 50 MiB uncompressed
  *
  * Output bundle (`application/zip` default, or `?format=json`):
  *   - `manifest.json`: export metadata, live chain verification result, limits
@@ -31,6 +31,7 @@ import {
   hydrateRawAuditRecord,
   isEncryptedAuditChainRecord,
   loadRawManagedAuditChainRecordsEffect,
+  readManagedAuditChainLastSeqEffect,
   readOrgAuditKeyStatusEffect,
   type ManagedAuditChainRawRecord,
   type OrgAuditKeyReadResult,
@@ -46,14 +47,14 @@ import type { ManagedSession } from "@/lib/managed/session";
 export {
   AUDIT_EXPORT_FRESH_SIGN_IN_SECONDS,
   AUDIT_EXPORT_MAX_BYTES,
-  AUDIT_EXPORT_MAX_ENTRIES,
+  AUDIT_EXPORT_PART_ENTRIES,
   ORG_DELETE_AUDIT_RETENTION_NOTICE,
 } from "./audit-export-copy";
 
 import {
   AUDIT_EXPORT_FRESH_SIGN_IN_SECONDS,
   AUDIT_EXPORT_MAX_BYTES,
-  AUDIT_EXPORT_MAX_ENTRIES,
+  AUDIT_EXPORT_PART_ENTRIES,
 } from "./audit-export-copy";
 
 export class AuditExportError extends Error {
@@ -101,6 +102,14 @@ export type AuditExportBundlePayload = {
       readonly role: string;
     };
     readonly entryCount: number;
+    /** Which part of the log this is. A log of up to 20,000 entries has one part. */
+    readonly part: {
+      readonly number: number;
+      readonly of: number;
+      readonly firstSeq: number;
+      readonly lastSeq: number;
+      readonly totalEntries: number;
+    };
     readonly privateEntriesRedacted: number;
     readonly decryptionFailureCount: number;
     readonly chainVerification: {
@@ -138,7 +147,10 @@ export const VERIFY_AUDIT_CHAIN_SCRIPT = `#!/usr/bin/env node
  * Standalone ClawQL / Ontologiql audit hash-chain verifier.
  *
  * Usage:
- *   node verify-audit-chain.mjs [path/to/audit-chain.raw.jsonl]
+ *   node verify-audit-chain.mjs [path/to/audit-chain.raw.jsonl ...]
+ *
+ * An export in several parts: give the files of all parts, in order. To check a
+ * later part alone, add --later-part. That does not prove that earlier entries exist.
  *
  * Verifies genesis, contiguous sequence numbers, prev_hash linkage, and
  * canonical-JSON SHA-256 hashes over the raw (encrypted) entries. Works
@@ -148,6 +160,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
+const laterPart = process.argv.includes("--later-part");
 const GENESIS = ${JSON.stringify(HASH_CHAIN_GENESIS)};
 
 function sortKeys(value) {
@@ -173,7 +186,7 @@ function verifyChain(records) {
   }
   const issues = [];
   const fromGenesis = records[0].prev_hash === GENESIS;
-  if (!fromGenesis) {
+  if (!fromGenesis && !laterPart) {
     issues.push({ seq: records[0].seq, reason: "chain does not start at genesis" });
   }
   let expectedPrev = records[0].prev_hash;
@@ -204,9 +217,10 @@ function verifyChain(records) {
   };
 }
 
-const target = resolve(process.argv[2] || "audit-chain.raw.jsonl");
-const raw = readFileSync(target, "utf8");
-const records = raw
+const files = process.argv.slice(2).filter((arg) => !arg.startsWith("--"));
+const records = (files.length > 0 ? files : ["audit-chain.raw.jsonl"])
+  .map((file) => readFileSync(resolve(file), "utf8"))
+  .join("\\n")
   .split("\\n")
   .map((line) => line.trim())
   .filter(Boolean)
@@ -256,6 +270,9 @@ const freshSignInOrFail = (
 export const buildOrgAuditExportEffect = (input: {
   readonly session: ManagedSession;
   readonly env?: NodeJS.ProcessEnv;
+  /** Counted from 1. */
+  readonly part?: number;
+  readonly partEntries?: number;
 }): Effect.Effect<AuditExportZipResult, AuditExportError> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
@@ -292,7 +309,15 @@ export const buildOrgAuditExportEffect = (input: {
     // Fresh sign-in gate (5 minutes).
     yield* freshSignInOrFail(input.session, env);
 
-    const rawRecords = yield* loadRawManagedAuditChainRecordsEffect({ orgId, env }).pipe(
+    const part = input.part ?? 1;
+    const partEntries = input.partEntries ?? AUDIT_EXPORT_PART_ENTRIES;
+    const afterSeq = (part - 1) * partEntries;
+    const rawRecords = yield* loadRawManagedAuditChainRecordsEffect({
+      orgId,
+      env,
+      afterSeq,
+      limit: partEntries,
+    }).pipe(
       Effect.mapError(
         (cause) =>
           new AuditExportError(
@@ -303,13 +328,14 @@ export const buildOrgAuditExportEffect = (input: {
       )
     );
 
-    if (rawRecords.length > AUDIT_EXPORT_MAX_ENTRIES) {
+    const lastSeq = yield* readManagedAuditChainLastSeqEffect({ orgId, env }).pipe(
+      Effect.mapError((cause) => new AuditExportError(cause.message, 500, "export_read_failed"))
+    );
+    const totalEntries = Math.max(lastSeq, afterSeq + rawRecords.length);
+    const parts = Math.max(1, Math.ceil(totalEntries / partEntries));
+    if (part > parts) {
       return yield* Effect.fail(
-        new AuditExportError(
-          `Audit chain exceeds the ${AUDIT_EXPORT_MAX_ENTRIES.toLocaleString()} entry console download limit.`,
-          413,
-          "export_limit_exceeded"
-        )
+        new AuditExportError(`The audit log has ${parts} parts.`, 404, "export_part_not_found")
       );
     }
 
@@ -372,7 +398,7 @@ export const buildOrgAuditExportEffect = (input: {
 
     const verified = verifyHashChain(
       rawRecords as ReadonlyArray<ManagedAuditChainRawRecord & Record<string, unknown>>,
-      { requireGenesis: true }
+      { requireGenesis: part === 1 }
     );
 
     const exportedAt = new Date().toISOString();
@@ -388,6 +414,13 @@ export const buildOrgAuditExportEffect = (input: {
         role: input.session.role,
       },
       entryCount: rawRecords.length,
+      part: {
+        number: part,
+        of: parts,
+        firstSeq: rawRecords[0]?.seq ?? 0,
+        lastSeq: rawRecords.at(-1)?.seq ?? 0,
+        totalEntries,
+      },
       privateEntriesRedacted,
       decryptionFailureCount,
       chainVerification: {
@@ -398,7 +431,7 @@ export const buildOrgAuditExportEffect = (input: {
         issues: verified.issues,
       },
       limits: {
-        maxEntries: AUDIT_EXPORT_MAX_ENTRIES,
+        maxEntries: AUDIT_EXPORT_PART_ENTRIES,
         maxBytes: AUDIT_EXPORT_MAX_BYTES,
       },
       notes: [
@@ -406,6 +439,11 @@ export const buildOrgAuditExportEffect = (input: {
         "Details about other people's private notes and private Agent Chat threads are omitted from entries-decrypted.json.",
         "audit-chain.raw.jsonl contains the exact raw sealed entries (including encryptedDetails, seq, prev_hash, prevHash, and hash).",
         "Run `node verify-audit-chain.mjs audit-chain.raw.jsonl` to independently verify every SHA-256 hash link offline without any decryption key.",
+        ...(parts > 1
+          ? [
+              "This is one part of a longer log. To check all of it, run the script with the raw files of all parts, in order.",
+            ]
+          : []),
       ],
     };
 
@@ -455,7 +493,7 @@ export const buildOrgAuditExportEffect = (input: {
         orgId,
         actor: input.session.displayName || input.session.email,
         action: "org.audit_export",
-        outcome: `Exported verifiable audit chain (${rawRecords.length} entries, ${privateEntriesRedacted} private redacted)`,
+        outcome: `Exported verifiable audit chain (${rawRecords.length} entries, ${privateEntriesRedacted} private redacted${parts > 1 ? `, part ${part} of ${parts}` : ""})`,
         tone: "ok",
       },
       env
@@ -463,7 +501,7 @@ export const buildOrgAuditExportEffect = (input: {
 
     const day = exportedAt.slice(0, 10);
     return {
-      filename: `clawql-audit-export-${orgId}-${day}.zip`,
+      filename: `clawql-audit-export-${orgId}-${day}${parts > 1 ? `-part-${part}-of-${parts}` : ""}.zip`,
       bytes,
       contentType: "application/zip" as const,
       payload: {

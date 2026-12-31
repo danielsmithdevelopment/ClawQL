@@ -35,6 +35,7 @@ import {
   isAuditActionName,
   isEncryptedAuditChainRecord,
   loadPostgresAuditChainRecordsEffect,
+  readPostgresAuditChainTipEffect,
   normalizeAuditSeverity,
   readOrgAuditKeyEffect,
   readOrgAuditKeyStatusEffect,
@@ -502,6 +503,23 @@ export const readManagedAuditChainTipEffect = (input: {
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   });
 
+/** The number of the newest entry, without loading the chain. 0 for an empty one. */
+export const readManagedAuditChainLastSeqEffect = (input: {
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<number, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const orgId = input.orgId.trim();
+    if (stateDatabaseUrl(env)) {
+      return (yield* readPostgresAuditChainTipEffect({ orgId, env }).pipe(
+        Effect.mapError((cause) => new Error(cause.reason, { cause: cause.cause }))
+      )).seq;
+    }
+    const path = yield* resolveManagedAuditChainPathEffect({ orgId, env });
+    return (yield* readManagedAuditChainTipEffect({ path })).seq;
+  });
+
 /** A stored entry that is no longer a sealed record. Someone or something changed it. */
 class DamagedAuditEntryError extends Error {
   constructor(readonly position: number) {
@@ -517,13 +535,21 @@ class DamagedAuditEntryError extends Error {
 export const loadRawManagedAuditChainRecordsEffect = (input: {
   readonly orgId: string;
   readonly env?: NodeJS.ProcessEnv;
+  /** Only entries after this one, at most `limit`. For a chain too long to load at once. */
+  readonly afterSeq?: number;
+  readonly limit?: number;
 }): Effect.Effect<readonly ManagedAuditChainRawRecord[], Error> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
     const path = yield* resolveManagedAuditChainPathEffect(input);
     if (stateDatabaseUrl(env)) {
       const orgId = input.orgId.trim();
-      const rows = yield* loadPostgresAuditChainRecordsEffect({ orgId, env }).pipe(
+      const rows = yield* loadPostgresAuditChainRecordsEffect({
+        orgId,
+        env,
+        afterSeq: input.afterSeq,
+        limit: input.limit,
+      }).pipe(
         Effect.mapError((cause) => new Error(cause.reason, { cause: cause.cause }))
       );
       const out: ManagedAuditChainRawRecord[] = [];
@@ -563,7 +589,24 @@ export const loadRawManagedAuditChainRecordsEffect = (input: {
       }
       out.push(parsed);
     }
-    return out;
+    const from = input.afterSeq ?? 0;
+    return out.slice(from, input.limit === undefined ? undefined : from + input.limit);
+  });
+
+/** Decrypt records that are already loaded. */
+export const hydrateRawAuditRecordsEffect = (input: {
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly rawRecords: readonly ManagedAuditChainRawRecord[];
+}): Effect.Effect<readonly ManagedAuditChainRecord[]> =>
+  Effect.gen(function* () {
+    const { rawRecords } = input;
+    const keyStatus: OrgAuditKeyReadResult = rawRecords.some((row) =>
+      isEncryptedAuditChainRecord(row)
+    )
+      ? yield* readOrgAuditKeyStatusEffect(input.orgId.trim(), input.env ?? process.env)
+      : { status: "key_destroyed" };
+    return rawRecords.map((row) => hydrateRawAuditRecord(row, keyStatus));
   });
 
 /**
@@ -576,14 +619,8 @@ export const loadManagedAuditChainRecordsEffect = (input: {
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<readonly ManagedAuditChainRecord[], Error> =>
   Effect.gen(function* () {
-    const env = input.env ?? process.env;
     const rawRecords = yield* loadRawManagedAuditChainRecordsEffect(input);
-    if (rawRecords.length === 0) return [] as ManagedAuditChainRecord[];
-    const hasEncrypted = rawRecords.some((row) => isEncryptedAuditChainRecord(row));
-    const keyStatus: OrgAuditKeyReadResult = hasEncrypted
-      ? yield* readOrgAuditKeyStatusEffect(input.orgId.trim(), env)
-      : { status: "key_destroyed" };
-    return rawRecords.map((row) => hydrateRawAuditRecord(row, keyStatus));
+    return yield* hydrateRawAuditRecordsEffect({ ...input, rawRecords });
   });
 
 const findManagedAuditChainRecordByIdEffect = (input: {
@@ -836,6 +873,8 @@ export const verifyManagedAuditChainEffect = (input: {
   readonly env?: NodeJS.ProcessEnv;
   /** Override clock for tests. */
   readonly now?: () => Date;
+  /** Check these instead of loading the chain a second time. */
+  readonly loadedRecords?: readonly ManagedAuditChainRawRecord[];
 }): Effect.Effect<ManagedAuditChainStatus> =>
   Effect.gen(function* () {
     const now = input.now ?? (() => new Date());
@@ -850,10 +889,11 @@ export const verifyManagedAuditChainEffect = (input: {
         detail: "Chain verification needs an organization.",
       };
     }
-    const loaded = yield* loadRawManagedAuditChainRecordsEffect({
-      orgId,
-      env: input.env,
-    }).pipe(
+    const loaded = yield* (
+      input.loadedRecords
+        ? Effect.succeed(input.loadedRecords)
+        : loadRawManagedAuditChainRecordsEffect({ orgId, env: input.env })
+    ).pipe(
       Effect.map((records) => ({ ok: true as const, records })),
       Effect.catch((err) =>
         Effect.succeed({

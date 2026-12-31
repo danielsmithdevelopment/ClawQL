@@ -8,14 +8,16 @@
 import { mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname } from "node:path";
-import { Effect, Semaphore } from "effect";
+import { Effect, Schedule, Semaphore } from "effect";
 import type { WORMEntry, WORMFilter } from "../entry.js";
 import { AuditError } from "../errors.js";
+import { WORM_CRYPTO_VERSION } from "../org-crypto.js";
 import type { MerkleRoot } from "../merkle.js";
 import type {
   AppendSealedFromTipOptions,
   AppendSealedFromTipResult,
   LocalStorageBackend,
+  OutboxStats,
 } from "./types.js";
 
 type DatabaseSyncInstance = {
@@ -60,6 +62,15 @@ function isSqliteBusy(err: unknown): boolean {
   return /database is locked|SQLITE_BUSY/i.test(message);
 }
 
+/**
+ * SQLite waits for a lock without yielding, which stops every request in this process.
+ * So one try waits only briefly, and the tries are spread out with real pauses.
+ */
+const BUSY_TIMEOUT_MS = 20;
+/** How long one call waits for other processes before its failure is reported. */
+const DEFAULT_WAIT_LIMIT_MS = 30_000;
+
+/** Blocks. Only for opening the database, before the process serves anything. */
 function waitMs(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
@@ -87,11 +98,17 @@ function entryJsonMatches(storedJson: string, entry: WORMEntry): boolean {
 
 export type SQLiteBackendOptions = {
   path: string;
+  /** How long one call waits for other processes that hold the database (default 30 seconds). */
+  waitLimitMs?: number;
 };
 
 export class SQLiteBackend implements LocalStorageBackend {
   private readonly db: DatabaseSyncInstance;
-  /** Serialize all DB access — reconciler drain + append share one connection. */
+  private readonly waitLimitMs: number;
+  /**
+   * Serialize all DB access — reconciler drain + append share one connection.
+   * Callers get their turn in the order they asked.
+   */
   private readonly gate = Effect.runSync(Semaphore.make(1));
 
   constructor(options: SQLiteBackendOptions) {
@@ -160,28 +177,26 @@ export class SQLiteBackend implements LocalStorageBackend {
       }
     }
     if (!opened) throw last;
+    // Setup is done. From here on a wait must not stop the process.
+    opened.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
     this.db = opened;
+    this.waitLimitMs = options.waitLimitMs ?? DEFAULT_WAIT_LIMIT_MS;
   }
 
   private withGate = <A>(op: string, fn: () => A): Effect.Effect<A, AuditError> =>
-    this.gate.withPermits(1)(
-      Effect.try({
-        try: () => {
-          let last: unknown;
-          for (let attempt = 0; attempt < 8; attempt++) {
-            try {
-              return fn();
-            } catch (cause) {
-              last = cause;
-              if (!isSqliteBusy(cause) || attempt === 7) throw cause;
-              waitMs(25 * (attempt + 1));
-            }
-          }
-          throw last;
-        },
-        catch: (cause) => auditSqliteError(op, cause),
-      })
-    );
+    Effect.suspend(() => {
+      // Counted from the call, so a queue behind one lock fails together, not one by one.
+      const deadline = Date.now() + this.waitLimitMs;
+      return this.gate.withPermits(1)(
+        Effect.try({ try: fn, catch: (cause) => cause }).pipe(
+          Effect.retry({
+            while: (cause) => isSqliteBusy(cause) && Date.now() < deadline,
+            schedule: Schedule.spaced("25 millis").pipe(Schedule.jittered),
+          }),
+          Effect.mapError((cause) => auditSqliteError(op, cause))
+        )
+      );
+    });
 
   write = (entry: WORMEntry): Effect.Effect<void, AuditError> =>
     this.withGate("write", () => {
@@ -339,12 +354,43 @@ export class SQLiteBackend implements LocalStorageBackend {
       }
     });
 
-  outboxList = (): Effect.Effect<WORMEntry[], AuditError> =>
+  outboxList = (limit?: number, skip = 0): Effect.Effect<WORMEntry[], AuditError> =>
     this.withGate("outboxList", () => {
       const rows = this.db
-        .prepare(`SELECT entry_json FROM worm_outbox ORDER BY enqueued_at ASC`)
-        .all() as { entry_json: string }[];
+        .prepare(
+          `SELECT entry_json FROM worm_outbox ORDER BY enqueued_at ASC, id ASC LIMIT ? OFFSET ?`
+        )
+        .all(limit ?? -1, skip) as { entry_json: string }[];
       return rows.map((r) => JSON.parse(r.entry_json) as WORMEntry);
+    });
+
+  outboxStats = (): Effect.Effect<OutboxStats, AuditError> =>
+    this.withGate("outboxStats", () => {
+      const row = this.db
+        .prepare(`SELECT count(*) AS waiting, min(enqueued_at) AS oldest FROM worm_outbox`)
+        .get() as { waiting: number; oldest: string | null };
+      return { waiting: row.waiting, oldestAt: row.oldest };
+    });
+
+  entriesFrom = (chainIndex: number): Effect.Effect<WORMEntry[], AuditError> =>
+    this.withGate("entriesFrom", () => {
+      const rows = this.db
+        .prepare(`SELECT entry_json FROM worm_entries WHERE chain_index >= ? ORDER BY chain_index`)
+        .all(chainIndex) as { entry_json: string }[];
+      return rows.map((r) => JSON.parse(r.entry_json) as WORMEntry);
+    });
+
+  hasEncryptedEntriesFor = (orgId: string): Effect.Effect<boolean, AuditError> =>
+    this.withGate("hasEncryptedEntriesFor", () => {
+      const row = this.db
+        .prepare(
+          `SELECT 1 AS ok FROM worm_entries
+           WHERE json_extract(entry_json, '$.metadata.orgId') = ?
+             AND json_extract(entry_json, '$.metadata.cryptoVersion') = ?
+           LIMIT 1`
+        )
+        .get(orgId, WORM_CRYPTO_VERSION);
+      return row !== undefined;
     });
 
   outboxDelete = (id: string): Effect.Effect<void, AuditError> =>
