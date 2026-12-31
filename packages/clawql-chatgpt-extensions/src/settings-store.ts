@@ -1,4 +1,12 @@
-import { getMcpRequestContext } from "clawql-core";
+import { join } from "node:path";
+import {
+  getMcpRequestContext,
+  readJsonObjectFile,
+  resolveContainedOrgHomeEffect,
+  resolveStateHome,
+  updateJsonObject,
+} from "clawql-core";
+import { Effect } from "effect";
 
 import { APPROVAL_TIMEOUT } from "./config.js";
 
@@ -14,36 +22,79 @@ const DEFAULT_SETTINGS: UserSettings = {
   showRedactedPlaceholders: true,
 };
 
-/** In-process per-user settings (session-scoped until durable store lands). */
-const byUser = new Map<string, UserSettings>();
+/** Settings belong to one person in one company. A gateway serves many companies. */
+export type SettingsOwner = { readonly orgId?: string; readonly personId: string };
 
-/** One settings record per person in an org. A gateway serves many orgs from one process. */
-export function settingsUserId(): string {
+export function settingsOwner(): SettingsOwner {
   const ctx = getMcpRequestContext();
-  return JSON.stringify([
-    ctx?.orgId?.trim() || ctx?.tenantId?.trim() || "",
-    ctx?.ownerUserId?.trim() || ctx?.sub?.trim() || "",
-  ]);
+  return {
+    orgId: ctx?.orgId?.trim() || ctx?.tenantId?.trim() || undefined,
+    personId: ctx?.ownerUserId?.trim() || ctx?.sub?.trim() || "local",
+  };
 }
+
+/** The same person as one string, for records that are kept in memory. */
+export function settingsUserId(): string {
+  const { orgId, personId } = settingsOwner();
+  return JSON.stringify([orgId ?? "", personId]);
+}
+
+/** In the shared state database when there is one, so that every gateway reads the same values. */
+async function settingsPath(orgId: string | undefined, env: NodeJS.ProcessEnv): Promise<string> {
+  const root = resolveStateHome(env);
+  const home = orgId
+    ? await Effect.runPromise(resolveContainedOrgHomeEffect({ home: root, orgId }))
+    : root;
+  return join(home, "Dashboard", "chatgpt-settings.json");
+}
+
+function asSettings(value: unknown): UserSettings {
+  const saved = (value ?? {}) as Partial<UserSettings>;
+  return {
+    evidenceDetail: saved.evidenceDetail === "full" ? "full" : DEFAULT_SETTINGS.evidenceDetail,
+    approvalTimeoutMinutes: clampTimeout(Number(saved.approvalTimeoutMinutes ?? NaN)),
+    showRedactedPlaceholders:
+      typeof saved.showRedactedPlaceholders === "boolean"
+        ? saved.showRedactedPlaceholders
+        : DEFAULT_SETTINGS.showRedactedPlaceholders,
+  };
+}
+
+/** Own properties only: a person id is outside text and could be `__proto__`. */
+const savedFor = (file: Record<string, unknown> | null, personId: string): unknown =>
+  file && Object.hasOwn(file, personId) ? file[personId] : undefined;
 
 export function defaultUserSettings(): UserSettings {
   return { ...DEFAULT_SETTINGS };
 }
 
-export function readUserSettings(userId: string): UserSettings {
-  return { ...(byUser.get(userId) ?? DEFAULT_SETTINGS) };
+export async function readUserSettings(
+  { orgId, personId }: SettingsOwner,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<UserSettings> {
+  return asSettings(
+    savedFor(await readJsonObjectFile(await settingsPath(orgId, env), env), personId)
+  );
 }
 
-export function updateUserSettings(userId: string, set: Partial<UserSettings>): UserSettings {
-  const current = readUserSettings(userId);
-  const next: UserSettings = {
-    evidenceDetail: set.evidenceDetail ?? current.evidenceDetail,
-    approvalTimeoutMinutes: clampTimeout(
-      set.approvalTimeoutMinutes ?? current.approvalTimeoutMinutes
-    ),
-    showRedactedPlaceholders: set.showRedactedPlaceholders ?? current.showRedactedPlaceholders,
-  };
-  byUser.set(userId, next);
+export async function updateUserSettings(
+  { orgId, personId }: SettingsOwner,
+  set: Partial<UserSettings>,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<UserSettings> {
+  let next = defaultUserSettings();
+  await updateJsonObject(
+    await settingsPath(orgId, env),
+    (file) => {
+      const changed = Object.entries(set).filter(([, value]) => value !== undefined);
+      next = asSettings({
+        ...asSettings(savedFor(file, personId)),
+        ...Object.fromEntries(changed),
+      });
+      return Object.fromEntries([...Object.entries(file ?? {}), [personId, next]]);
+    },
+    env
+  );
   return next;
 }
 
@@ -55,16 +106,15 @@ function clampTimeout(minutes: number): number {
   );
 }
 
-export function resetSettingsStoreForTests(): void {
-  byUser.clear();
-}
-
-export function settingsReadPayload(userId: string): {
+export async function settingsReadPayload(
+  owner: SettingsOwner,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<{
   schema: Record<string, unknown>;
   layout: unknown[];
   values: Record<string, unknown>;
-} {
-  const values = readUserSettings(userId);
+}> {
+  const values = await readUserSettings(owner, env);
   return {
     schema: {
       type: "object",
