@@ -432,7 +432,7 @@ test("deny once lets the agent ask again, deny and block does not until someone 
   await page.goto(`/review?item=${first.executionId}`);
   await expect(page.getByTestId("review-change-arguments")).toContainText("bob@example.com");
   await page.getByTestId("review-decline").click();
-  await expect(page.getByTestId("review-action-note")).toContainText("Denied once");
+  await expect(page.getByTestId("review-action-note")).toHaveText("Denied once");
   expect((await ask("bob@example.com")).status).toBe("declined");
 
   const second = await ask("bob@example.com");
@@ -440,7 +440,7 @@ test("deny once lets the agent ask again, deny and block does not until someone 
   expect(second.executionId).not.toBe(first.executionId);
   await page.goto(`/review?item=${second.executionId}`);
   await page.getByTestId("review-decline-block").click();
-  await expect(page.getByTestId("review-action-note")).toContainText("Denied and blocked");
+  await expect(page.getByTestId("review-action-note")).toHaveText("Denied and blocked");
   expect((await ask("bob@example.com")).status).toBe("blocked");
   expect((await ask("eve@example.com")).status).toBe("mandate_required");
 

@@ -156,7 +156,7 @@ export function ReviewPage() {
     setActionError(null);
     setActionNote(null);
     try {
-      const res = await decideManagedReview({
+      await decideManagedReview({
         id: selected.id,
         kind: selected.kind,
         decision,
@@ -178,7 +178,7 @@ export function ReviewPage() {
         mark_not_applied: "Marked not applied",
         retry_with_key: "Keyed retry authorized",
       };
-      setActionNote(`${labels[decision]} · ${res.status}`);
+      setActionNote(labels[decision]);
       notifyManagedReviewChanged();
     } catch (e: unknown) {
       setActionError(e instanceof Error ? e.message : String(e));
