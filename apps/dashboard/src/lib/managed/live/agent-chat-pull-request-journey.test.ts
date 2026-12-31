@@ -368,8 +368,14 @@ describe("pull requests from a paired computer", () => {
     const page = await screen.open(ana);
     await page.getByTestId(`agent-chat-session-${thread.id}`).click();
     // The page asks again every 8 seconds while the thread is open.
+    // A poll is counted when the request arrives, before the page shows the result.
     await waitFor("two polls", () => polls() >= 2, 15_000);
     const panel = page.getByTestId("agent-chat-pr-checks");
+    await waitFor(
+      "pending checks on the page",
+      async () => (await panel.innerText()) === "GitHub checks: pending",
+      15_000
+    );
     expect(await panel.innerText()).toBe("GitHub checks: pending");
 
     await page.getByTestId("agent-chat-new").click();

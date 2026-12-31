@@ -19,6 +19,7 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { enrollApproveCredentialEffect } from "@/lib/managed/approve-webauthn";
+import { holdManagedAuditChainAppendForTests } from "@/lib/managed/live/audit-chain";
 import { issueManagedKeyEffect } from "@/lib/managed/live/keys";
 import {
   enqueueDocumentConversionJobEffect,
@@ -29,12 +30,15 @@ import {
   ALPHA_BODY,
   ORG_A,
   PEOPLE,
+  snapshotChanges,
   startTwoCompanyWorld,
   type PersonKey,
   type RouteRequest,
   type RouteResult,
   type TwoCompanyWorld,
 } from "@/test-utils/two-company-world";
+
+import { holdAuditAppendLock } from "../../../scripts/testing/postgres-state/state-store.mjs";
 
 const CHAT = "api/managed/agent-chat";
 const get = (query: Record<string, string> = {}): RouteRequest => ({ method: "GET", query });
@@ -358,12 +362,36 @@ describe("T36 — member and former admin on every admin route", { timeout: 60_0
         const before = await w.snapshot(ORG_A);
         const res = await w.call(route, as, spec);
         expect([as, res.status], res.text).toEqual([as, 403]);
-        expect(await w.snapshot(ORG_A)).toBe(before);
+        expect(snapshotChanges(before, await w.snapshot(ORG_A))).toEqual([]);
       }
       const admin = await w.call(route, "a.admin", spec);
       expect([401, 403], admin.text).not.toContain(admin.status);
     });
   }
+
+  it("the comparison waits for an export that company A started, however slow it is", async () => {
+    await w.settled(ORG_A);
+    const before = await w.snapshot(ORG_A);
+    // An export's last write is its audit record. Hold that one back.
+    const release = process.env.CLAWQL_STATE_DATABASE_URL
+      ? await holdAuditAppendLock({ path: "", orgId: ORG_A })
+      : holdManagedAuditChainAppendForTests();
+    let settled = false;
+    let settling: Promise<void>;
+    try {
+      const started = await w.call("org/export", "a.admin", post({ scope: "org" }));
+      expect(started.status, started.text).toBe(202);
+      settling = w.settled(ORG_A).then(() => {
+        settled = true;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      expect(settled).toBe(false);
+    } finally {
+      await release();
+    }
+    await settling;
+    expect(snapshotChanges(before, await w.snapshot(ORG_A)).join("\n")).toMatch(/audit[-_]chain/);
+  });
 
   it("a former admin is refused everywhere, or only where Job 4's fix is still waiting", async () => {
     const open: string[] = [];

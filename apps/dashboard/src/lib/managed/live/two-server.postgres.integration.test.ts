@@ -8,8 +8,10 @@
  *
  * Skips cleanly when `CLAWQL_STATE_DATABASE_URL` is unset.
  */
-import { readdir, rm } from "node:fs/promises";
+import { readFileSync } from "node:fs";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
@@ -21,7 +23,7 @@ import {
   truncateStateTableForTests,
 } from "clawql-core";
 import type { DocumentDataPolicy, DocumentReleaseDecision } from "clawql-core/data-policy";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import type { ManagedAuditEntry } from "@/lib/managed/live/audit";
 import type {
@@ -42,6 +44,12 @@ import type { ManagedDocumentDataPolicyBundle } from "@/lib/managed/live/data-po
 import type { AgentChatPartial } from "@/lib/managed/live/runner-channel-partials";
 import type { ApplyRunnerEventsResult } from "@/lib/managed/live/runner-channel";
 import type { RunnerRecord } from "@/lib/managed/live/runners";
+import { startSupabaseStub } from "@/test-utils/d6b-wire-harness";
+import {
+  PROJECT_ID,
+  setUpComputer,
+  waitFor,
+} from "../../../../test-utils/paired-computer-harness";
 import {
   createTwoServerCluster,
   listDiskFilesRecursive,
@@ -2260,4 +2268,269 @@ describe.skipIf(!dbUrl)("T31 two-server Postgres state (separate disks, one Post
       expect(afterCloseRows.rows).toHaveLength(0);
     });
   }, 45_000);
+});
+
+describe.skipIf(!dbUrl)("T40 approvals for a customer's computer across two console servers", () => {
+  const ORG = "org_two_srv_approve";
+  const saved: Record<string, string | undefined> = {};
+  const closers: (() => Promise<unknown>)[] = [];
+
+  beforeAll(async () => {
+    for (const [key, fallback] of [
+      ["CLAWQL_STATE_SYSTEM_DATABASE_URL", defaultSystemDbUrl],
+      ["CLAWQL_STATE_DATABASE_ADMIN_URL", defaultAdminDbUrl],
+    ] as const) {
+      saved[key] = process.env[key];
+      process.env[key] = process.env[key] ?? fallback;
+    }
+    await acquireStatePostgresTestLock();
+  }, 90_000);
+
+  afterEach(async () => {
+    for (const close of closers.splice(0).reverse()) await close();
+    await resetStatePostgresPoolForTests();
+  });
+
+  afterAll(async () => {
+    await releaseStatePostgresTestLock();
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  /**
+   * Two console processes behind one address, and a computer that connects to
+   * that address with the published runner client.
+   */
+  async function startCloud() {
+    await resetStatePostgresPoolForTests();
+    await truncateStateTableForTests();
+    const stub = await startSupabaseStub();
+    closers.push(() => stub.close());
+    stub.users.set("tok-owner", {
+      id: "user-owner",
+      email: "owner@example.test",
+      app_metadata: { role: "Member", org_id: ORG, org_name: "Two servers" },
+      user_metadata: {},
+    });
+    const cluster = await createTwoServerCluster({
+      dbUrl: dbUrl!,
+      systemDbUrl: process.env.CLAWQL_STATE_SYSTEM_DATABASE_URL!,
+      adminDbUrl: process.env.CLAWQL_STATE_DATABASE_ADMIN_URL!,
+      extraEnv: {
+        NODE_ENV: "development",
+        CLAWQL_CONSOLE_SURFACE: "managed",
+        NEXT_PUBLIC_CLAWQL_CONSOLE_SURFACE: "managed",
+        NEXT_PUBLIC_SUPABASE_URL: stub.baseUrl,
+        NEXT_PUBLIC_SUPABASE_ANON_KEY: stub.anonKey,
+        CLAWQL_E2E_HARNESS: "1",
+        CLAWQL_RUNNER_COMMAND_WAIT_MS: "40",
+      },
+    });
+    closers.push(() => cluster.close());
+    await cluster.serverA.call({
+      op: "provisionOrg",
+      orgId: ORG,
+      adminUserId: "admin-1",
+      adminEmail: "admin@example.test",
+      memberUserId: "user-owner",
+      memberEmail: "owner@example.test",
+    });
+
+    const up = [cluster.serverA, cluster.serverB];
+    let turn = 0;
+    const balancer = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => {
+        const headers = Object.fromEntries(
+          Object.entries(req.headers).filter((row): row is [string, string] => {
+            return typeof row[1] === "string";
+          })
+        );
+        const target = up[turn++ % up.length]!;
+        target
+          .call<{ status: number; body: string }>({
+            op: "route",
+            method: req.method === "POST" ? "POST" : "GET",
+            path: req.url ?? "/",
+            headers,
+            ...(req.method === "POST" ? { body: Buffer.concat(chunks).toString("utf8") } : {}),
+          })
+          .then(
+            (answer) => {
+              res.writeHead(answer.status, { "content-type": "application/json" });
+              res.end(answer.body);
+            },
+            () => {
+              res.writeHead(503);
+              res.end("{}");
+            }
+          );
+      });
+    });
+    await new Promise<void>((resolve) => balancer.listen(0, "127.0.0.1", resolve));
+    closers.push(async () => {
+      balancer.closeAllConnections();
+      await new Promise((resolve) => balancer.close(resolve));
+    });
+    const address = balancer.address();
+    if (!address || typeof address === "string") throw new Error("no port");
+
+    const scratch = await mkdtemp(join(tmpdir(), "clawql-two-server-computer-"));
+    closers.push(() => rm(scratch, { recursive: true, force: true }));
+    const computer = await setUpComputer({
+      scratch,
+      cloudUrl: `http://127.0.0.1:${address.port}`,
+      options: {
+        turns: {
+          ask: `
+            const option = await ask("Save notes.txt", { path: "notes.txt" });
+            if (option === "allow-once") fs.appendFileSync("notes.txt", "written\\n");
+            say("answer " + option);
+          `,
+        },
+      },
+      pair: async (label) => {
+        const issued = await cluster.serverA.call<{ code: string }>({
+          op: "issuePairingCode",
+          orgId: ORG,
+          ownerUserId: "user-owner",
+        });
+        return cluster.serverB.call({
+          op: "consumePairingCode",
+          code: issued.code,
+          label,
+          platform: "darwin",
+          runnerVersion: "8.0.0",
+        });
+      },
+    });
+    closers.push(() => computer.disconnect());
+    computer.connect();
+
+    const request = async (
+      server: TwoServerCluster["serverA"],
+      method: "GET" | "POST",
+      path: string,
+      body?: Record<string, unknown>
+    ) => {
+      const answer = await server.call<{ status: number; body: string }>({
+        op: "route",
+        method,
+        path: `/api/managed/agent-chat${path}`,
+        headers: {
+          authorization: "Bearer tok-owner",
+          "content-type": "application/json",
+          host: "127.0.0.1:3040",
+        },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      return { status: answer.status, body: JSON.parse(answer.body) as Record<string, unknown> };
+    };
+    const thread = async (server: TwoServerCluster["serverA"], id: string) => {
+      const read = await request(server, "GET", `?sessionId=${id}`);
+      expect(read.status, JSON.stringify(read.body)).toBe(200);
+      return read.body.session as AgentChatSession;
+    };
+    /** A thread on the computer that waits for a person, started on server A. */
+    const park = async () => {
+      await waitFor("the computer to appear online", async () => {
+        const listed = await request(cluster.serverA, "GET", "");
+        return (listed.body.providers as { id: string; available: boolean }[]).some(
+          (row) => row.id === "opencode" && row.available
+        );
+      });
+      const sent = await request(cluster.serverA, "POST", "", {
+        prompt: "run:ask",
+        providerId: "opencode",
+        modelId: "Agent default",
+        runnerId: computer.runnerId,
+        projectId: PROJECT_ID,
+      });
+      expect(sent.status, JSON.stringify(sent.body)).toBe(200);
+      const { id } = sent.body.session as AgentChatSession;
+      return waitFor("the agent to ask", async () => {
+        const row = await thread(cluster.serverA, id);
+        return row.status === "waiting_approval" && row.pendingPermission ? row : null;
+      });
+    };
+    const allow = (server: TwoServerCluster["serverA"], row: AgentChatSession) =>
+      request(server, "POST", "", {
+        action: "decide_permission",
+        permissionId: row.pendingPermission?.id,
+        decision: "allow-once",
+        argumentDigest: row.pendingPermission?.argumentDigest,
+      });
+    const records = async (server: TwoServerCluster["serverA"], row: AgentChatSession) =>
+      (
+        await server.call<ManagedAuditChainRecord[]>({ op: "loadAuditChainRecords", orgId: ORG })
+      ).filter((item) => item.outcome.includes(row.pendingPermission?.id ?? "?"));
+    const answers = () => computer.agentLog().filter((item) => item.event === "answer");
+    const notes = (row: AgentChatSession) =>
+      readFileSync(join(computer.worktree(row.id), "notes.txt"), "utf8");
+    return { cluster, up, computer, thread, park, allow, records, answers, notes };
+  }
+
+  it("ACG-17 applies two allows at the same moment on two servers once, with one audit record", async () => {
+    const cloud = await startCloud();
+    const { serverA, serverB } = cloud.cluster;
+    for (let round = 0; round < 3; round += 1) {
+      const waiting = await cloud.park();
+      const results = await Promise.all([
+        cloud.allow(serverA, waiting),
+        cloud.allow(serverB, waiting),
+      ]);
+      expect(results.map((row) => row.status).sort()).not.toEqual([200, 200]);
+      expect(results.filter((row) => row.status === 200)).toHaveLength(1);
+      await waitFor("the turn to finish", async () => {
+        return (await cloud.thread(serverB, waiting.id)).status === "idle";
+      });
+      expect(await cloud.records(serverA, waiting)).toHaveLength(1);
+      expect(cloud.answers()).toHaveLength(round + 1);
+      expect(cloud.notes(waiting)).toBe("written\n");
+    }
+  }, 120_000);
+
+  it("ACG-11 delivers an approval from the second server once, after the first server stopped", async () => {
+    const cloud = await startCloud();
+    const { serverA, serverB } = cloud.cluster;
+    const waiting = await cloud.park();
+
+    cloud.up.splice(0, cloud.up.length, serverB);
+    await serverA.close();
+    await expect(serverA.call({ op: "ping" })).rejects.toThrow();
+    expect((await cloud.thread(serverB, waiting.id)).status).toBe("waiting_approval");
+
+    expect((await cloud.allow(serverB, waiting)).status).toBe(200);
+    expect((await cloud.allow(serverB, waiting)).status).not.toBe(200);
+    const finished = await waitFor("the turn to finish", async () => {
+      const row = await cloud.thread(serverB, waiting.id);
+      return row.status === "idle" ? row : null;
+    });
+    expect(finished.messages.map((row) => row.text)).toContain("answer allow-once");
+    expect(cloud.answers()).toEqual([expect.objectContaining({ option: "allow-once" })]);
+    expect(cloud.notes(waiting)).toBe("written\n");
+    expect(await cloud.records(serverB, waiting)).toHaveLength(1);
+  }, 120_000);
+
+  it("ACG-11 says that the turn ended when the runner itself was restarted, and applies nothing", async () => {
+    const cloud = await startCloud();
+    const { serverB } = cloud.cluster;
+    const waiting = await cloud.park();
+    await cloud.computer.disconnect();
+    cloud.computer.connect();
+
+    const ended = await waitFor("the thread to say so", async () => {
+      const row = await cloud.thread(serverB, waiting.id);
+      return row.status === "blocked" ? row : null;
+    });
+    expect(ended.reason).toBe("The runner restarted. This session did not continue.");
+    expect(ended.messages.at(-1)?.text).toBe(ended.reason);
+    await cloud.allow(serverB, waiting);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(cloud.answers()).toEqual([]);
+    expect(() => cloud.notes(waiting)).toThrow();
+  }, 120_000);
 });
