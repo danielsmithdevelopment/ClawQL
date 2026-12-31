@@ -63,6 +63,7 @@ export function makeExecuteLive(loadSpecFn: LoadSpecFn = loadSpec): Layer.Layer<
               approvedExecutionId: input.approvedExecutionId,
               sessionId: input.sessionId,
               tenantId: input.tenantId,
+              requestContext: input.requestContext,
             },
             loadSpecFn
           );

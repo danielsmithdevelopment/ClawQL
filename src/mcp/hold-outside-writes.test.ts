@@ -4,14 +4,22 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  ExecuteService,
   decidePendingExecution,
   executeClawqlOperation,
   loadPendingExecution,
   resetSpecCache,
 } from "clawql-api";
+import { getProcessWormService, resetProcessWormForTests } from "clawql-audit";
 import { runWithMcpRequestContext } from "clawql-core";
+import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ensureClawqlApi, resetClawqlApiForTests } from "../composition/clawql-api-adapters.js";
+import {
+  ensureClawqlApi,
+  getClawqlApi,
+  resetClawqlApiForTests,
+} from "../composition/clawql-api-adapters.js";
+import { disposeProcessWormHost } from "../composition/process-worm-host.js";
 import { handleClawqlExecuteToolInput } from "./tools.js";
 
 const COMPANY_A = "org_hold_a";
@@ -52,6 +60,20 @@ const executeWithoutContext = async (company: string, approvedExecutionId?: stri
       approvedExecutionId,
     })
   );
+
+/**
+ * The audit log of the hosted gateway is in Postgres, so requests wait for each other there. A
+ * request that waited goes on in the context of the one before it.
+ */
+const auditLogWithWaiting = () => {
+  const log = getProcessWormService()!;
+  const append = log.append.bind(log);
+  vi.spyOn(log, "append").mockImplementation((...entry) =>
+    Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 1))).pipe(
+      Effect.andThen(append(...entry))
+    )
+  );
+};
 
 const held = (id: string, company: string) => loadPendingExecution(id, undefined, company);
 
@@ -98,12 +120,14 @@ beforeEach(async () => {
   vi.stubEnv("CLAWQL_MANAGED_MULTI_TENANT", "1");
   vi.stubEnv("CLAWQL_OPERATION_RISK_ENFORCE", "1");
   vi.stubEnv("CLAWQL_PENDING_STORE", "sqlite");
-  vi.stubEnv("CLAWQL_WORM_ENABLED", "0");
+  vi.stubEnv("CLAWQL_WORM_ENABLED", "1");
   resetSpecCache();
   await ensureClawqlApi();
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
+  await disposeProcessWormHost();
   resetClawqlApiForTests();
   vi.unstubAllEnvs();
   resetSpecCache();
@@ -132,6 +156,76 @@ describe("an outside write on the hosted gateway", () => {
 
     expect(await held(result.executionId!, COMPANY_A)).not.toBeNull();
     expect(await held(result.executionId!, COMPANY_B)).toBeNull();
+  });
+
+  it("is held for its own company when two companies call at the same moment", async () => {
+    auditLogWithWaiting();
+    const calls = Array.from({ length: 60 }, (_, i) => (i % 2 ? COMPANY_B : COMPANY_A));
+
+    const results = await Promise.all(
+      calls.map((company) => agentWrites(company).catch((error: Error) => error.message))
+    );
+
+    expect(received).toEqual([]);
+    expect(results.filter((result) => typeof result === "string")).toEqual([]);
+    for (const [i, result] of (results as Answer[]).entries()) {
+      const other = calls[i] === COMPANY_A ? COMPANY_B : COMPANY_A;
+      expect(result.status).toBe("mandate_required");
+      expect(JSON.stringify(result)).not.toContain(other);
+      expect((await held(result.executionId!, calls[i]!))?.orgId).toBe(calls[i]);
+      expect(await held(result.executionId!, other)).toBeNull();
+    }
+  });
+
+  it("runs once for each company when both use an approval at the same moment", async () => {
+    auditLogWithWaiting();
+    const calls = Array.from({ length: 20 }, (_, i) => (i % 2 ? COMPANY_B : COMPANY_A));
+    const ids: string[] = [];
+    for (const company of calls) {
+      const { executionId } = await agentWrites(company);
+      await decidePendingExecution(executionId!, "approve", {
+        orgId: company,
+        approvedBy: { kind: "operator", id: "approver" },
+      });
+      ids.push(executionId!);
+    }
+
+    const results = await Promise.all(
+      calls.map((company, i) => {
+        const requestContext = { sessionId: "session-1", tenantId: company, orgId: company };
+        return runWithMcpRequestContext(requestContext, () =>
+          getClawqlApi().run(
+            Effect.gen(function* () {
+              const execute = yield* ExecuteService;
+              const { content } = yield* execute.execute({
+                operationId: "createItem",
+                args: { name: "first" },
+                approvedExecutionId: ids[i],
+                tenantId: company,
+                requestContext,
+              });
+              return answer(content);
+            })
+          )
+        );
+      })
+    );
+
+    expect(results.map((result) => result.name)).toEqual(calls.map(() => "first"));
+    expect(received).toHaveLength(calls.length);
+    for (const [i, id] of ids.entries()) {
+      expect((await held(id, calls[i]!))?.status).toBe("completed");
+    }
+  });
+
+  it("does not name either company when they do not match", async () => {
+    const mismatch = await runWithMcpRequestContext({ tenantId: COMPANY_B }, () =>
+      held("any", COMPANY_A).catch((error: Error) => error.message)
+    );
+
+    expect(mismatch).toMatch(/Cross-tenant org_id mismatch/);
+    expect(mismatch).not.toContain(COMPANY_A);
+    expect(mismatch).not.toContain(COMPANY_B);
   });
 
   it("is refused when the session has no company", async () => {
