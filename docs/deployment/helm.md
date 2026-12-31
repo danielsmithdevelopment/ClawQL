@@ -648,11 +648,11 @@ See **[`manifests/charts/clawql-mcp/values.yaml`](../../manifests/charts/clawql-
 On `SIGTERM` or `SIGINT` the gateway:
 
 1. answers **503** to every new request, including the readiness probe on `/healthz`, and ends open MCP event streams, so clients can reconnect to another pod;
-2. lets running requests and gRPC calls finish;
+2. lets running requests, gRPC calls and tool calls finish, also a tool call whose client has already hung up;
 3. saves what waits in memory: audit entries for the remote store, events that are being sent or held back, and pending vault sync;
 4. closes databases and connections, and exits **0**.
 
-`terminationGracePeriodSeconds` (default **30**) sets the time for all of this. The chart passes it to the gateway as `CLAWQL_SHUTDOWN_GRACE_SECONDS`. With 30 seconds, running requests get up to 17 seconds, and the process exits after 25 seconds at the latest. Raise the value when tool calls take longer. The exit code is **1** when something could not be saved or closed in time; the log names it. A second signal exits at once.
+`terminationGracePeriodSeconds` (default **30**) sets the time for all of this. The chart passes it to the gateway as `CLAWQL_SHUTDOWN_GRACE_SECONDS`. With 30 seconds, running requests get up to 17 seconds, and the process exits after 25 seconds at the latest. Raise the value when tool calls take longer. A tool call without a client is waited for after the requests, for up to 15 seconds. The exit code is **1** when a tool call was cut off, or something could not be saved or closed in time; the log names it. A second signal exits at once.
 
 Kubernetes sends the signal and removes the pod from the Service at the same time. New requests that still reach the pod in that moment get the 503 with `Retry-After: 1`.
 

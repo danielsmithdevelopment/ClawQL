@@ -50,12 +50,16 @@ async function gatewayWith(
 /** An API whose one operation answers after `ms`, and the settings that load it. */
 async function slowApi(ms: number) {
   let started = 0;
+  let finished = 0;
   const server: Server = createServer((_req, res) => {
     started += 1;
-    setTimeout(() => {
+    // Not reached when the gateway goes away in the middle of the call.
+    res.once("finish", () => (finished += 1));
+    const answer = setTimeout(() => {
       res.setHeader("content-type", "application/json");
       res.end('{"answer":"finished"}');
     }, ms);
+    res.once("close", () => clearTimeout(answer));
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   cleanups.push(() => {
@@ -75,7 +79,7 @@ async function slowApi(ms: number) {
       },
     })
   );
-  return { env: { CLAWQL_SPEC_PATHS: spec }, started: () => started };
+  return { env: { CLAWQL_SPEC_PATHS: spec }, started: () => started, finished: () => finished };
 }
 
 async function openSession(gateway: GatewayProcess): Promise<Record<string, string>> {
@@ -96,7 +100,11 @@ async function openStream(gateway: GatewayProcess, session: Record<string, strin
   return res;
 }
 
-const callSlow = async (gateway: GatewayProcess, session: Record<string, string>) => {
+const callSlow = async (
+  gateway: GatewayProcess,
+  session: Record<string, string>,
+  signal?: AbortSignal
+) => {
   const res = await gateway.mcp(
     {
       jsonrpc: "2.0",
@@ -104,7 +112,8 @@ const callSlow = async (gateway: GatewayProcess, session: Record<string, string>
       method: "tools/call",
       params: { name: "execute", arguments: { operationId: "getSlow", args: {} } },
     },
-    session
+    session,
+    signal
   );
   return { status: res.status, text: await res.text() };
 };
@@ -182,17 +191,37 @@ describe("gateway stop", () => {
     expect(await exit).toMatchObject({ code: 0 });
   }, 60_000);
 
-  it("stops waiting for a call at the limit, and still closes and exits 0", async () => {
+  it("waits for a running call although its client has hung up", async () => {
+    const api = await slowApi(2_500);
+    const gateway = await gatewayWith(api.env);
+    const session = await openSession(gateway);
+    const client = new AbortController();
+    const hungUp = callSlow(gateway, session, client.signal).catch(() => "hung up");
+    await until(() => api.started() === 1);
+    client.abort();
+    expect(await hungUp).toBe("hung up");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    const exit = await exitAfter(gateway, "SIGTERM", 12_000);
+    expect(exit.code).toBe(0);
+    expect(gateway.log()).toContain("stopping, 0 request(s) running");
+    expect(api.finished()).toBe(1);
+    expect(exit.ms).toBeGreaterThan(1_500);
+  }, 60_000);
+
+  it("stops waiting for a call at the limit, still closes, and exits 1", async () => {
     const api = await slowApi(60_000);
     const gateway = await gatewayWith({ ...api.env, CLAWQL_SHUTDOWN_GRACE_SECONDS: "10" });
     const running = callSlow(gateway, await openSession(gateway)).catch(() => "cut off");
     await until(() => api.started() === 1);
     const exit = await exitAfter(gateway, "SIGTERM", 10_000);
-    expect(exit.code).toBe(0);
+    // Not 0: the call may have been in the middle of a write.
+    expect(exit.code).toBe(1);
     expect(exit.ms).toBeGreaterThan(2_000);
     expect(exit.ms).toBeLessThan(5_000);
     expect(await running).toBe("cut off");
     expect(gateway.log()).toMatch(/1 request.* did not finish/);
+    expect(gateway.log()).toContain("did not finish in time: running tool calls");
     expect(auditEntryTypes(gateway).at(-1)).toBe("WORM_STOPPED");
   }, 60_000);
 

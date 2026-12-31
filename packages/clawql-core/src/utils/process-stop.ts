@@ -144,7 +144,7 @@ export function runProcessStopPhaseEffect(
   return Effect.gen(function* () {
     const tasks = [...registry().tasks].filter((task) => task.phase === phase);
     if (phase === "flush") {
-      tasks.push({ phase, name: "events being sent", run: finishBackgroundWork });
+      tasks.push({ phase, name: "running tool calls and events", run: finishBackgroundWork });
     }
     const incomplete = yield* Effect.forEach(
       tasks,
