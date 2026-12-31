@@ -85,6 +85,17 @@ function tierIsRegulated(env: NodeJS.ProcessEnv): boolean {
   return envTrim(env, "CLAWQL_TIER")?.toLowerCase() === "regulated";
 }
 
+/** Regulated always waits for the remote copy. Elsewhere `CLAWQL_WORM_REMOTE_WAIT=1` turns it on. */
+function waitForRemoteFromEnv(env: NodeJS.ProcessEnv): Effect.Effect<boolean, AuditError> {
+  const raw = envTrim(env, "CLAWQL_WORM_REMOTE_WAIT")?.toLowerCase();
+  const on = raw === "1" || raw === "true" || raw === "yes" || raw === "on";
+  if (!tierIsRegulated(env)) return Effect.succeed(on);
+  if (raw === undefined || on) return Effect.succeed(true);
+  return Effect.fail(
+    new AuditError({ reason: "CLAWQL_TIER=regulated refuses CLAWQL_WORM_REMOTE_WAIT=0" })
+  );
+}
+
 function backendKind(backend: StorageBackend): WormBackendKind {
   if (backend instanceof MemoryBackend) return "memory";
   if (backend instanceof SQLiteBackend) return "sqlite";
@@ -246,10 +257,12 @@ export const createWormTrailConfigFromEnvEffect = (
     ) {
       yield* remote.verifyBucketObjectLockEnabled();
     }
+    const waitForRemote = yield* waitForRemoteFromEnv(env);
     const tee = yield* createWormTeeSignerFromEnvEffect(env);
     const httpPort = parseIntEnv(env, "CLAWQL_WORM_HTTP_PORT");
     const orgCrypto: WormOrgCryptoConfig = {
       env,
+      reuseKeyMs: 30_000,
       ...(options?.orgCrypto ?? {}),
     };
     return {
@@ -257,6 +270,7 @@ export const createWormTrailConfigFromEnvEffect = (
       remote,
       ...(tee ? { tee } : {}),
       orgCrypto,
+      waitForRemote,
       retryMaxAttempts: parseIntEnv(env, "CLAWQL_WORM_RETRY_MAX"),
       retryBackoffMs: parseIntEnv(env, "CLAWQL_WORM_RETRY_BACKOFF_MS"),
       reconcileIntervalMs: parseIntEnv(env, "CLAWQL_WORM_RECONCILE_MS") ?? 2000,

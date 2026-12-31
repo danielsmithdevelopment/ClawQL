@@ -35,9 +35,13 @@ These aren't the same thing solving the same problem twice. The hash chain prote
 
 ## Replication
 
-An entry is written locally and queued for remote replication in the same operation — not written locally and then separately, optionally, sent elsewhere. A background process drains that queue to remote storage. If the remote write is delayed, the entry that produced it is already durable locally (with an outbox record); nothing is lost, and callers are not failed solely because remote is temporarily down.
+An entry is written locally and queued for remote replication in the same operation — not written locally and then separately, optionally, sent elsewhere. A background process drains that queue to remote storage. If the remote write is delayed, the entry that produced it is already durable locally (with an outbox record); callers are not failed solely because remote is temporarily down. If the local store itself is lost before the upload, the entries that were still queued are lost with it.
 
-On restart, the outbox drains and the trail's current position is loaded from durable storage before anything new is accepted. A process that restarted with no memory of where the log left off would risk starting a second, conflicting sequence — this is checked for explicitly rather than assumed away.
+By default a caller does not wait for the remote copy. In the regulated profile, or with `CLAWQL_WORM_REMOTE_WAIT=1`, it waits until the copy is there or the last try has failed.
+
+Operators can see how many entries are queued and since when: in the detailed health answer, in the metrics `clawql_audit_upload_waiting` and `clawql_audit_upload_oldest_seconds`, and through the `ClawQLAuditUploadBehind` alert.
+
+On restart, the trail's current position is loaded from durable storage before anything new is accepted, and the queue left by the previous run is uploaded. A process that restarted with no memory of where the log left off would risk starting a second, conflicting sequence — this is checked for explicitly rather than assumed away.
 
 ---
 
@@ -70,6 +74,6 @@ This matters for exactly the situations where "trust our logs" isn't good enough
 | Log can't be silently altered                     | Hash chain — every entry references the one before it                            |
 | One entry verifiable without the whole log        | Merkle batch root + short inclusion proof                                        |
 | No entry lost between local write and remote copy | Local write and replication outbox in one operation                              |
-| Restart can't fork the sequence                   | Chain position / outbox loaded from durable storage before accepting new entries |
+| Restart can't fork the sequence                   | Chain position loaded from durable storage before accepting new entries |
 | Verifiable without trusting the operator          | Batch roots computed for external anchoring (multi-location publish)             |
 | Works without the rest of ClawQL                  | No dependency on other ClawQL components                                         |

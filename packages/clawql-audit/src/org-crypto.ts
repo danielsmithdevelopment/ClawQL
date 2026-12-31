@@ -119,6 +119,12 @@ export type WormOrgCryptoConfig = {
   readonly env?: NodeJS.ProcessEnv;
   /** Optional custom org-deletion check (in addition to tombstone/job checks). */
   readonly isOrgDeleted?: (orgId: string) => Promise<boolean> | boolean;
+  /**
+   * Use a key again without asking Vault for this long (default 0: ask for every entry).
+   * After a company is deleted, entries can still be encrypted with its old key for this
+   * long; nobody can read them.
+   */
+  readonly reuseKeyMs?: number;
   /** Optional custom check for pre-existing encrypted WORM entries for an org. */
   readonly hasExistingEncryptedEntries?: (orgId: string) => Promise<boolean> | boolean;
 };
@@ -135,6 +141,8 @@ const TOMBSTONE_ENVELOPE_AAD = Buffer.from(TOMBSTONE_ENVELOPE_FORMAT, "utf8");
 const TOMBSTONE_SCRYPT_PARAMS = { N: 16_384, r: 8, p: 1 } as const;
 
 const ramCache = new Map<string, CachedKey>();
+/** When Vault was last asked for a key, whether or not it answered. */
+const lastAskedAtMs = new Map<string, number>();
 let cachedK8sToken:
   | {
       readonly base: string;
@@ -151,6 +159,7 @@ export function setWormOrgCryptoClockForTests(fn: (() => number) | null): void {
 
 export function resetWormOrgCryptoCacheForTests(): void {
   ramCache.clear();
+  lastAskedAtMs.clear();
   cachedK8sToken = undefined;
   clockNowMs = () => Date.now();
 }
@@ -607,7 +616,15 @@ function cachedWithinOutageWindow(orgId: string, env: NodeJS.ProcessEnv): Buffer
   return age >= 0 && age <= WORM_AUDIT_KEY_OUTAGE_CACHE_MAX_MS ? hit.key : null;
 }
 
+/** A key that needs no new request. An unanswered request counts too, so an outage is not waited out per entry. */
+function reusableKey(orgId: string, env: NodeJS.ProcessEnv, reuseKeyMs: number): Buffer | null {
+  const askedAt = lastAskedAtMs.get(cacheKey(orgId, env));
+  if (askedAt === undefined || clockNowMs() - askedAt >= reuseKeyMs) return null;
+  return cachedWithinOutageWindow(orgId, env);
+}
+
 async function readVaultKey(orgId: string, env: NodeJS.ProcessEnv): Promise<Buffer | null> {
+  lastAskedAtMs.set(cacheKey(orgId, env), clockNowMs());
   const res = await vaultFetch(env, vaultDataPath(orgId), { method: "GET" });
   if (res.status === 404) {
     ramCache.delete(cacheKey(orgId, env));
@@ -627,6 +644,7 @@ export function getOrCreateWormOrgAuditKeyEffect(
   options?: {
     readonly isOrgDeleted?: (orgId: string) => Promise<boolean> | boolean;
     readonly hasExistingEncryptedEntries?: (orgId: string) => Promise<boolean> | boolean;
+    readonly reuseKeyMs?: number;
   }
 ): Effect.Effect<Buffer, AuditError> {
   return Effect.tryPromise({
@@ -634,6 +652,8 @@ export function getOrCreateWormOrgAuditKeyEffect(
       if (!env.VAULT_ADDR?.trim()) {
         throw new Error("VAULT_ADDR is required for WORM org encryption");
       }
+      const reusable = reusableKey(orgId, env, options?.reuseKeyMs ?? 0);
+      if (reusable) return reusable;
       try {
         const existing = await readVaultKey(orgId, env);
         if (existing) return existing;
@@ -737,6 +757,7 @@ export function encryptWormMetadataForOrgEffect(input: {
   readonly env?: NodeJS.ProcessEnv;
   readonly isOrgDeleted?: (orgId: string) => Promise<boolean> | boolean;
   readonly hasExistingEncryptedEntries?: (orgId: string) => Promise<boolean> | boolean;
+  readonly reuseKeyMs?: number;
 }): Effect.Effect<Record<string, unknown>, AuditError> {
   return Effect.gen(function* () {
     const safeMeta: Record<string, unknown> = {};
@@ -758,6 +779,7 @@ export function encryptWormMetadataForOrgEffect(input: {
     }
     const key = yield* getOrCreateWormOrgAuditKeyEffect(input.orgId, input.env ?? process.env, {
       isOrgDeleted: input.isOrgDeleted,
+      reuseKeyMs: input.reuseKeyMs,
       hasExistingEncryptedEntries: input.hasExistingEncryptedEntries,
     });
     const envelope = yield* Effect.try({

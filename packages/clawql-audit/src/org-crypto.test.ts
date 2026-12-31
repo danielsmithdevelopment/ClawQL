@@ -7,9 +7,11 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import {
   decryptWormEntryDetailsEffect,
+  getOrCreateWormOrgAuditKeyEffect,
   isWormEntryEncrypted,
   registerWormCryptoAlertHook,
   resetWormOrgCryptoCacheForTests,
+  setWormOrgCryptoClockForTests,
   type WormCryptoCriticalAlert,
 } from "./org-crypto.js";
 import { bootProcessWormFromEnvEffect, resetProcessWormForTests } from "./process-worm.js";
@@ -175,6 +177,42 @@ describe("clawql-audit per-org crypto-shredding (T35-5)", () => {
       expect(tamperCheck.valid).toBe(false);
     } finally {
       await vault.close();
+    }
+  });
+
+  it("asks Vault once in the reuse window, also when Vault stops answering", async () => {
+    let requests = 0;
+    let down = false;
+    const vault = createServer((req, res) => {
+      requests += 1;
+      if (down) return void req.socket.destroy();
+      res.writeHead(200, { "content-type": "application/json" });
+      const key = Buffer.alloc(32, 7).toString("base64");
+      res.end(JSON.stringify({ data: { data: { key }, metadata: { version: 1 } } }));
+    });
+    await new Promise<void>((resolve) => vault.listen(0, "127.0.0.1", resolve));
+    const env = {
+      VAULT_ADDR: `http://127.0.0.1:${(vault.address() as { port: number }).port}`,
+      VAULT_TOKEN: "t",
+    };
+    let now = 1_000_000;
+    setWormOrgCryptoClockForTests(() => now);
+    const ask = (reuseKeyMs?: number) =>
+      Effect.runPromise(getOrCreateWormOrgAuditKeyEffect("acme", env, { reuseKeyMs }));
+    try {
+      for (let i = 0; i < 5; i += 1) await ask(30_000);
+      expect(requests).toBe(1);
+      await ask();
+      expect(requests).toBe(2);
+
+      down = true;
+      now += 31_000;
+      for (let i = 0; i < 5; i += 1) await ask(30_000);
+      expect(requests).toBe(3);
+      now += 11 * 60_000;
+      await expect(ask(30_000)).rejects.toThrow();
+    } finally {
+      vault.close();
     }
   });
 

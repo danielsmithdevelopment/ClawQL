@@ -115,6 +115,18 @@ spec:
             description: One or more audit records failed durable sealing into clawql_audit_chain. Fail-closed approvals are blocking execution until resolved.
             runbook_path: docs/runbooks/database-down.md
             runbook_url: "{{ $runbookBase }}/database-down.md"
+        - alert: ClawQLAuditUploadBehind
+          expr: max(clawql_audit_upload_oldest_seconds) > 300
+          for: 5m
+          labels:
+            severity: warning
+            team: security
+            category: audit
+          annotations:
+            summary: Remote audit copy is behind
+            description: The oldest audit entry has waited more than 5 minutes for its copy in the remote bucket. It is saved locally until then.
+            runbook_path: docs/runbooks/audit-upload-behind.md
+            runbook_url: "{{ $runbookBase }}/audit-upload-behind.md"
         - alert: ClawQLCrossOrgRefusalDetected
           expr: sum(increase(clawql_cross_org_refusals_total[5m])) > 0
           for: 0m

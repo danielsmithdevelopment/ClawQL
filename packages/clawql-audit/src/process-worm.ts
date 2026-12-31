@@ -14,6 +14,7 @@ import {
   type CreateWormTrailConfigOptions,
   type WormBackendStatus,
 } from "./env-config.js";
+import type { WormUploadStatus } from "./replication/dual-ack.js";
 import { PostgresBackend } from "./storage/postgres.js";
 import {
   createWORMAuditTrailEffect,
@@ -89,6 +90,12 @@ export function getProcessWormBackendStatus(): WormBackendStatus | null {
   if (trailConfig) return wormBackendStatusFromConfig(trailConfig);
   return backendStatus;
 }
+
+/** How far the remote copy is behind. Null when there is none, or the trail is not running. */
+export const processWormUploadStatusEffect = (): Effect.Effect<
+  WormUploadStatus | null,
+  AuditError
+> => Effect.suspend(() => trailSvc?.uploadStatus() ?? Effect.succeed(null));
 
 /** Fill sessionId / agentName when callers omit them. */
 export const withProcessWormDefaults = (input: WORMAppendInput): Effect.Effect<WORMAppendInput> =>
