@@ -12,6 +12,7 @@ import { createServer } from "node:http";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { resetPendingSqliteCacheForTests } from "clawql-api";
 import { getOrg } from "clawql-payments";
 import { Effect } from "effect";
 
@@ -27,7 +28,9 @@ import {
   updateRunnerCapabilitiesEffect,
 } from "@/lib/managed/live/runners";
 import { bindAgentChatSessionToRunnerEffect } from "@/lib/managed/live/runner-channel";
+import { waitForDocumentJobDrainForTests } from "@/lib/managed/live/document-jobs";
 import { uploadManagedMemoryFileEffect } from "@/lib/managed/live/memory-upload";
+import { waitForOrgExportJobForTests } from "@/lib/managed/live/org-export";
 import { resolveManagedOrgActor } from "@/lib/managed/org-actor";
 import { resetManagedRateLimitBucketsForTests } from "@/lib/managed/rate-limit";
 import {
@@ -160,7 +163,16 @@ export function routeInventory(): Map<string, string> {
   );
 }
 
-async function hashTree(dir: string): Promise<string> {
+/** A file's text on one line, or its size and hash when it is not short text. */
+function fileValue(bytes: Buffer): string {
+  const text = bytes.toString("utf8");
+  if (bytes.length <= 20_000 && !text.includes("\u0000") && Buffer.from(text).equals(bytes)) {
+    return JSON.stringify(text);
+  }
+  return `${bytes.length} bytes, sha256 ${createHash("sha256").update(bytes).digest("hex")}`;
+}
+
+async function readTree(dir: string): Promise<string> {
   const rows: string[] = [];
   const walk = async (at: string): Promise<void> => {
     const entries = await readdir(at, { withFileTypes: true }).catch(() => []);
@@ -168,13 +180,43 @@ async function hashTree(dir: string): Promise<string> {
       const full = join(at, entry.name);
       if (entry.isDirectory()) await walk(full);
       else {
-        const bytes = await readFile(full).catch(() => Buffer.alloc(0));
-        rows.push(`${relative(dir, full)}:${createHash("sha256").update(bytes).digest("hex")}`);
+        const value = await readFile(full).then(
+          fileValue,
+          (cause: NodeJS.ErrnoException) => `(could not be read: ${cause.code})`
+        );
+        rows.push(`file ${relative(dir, full)}\t${value}`);
       }
     }
   };
   await walk(dir);
   return rows.sort().join("\n");
+}
+
+/** Which stored items differ between two snapshots, each with its old and new value. */
+export function snapshotChanges(before: string, after: string): string[] {
+  const items = (snapshot: string): Map<string, string> =>
+    new Map(
+      snapshot
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => [line.slice(0, line.indexOf("\t")), line.slice(line.indexOf("\t") + 1)])
+    );
+  const old = items(before);
+  const now = items(after);
+  return [...new Set([...old.keys(), ...now.keys()])].flatMap((name) => {
+    const was = old.get(name) ?? "(absent)";
+    const is = now.get(name) ?? "(absent)";
+    if (was === is) return [];
+    let same = 0;
+    while (same < was.length && was[same] === is[same]) same += 1;
+    // Long values are cut to the part around the first difference.
+    const from = Math.max(0, same - 80);
+    const clip = (value: string): string =>
+      (from > 0 ? "…" : "") +
+      value.slice(from, from + 300) +
+      (value.length > from + 300 ? "…" : "");
+    return [`${name}\n      before: ${clip(was)}\n      after:  ${clip(is)}`];
+  });
 }
 
 /** Just enough of Vault's KV v2 API for audit keys and connection secrets. */
@@ -277,8 +319,19 @@ export async function startTwoCompanyWorld(extra: Record<string, string | undefi
     return token;
   }
 
-  /** Waits until work left running by an earlier step has finished writing. */
+  /**
+   * Waits until a company's own work has finished writing, so that a later change cannot be
+   * its doing. Call it after the last thing that company does and before `snapshot`.
+   */
   async function settled(orgId: string): Promise<void> {
+    // The approvals store closes this company's SQLite file when another company's is opened,
+    // and closing it folds the write-ahead log into the main file.
+    resetPendingSqliteCacheForTests();
+    // An export or a document can pause for longer than the gap between two snapshots, so
+    // wait for the job itself. An export saves its id before the request that starts it returns.
+    const exportIds = (await snapshot(orgId)).match(/\bexp_[0-9a-z]+_[0-9a-f]{12}\b/g) ?? [];
+    await Promise.all([...new Set(exportIds)].map(waitForOrgExportJobForTests));
+    await waitForDocumentJobDrainForTests(orgId);
     for (let last = "", now = "."; last !== now;) {
       last = now;
       await new Promise((resolve) => setTimeout(resolve, 40));
@@ -376,9 +429,16 @@ export async function startTwoCompanyWorld(extra: Record<string, string | undefi
     return { status: res.status, text, json, headers: res.headers };
   }
 
-  /** Everything stored for one company: its folder and its company record. */
+  /**
+   * Everything stored for one company: its folder, its rows and its company record.
+   * One item per line, for `snapshotChanges`.
+   */
   async function snapshot(orgId: string): Promise<string> {
-    return `${await hashTree(join(home, "orgs", orgId))}\n${await orgStateRowsText(orgId)}\n${JSON.stringify(await getOrg(orgId))}`;
+    return [
+      await readTree(join(home, "orgs", orgId)),
+      await orgStateRowsText(orgId),
+      `company record\t${JSON.stringify(await getOrg(orgId))}`,
+    ].join("\n");
   }
 
   async function seedThread(
