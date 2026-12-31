@@ -32,6 +32,7 @@ export type ManagedHomeBundle = {
 let inflight: Promise<ManagedHomeBundle> | null = null;
 let resolved: ManagedHomeBundle | null = null;
 let startedAt = 0;
+let shownOnHome = false;
 
 export function isManagedHomePath(path: string): boolean {
   const pathname = path.split("?")[0]?.split("#")[0] || "/";
@@ -66,9 +67,10 @@ export function loadManagedHome(): Promise<ManagedHomeBundle> {
 }
 
 export function prefetchManagedHome(): Promise<ManagedHomeBundle> {
-  if (inflight && Date.now() - startedAt < PREFETCH_TTL_MS) return inflight;
+  if (inflight && !shownOnHome && Date.now() - startedAt < PREFETCH_TTL_MS) return inflight;
   startedAt = Date.now();
   resolved = null;
+  shownOnHome = false;
   inflight = loadManagedHome().then((bundle) => {
     resolved = bundle;
     return bundle;
@@ -76,9 +78,20 @@ export function prefetchManagedHome(): Promise<ManagedHomeBundle> {
   return inflight;
 }
 
+/** Sign-in data ready for Home's first paint. Null once Home has used it. */
 export function readResolvedManagedHome(): ManagedHomeBundle | null {
-  if (!resolved || Date.now() - startedAt >= PREFETCH_TTL_MS) return null;
+  if (shownOnHome || !resolved || Date.now() - startedAt >= PREFETCH_TTL_MS) return null;
   return resolved;
+}
+
+/**
+ * Hand the sign-in data to Home, once. Later visits load again, so a first-run step the
+ * person just finished shows as done.
+ */
+export function takeManagedHomePrefetch(): Promise<ManagedHomeBundle> | null {
+  const pending = shownOnHome ? null : peekManagedHomePrefetch();
+  shownOnHome = true;
+  return pending;
 }
 
 export function peekManagedHomePrefetch(): Promise<ManagedHomeBundle> | null {
@@ -101,4 +114,5 @@ export function resetManagedHomePrefetchForTests(): void {
   inflight = null;
   resolved = null;
   startedAt = 0;
+  shownOnHome = false;
 }

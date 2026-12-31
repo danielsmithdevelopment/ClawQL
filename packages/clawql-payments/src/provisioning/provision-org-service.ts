@@ -11,6 +11,7 @@ import {
   IssuedApiKeyStoreService,
   type ApiKeyStoreError,
 } from "clawql-auth";
+import { bindSupabaseOrgMembershipEffect } from "clawql-supabase";
 import { Context, Data, Effect, Layer } from "effect";
 import { buildOrgMemberAddedEntry, buildOrgProvisionedEntry } from "../audit/events.js";
 import { resolveIssuedApiKeysPath } from "../config/paths.js";
@@ -128,6 +129,50 @@ function mapOrgCreditsError(cause: OrgCreditsError, fallback: string): Provision
   });
 }
 
+/**
+ * Let the buyer into the console: it reads the organization from their Supabase account.
+ * A failure fails provisioning, so the caller knows to send the finished checkout again.
+ */
+function bindBuyerToOrgEffect(
+  input: ProvisionOrgInput,
+  org: OrgRecord,
+  options: { readonly newOrg: boolean },
+  env: NodeJS.ProcessEnv
+): Effect.Effect<void, ProvisionOrgError> {
+  return Effect.gen(function* () {
+    const supabaseUserId = input.supabaseSubject?.trim();
+    if (!supabaseUserId) return;
+    const result = yield* bindSupabaseOrgMembershipEffect(
+      {
+        supabaseUserId,
+        orgId: org.orgId,
+        orgName: org.displayName ?? input.orgName,
+        role: "Billing admin",
+        planLabel: `${input.planId} plan`,
+        onlyWhenUnbound: !options.newOrg,
+      },
+      env
+    ).pipe(
+      Effect.mapError(
+        (cause) =>
+          new ProvisionOrgError({
+            reason: `Organization ${org.orgId} was created, but its owner was not linked to it: ${cause.reason}`,
+            cause,
+          })
+      )
+    );
+    if (result === "not_configured" || result === "no_such_user") {
+      yield* Effect.logError(
+        `[provisioning] The owner of ${org.orgId} cannot open the console: ${
+          result === "not_configured"
+            ? "CLAWQL_SUPABASE_URL and CLAWQL_SUPABASE_SERVICE_ROLE_KEY are not set here"
+            : "their Supabase account no longer exists"
+        }`
+      );
+    }
+  });
+}
+
 export function provisionOrgLiveLayer(
   env: NodeJS.ProcessEnv = process.env
 ): Layer.Layer<
@@ -192,6 +237,7 @@ export function provisionOrgLiveLayer(
                 )
               );
             if (prior) {
+              yield* bindBuyerToOrgEffect(input, prior, { newOrg: false }, runEnv);
               return {
                 orgId: prior.orgId,
                 poolTenantId: prior.poolTenantId || poolTenantIdForOrg(prior.orgId),
@@ -377,6 +423,8 @@ export function provisionOrgLiveLayer(
                 .pipe(Effect.catch(() => Effect.void));
             }
           }
+
+          yield* bindBuyerToOrgEffect(input, org, { newOrg: !existing }, runEnv);
 
           return {
             orgId: org.orgId,
