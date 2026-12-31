@@ -90,7 +90,10 @@ export declare function breakAuditLog(log: AuditLogTarget): Promise<() => Promis
  * second server stuck halfway through one would. Returns the release.
  */
 export declare function holdAuditAppendLock(log: AuditLogTarget): Promise<() => Promise<void>>;
-/** Postgres rows of one company's long-lived stores. Empty in file mode. */
+/**
+ * Postgres rows of one company's long-lived stores, one per line: table and key, a tab,
+ * then the value as JSON. Empty in file mode.
+ */
 export declare function orgStateRowsText(orgId: string, env?: Env): Promise<string>;
 /**
  * Every Postgres state row and audit record of a home, as if each were a file there.
