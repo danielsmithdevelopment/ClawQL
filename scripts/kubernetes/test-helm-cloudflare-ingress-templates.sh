@@ -12,6 +12,9 @@ SELF_HOSTED=(-f "${CHART}/values-lint.yaml" --set ingress.enabled=true
 HOSTED=(-f "${CHART}/values-lint.yaml" -f "${CHART}/values-managed-production.yaml"
   -f "${CHART}/ci/values-dashboard-managed.yaml" --set kyverno.imageSignaturePolicy.enabled=false
   --set ingress.enabled=true --set ingress.className=nginx --set dashboard.ingress.enabled=true)
+TLS=(--set 'ingress.tls[0].secretName=tls,ingress.tls[0].hosts[0]=a.test'
+  --set 'dashboard.ingress.tls[0].secretName=tls,dashboard.ingress.tls[0].hosts[0]=a.test')
+PULL="dashboard.managed.cloudflareIngress.originPull"
 ON="dashboard.managed.cloudflareIngress.allowlist=true"
 
 fail() {
@@ -46,6 +49,26 @@ expect_count 2 "whitelist-source-range: ${allowed}" "${HOSTED[@]}" --set "${ON}"
 expect_count 1 'proxy-read-timeout: "180"' "${HOSTED[@]}" --set "${ON}" \
   --set-string 'dashboard.ingress.annotations.nginx\.ingress\.kubernetes\.io/proxy-read-timeout=180'
 
+expect_count 0 auth-tls "${HOSTED[@]}" --set "${ON}"
+ENFORCE=("${HOSTED[@]}" "${TLS[@]}" --set "${PULL}.caSecret=origin-ca,${PULL}.mode=enforce")
+expect_count 2 "auth-tls-secret: clawql/origin-ca" "${ENFORCE[@]}"
+expect_count 2 'auth-tls-verify-client: "on"' "${ENFORCE[@]}"
+# Over plain HTTP nobody shows a certificate.
+expect_count 2 'force-ssl-redirect: "true"' "${ENFORCE[@]}"
+expect_count 0 whitelist-source-range "${ENFORCE[@]}"
+expect_count 2 "auth-tls-secret: other/ca" "${ENFORCE[@]}" --set "${PULL}.caSecret=other/ca"
+expect_count 2 "auth-tls-verify-client: optional_no_ca" "${ENFORCE[@]}" --set "${PULL}.mode=check"
+expect_count 2 "auth-tls-secret: clawql/origin-ca" "${ENFORCE[@]}" --set "${ON}"
+expect_count 2 "whitelist-source-range: ${allowed}" "${ENFORCE[@]}" --set "${ON}"
+
+expect_error "needs caSecret, and mode" "${ENFORCE[@]}" --set "${PULL}.mode="
+expect_error "needs caSecret, and mode" "${ENFORCE[@]}" --set "${PULL}.mode=on"
+expect_error "needs caSecret, and mode" "${ENFORCE[@]}" --set "${PULL}.caSecret="
+expect_error "needs ingress.tls" "${HOSTED[@]}" --set "${PULL}.caSecret=origin-ca,${PULL}.mode=enforce"
+expect_error "needs dashboard.managed.enabled=true" "${SELF_HOSTED[@]}" "${TLS[@]}" \
+  --set "${PULL}.caSecret=origin-ca,${PULL}.mode=enforce" --set ingress.className=nginx
+expect_error "remove it from the ingress annotations" "${ENFORCE[@]}" \
+  --set-string 'ingress.annotations.nginx\.ingress\.kubernetes\.io/force-ssl-redirect=false'
 expect_error "needs dashboard.managed.enabled=true" "${SELF_HOSTED[@]}" --set "${ON}"
 expect_error "only works with ingress-nginx" "${HOSTED[@]}" --set "${ON}" --set ingress.className=alb
 expect_error "only works with ingress-nginx" "${HOSTED[@]}" --set "${ON}" --set ingress.className=
