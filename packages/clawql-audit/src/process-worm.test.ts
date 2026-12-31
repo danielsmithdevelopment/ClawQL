@@ -10,7 +10,6 @@ import {
   getProcessWormService,
   processWormBootState,
   resetProcessWormForTests,
-  setProcessWormCompany,
 } from "./process-worm.js";
 import {
   appendPaymentEventToWormEffect,
@@ -74,10 +73,9 @@ describe("process WORM in a host", () => {
     expect(copy.getProcessWormService()).toBe(getProcessWormService());
   });
 
-  it("adds the company of the request, unless the entry names one", async () => {
+  it("keeps the company an entry names, and gives an entry without one no other", async () => {
     await start();
-    setProcessWormCompany(() => "org-request");
-    expect((await append())?.metadata?.orgId).toBe("org-request");
+    expect((await append())?.metadata).not.toHaveProperty("orgId");
     expect((await append({ orgId: "org-entry" }))?.metadata?.orgId).toBe("org-entry");
   });
 

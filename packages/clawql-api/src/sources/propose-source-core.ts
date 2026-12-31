@@ -64,6 +64,8 @@ export type ProposeSourceParams = {
   readonly sampleLimit?: number;
   /** Required when parking (`dryRun: false`). MCP uses `agent:`; CLI uses `operator:`. */
   readonly proposedBy?: SourceProposalPrincipal;
+  /** Read from the request when the proposal started. */
+  readonly orgId?: string;
 };
 
 export type ApproveSourceParams = {
@@ -73,6 +75,8 @@ export type ApproveSourceParams = {
   readonly resetSpecCache?: () => void;
   /** Operator principal. Agent principals are rejected. */
   readonly approvedBy: SourceProposalPrincipal;
+  /** The company this decision belongs to, read when the decision started. */
+  readonly orgId?: string;
 };
 
 function summarizeRisk(ops: readonly Operation[]): SourceRiskSummary {
@@ -241,6 +245,7 @@ export function proposeSourceEffect(
       timestamp: createdAt,
       sessionId: sessionId(),
       metadata: {
+        ...(params.orgId ? { orgId: params.orgId } : {}),
         kind: "sources_propose",
         proposalId,
         sourceId: entry.id,
@@ -289,6 +294,7 @@ type CommitApprovedSourceCtx = {
   readonly approvedByFormatted: string;
   readonly decidedAt: string;
   readonly resetSpecCache?: () => void;
+  readonly orgId?: string;
 };
 
 /**
@@ -325,6 +331,7 @@ export function commitApprovedSourceEffect<A, P>(
         timestamp: ctx.decidedAt,
         sessionId: sessionId(),
         metadata: {
+          ...(ctx.orgId ? { orgId: ctx.orgId } : {}),
           kind: "sources_propose",
           proposalId: existing.proposalId,
           sourceId: existing.entry.id,
@@ -359,6 +366,7 @@ export function commitApprovedSourceEffect<A, P>(
       timestamp: ctx.decidedAt,
       sessionId: sessionId(),
       metadata: {
+        ...(ctx.orgId ? { orgId: ctx.orgId } : {}),
         kind: "sources_propose",
         proposalId: existing.proposalId,
         sourceId: existing.entry.id,
@@ -449,6 +457,7 @@ export function approveSourceEffect(
             approvedByFormatted,
             decidedAt,
             resetSpecCache: params.resetSpecCache,
+            orgId: params.orgId,
           });
         })
     );

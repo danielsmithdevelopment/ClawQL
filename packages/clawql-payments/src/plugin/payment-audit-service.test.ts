@@ -187,4 +187,18 @@ describe("copy of payment entries in WORM", () => {
     expect(rows[0]!.metadata).not.toHaveProperty("payload");
     expect(rows[0]!.metadata).not.toHaveProperty("orgId");
   });
+
+  it("keeps the company a payment entry names", async () => {
+    const entry = buildX402PaymentReceivedEntry({
+      tenantId: "t1",
+      amountUsdc: 1,
+      resource: "tool:search",
+      orgId: "org-pay",
+      correlationId: "pay-1",
+    });
+    const { result, rows } = await appendWith(entry, { CLAWQL_PAYMENTS_AUDIT_STORE: "memory" });
+    expect(Result.isSuccess(result)).toBe(true);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.metadata?.orgId).toBe("org-pay");
+  });
 });

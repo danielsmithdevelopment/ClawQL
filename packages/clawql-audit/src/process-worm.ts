@@ -69,8 +69,6 @@ type ProcessWormState = {
   notRunningPrintedAt: number;
   /** A failed start is being tried again. */
   retrying: boolean;
-  /** The company of the current request, when the entry does not name one. */
-  companyOfRequest: (() => string | undefined) | null;
 };
 
 /**
@@ -91,7 +89,6 @@ const state: ProcessWormState = ((
   appendFailureCount: 0,
   notRunningPrintedAt: Number.NEGATIVE_INFINITY,
   retrying: false,
-  companyOfRequest: null,
 });
 
 const NOT_RUNNING_MESSAGE_EVERY_MS = 60_000;
@@ -104,11 +101,6 @@ function countNotRunning(type: string): void {
   process.stderr.write(
     `[clawql-audit] ${type} was not saved: WORM is on, but its trail is not running in this process (${state.bootState})\n`
   );
-}
-
-/** Hosts tell the trail how to find the company of the current request. */
-export function setProcessWormCompany(find: (() => string | undefined) | null): void {
-  state.companyOfRequest = find;
 }
 
 export function getProcessWormAppendFailureCount(): number {
@@ -147,13 +139,13 @@ export const processWormUploadStatusEffect = (): Effect.Effect<
 > => Effect.suspend(() => state.trailSvc?.uploadStatus() ?? Effect.succeed(null));
 
 /**
- * Hosted WORM refuses fields that can be personal when there is no company, because there is no
- * key to encrypt them. Such an entry is saved without those fields, and marked.
+ * An entry keeps the company it already names. The trail does not look up a request at save
+ * time: after a wait, that request can belong to another company. Hosted WORM refuses fields
+ * that can be personal when there is no company, because there is no key to encrypt them.
+ * Such an entry is saved without those fields, and marked.
  */
 function withCompany(metadata: WORMAppendInput["metadata"]): WORMAppendInput["metadata"] {
   if (typeof metadata?.orgId === "string" && metadata.orgId) return metadata;
-  const orgId = state.companyOfRequest?.()?.trim();
-  if (orgId) return { ...metadata, orgId };
   if (!isHostedMultiTenantWormMode(process.env) || !hasSensitiveWormMetadata(metadata)) {
     return metadata;
   }
@@ -161,7 +153,7 @@ function withCompany(metadata: WORMAppendInput["metadata"]): WORMAppendInput["me
   return { ...Object.fromEntries(open), category: "no_company" };
 }
 
-/** Fill sessionId / agentName and the company when callers omit them. */
+/** Fill sessionId / agentName when callers omit them. A missing company stays missing. */
 export const withProcessWormDefaults = (input: WORMAppendInput): Effect.Effect<WORMAppendInput> =>
   Effect.sync(() => ({
     ...input,
@@ -365,7 +357,6 @@ export const stopProcessWormEffect = (): Effect.Effect<void> =>
     state.trailConfig = null;
     state.backendStatus = null;
     state.bootState = "idle";
-    state.companyOfRequest = null;
     if (svc) {
       yield* svc.stop().pipe(Effect.catch(() => Effect.void));
     }

@@ -6,11 +6,7 @@
  */
 
 import { isWormEnabled, isWormRequired } from "clawql-audit/enabled";
-import {
-  createConsoleAuditEncryptedEntriesChecker,
-  getMcpRequestContext,
-  readableErrorText,
-} from "clawql-core";
+import { createConsoleAuditEncryptedEntriesChecker, readableErrorText } from "clawql-core";
 import { Effect, Result } from "effect";
 import { loadClawqlAuditEffect, type ClawqlAuditModule } from "./clawql-audit-lazy.js";
 
@@ -73,10 +69,6 @@ export const bootHostWormEffect = (
       },
     };
     const start = yield* audit.bootProcessWormFromEnvEffect(env, options).pipe(Effect.result);
-    audit.setProcessWormCompany(() => {
-      const context = getMcpRequestContext();
-      return context?.orgId?.trim() || context?.tenantId;
-    });
     if (Result.isFailure(start)) {
       const code = audit.databaseUnreachableCode(start.failure);
       if (!code || isRegulated(env) || isWormRequired(env)) {

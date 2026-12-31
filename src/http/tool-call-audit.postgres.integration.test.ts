@@ -19,6 +19,7 @@ import {
   tryConsumeApprovedMandate,
 } from "clawql-api";
 import { createIssuedApiKeyStore } from "clawql-auth";
+import { decryptWormEntryDetailsEffect, getProcessWormService, type WORMEntry } from "clawql-audit";
 import {
   decryptAuditDetails,
   loadPostgresAuditChainRecords,
@@ -355,4 +356,48 @@ describe.skipIf(!stateDatabaseUrl())("audit of hosted tool calls", { timeout: 90
       ]);
     }
   );
+
+  it("keeps each company's program entries under that company when both run at once", async () => {
+    process.env.CLAWQL_ENABLE_PROGRAMS = "1";
+    const url = await startGateway();
+    const a = await connect(url, (await issueKey(org, "dana@example.test", ["*"])).secret);
+    const b = await connect(url, (await issueKey(other, "eve@example.test", ["*"])).secret);
+    const plan = JSON.stringify({
+      v: 1,
+      mode: "sequential",
+      calls: [
+        { tool: "sleep", durationMs: 80 },
+        { tool: "execute", operationId: "listPets", args: {} },
+      ],
+    });
+    const run = async (call: (name: string, args: Record<string, unknown>) => Promise<string>) => {
+      const text = await call("execute_program", { source: plan });
+      const body = JSON.parse(text) as { ok?: boolean; programId?: string };
+      expect(body.ok, text).toBe(true);
+      expect(body.programId).toMatch(/^prog_/);
+      return body.programId!;
+    };
+    const [idsA, idsB] = await Promise.all([
+      Promise.all(Array.from({ length: 6 }, () => run(a))),
+      Promise.all(Array.from({ length: 6 }, () => run(b))),
+    ]);
+    const rows = (await Effect.runPromise(
+      getProcessWormService()!.query({})
+    )) as readonly WORMEntry[];
+    const programRows = rows.filter((entry) => entry.metadata?.source === "execute_program");
+    expect(programRows.length).toBeGreaterThan(0);
+    const opened = await Promise.all(
+      programRows.map(async (entry) => {
+        const hidden = await Effect.runPromise(decryptWormEntryDetailsEffect(entry));
+        return {
+          orgId: entry.metadata?.orgId,
+          programId: (hidden?.programId ?? entry.metadata?.programId) as string | undefined,
+        };
+      })
+    );
+    const companyOf = (programId: string) =>
+      new Set(opened.filter((entry) => entry.programId === programId).map((entry) => entry.orgId));
+    for (const programId of idsA) expect([...companyOf(programId)]).toEqual([org]);
+    for (const programId of idsB) expect([...companyOf(programId)]).toEqual([other]);
+  });
 });
