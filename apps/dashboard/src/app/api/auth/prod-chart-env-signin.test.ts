@@ -112,7 +112,8 @@ function fakeJwt(sub = "user-prod-signin", expOffsetSec = 3600): string {
   return `${header}.${payload}.sig`;
 }
 
-describe("production Helm chart rendered env -> startup + sign-in", () => {
+// It runs Helm and three sign-in flows: about 3 s in CI, and over 5 s on a slow machine.
+describe("production Helm chart rendered env -> startup + sign-in", { timeout: 60_000 }, () => {
   const originalEnv = { ...process.env };
   const originalFetch = globalThis.fetch;
 

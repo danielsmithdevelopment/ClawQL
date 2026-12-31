@@ -29,6 +29,7 @@ import {
   ALPHA_BODY,
   ORG_A,
   PEOPLE,
+  snapshotChanges,
   startTwoCompanyWorld,
   type PersonKey,
   type RouteRequest,
@@ -358,7 +359,7 @@ describe("T36 — member and former admin on every admin route", { timeout: 60_0
         const before = await w.snapshot(ORG_A);
         const res = await w.call(route, as, spec);
         expect([as, res.status], res.text).toEqual([as, 403]);
-        expect(await w.snapshot(ORG_A)).toBe(before);
+        expect(snapshotChanges(before, await w.snapshot(ORG_A))).toEqual([]);
       }
       const admin = await w.call(route, "a.admin", spec);
       expect([401, 403], admin.text).not.toContain(admin.status);
