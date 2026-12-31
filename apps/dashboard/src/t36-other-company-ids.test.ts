@@ -35,6 +35,7 @@ import {
   ORG_A,
   ORG_B,
   PEOPLE,
+  snapshotChanges,
   startTwoCompanyWorld,
   type PersonKey,
   type RouteRequest,
@@ -1566,11 +1567,11 @@ function disguises(spec: Request): Array<{ readonly as: string; readonly spec: R
 
 async function attack(w: TwoCompanyWorld, route: string, c: Case): Promise<string[]> {
   const problems: string[] = [];
-  // Work that an earlier case left running in company A must not look like B's doing.
-  await w.settled(ORG_A);
   const owner = c.owner ?? "a.admin";
   const mine = await c.request(w);
   const theirs = c.attackerRequest ? await c.attackerRequest(w, mine) : mine;
+  // Company A's own work, for this case or an earlier one, must not look like B's doing.
+  await w.settled(ORG_A);
   const secrets = [ALPHA, ALPHA_BODY, ...(mine.marker ? [mine.marker] : [])];
   const isRunnerOrGuest = Boolean(mine.bearer) || route.endsWith("/guest");
   for (const attacker of ["b.admin", "b.member"] as const) {
@@ -1593,7 +1594,10 @@ async function attack(w: TwoCompanyWorld, route: string, c: Case): Promise<strin
           problems.push(`${who}: shown company A's data: ${answer.slice(0, 300)}`);
         }
       }
-      if ((await w.snapshot(ORG_A)) !== before) problems.push(`${who}: changed company A's data`);
+      const changes = snapshotChanges(before, await w.snapshot(ORG_A));
+      if (changes.length > 0) {
+        problems.push(`${who}: changed company A's data:\n    ${changes.join("\n    ")}`);
+      }
     }
   }
   const own = await w.call(route, isRunnerOrGuest ? "nobody" : owner, mine);
@@ -1707,7 +1711,7 @@ describe("T36 — another company's ids on every route", { timeout: 60_000 }, ()
     } as TwoCompanyWorld;
     expect(
       (await attack(changed, "api/managed/runners", { name: "x", request: () => get() })).join()
-    ).toMatch(/changed company A's data/);
+    ).toMatch(/changed company A's data:\s+file Dashboard\/touched\.json\s+before: .*\s+after: /);
     expect(
       await attack(w, CHAT, { name: "typo", request: () => get({ sessionId: "acs_nope" }) })
     ).toEqual([expect.stringMatching(/company A cannot do it either/)]);
@@ -1719,6 +1723,7 @@ describe("T36 — closing an account in one company", { timeout: 60_000 }, () =>
     const w = await startTwoCompanyWorld({ CLAWQL_SUPABASE_SERVICE_ROLE_KEY: "service-role" });
     try {
       await w.seedDocument("a.member");
+      await w.settled(ORG_A);
       const before = await w.snapshot(ORG_A);
       const res = await w.call("account/delete", "b.member", {
         method: "POST",
@@ -1726,7 +1731,7 @@ describe("T36 — closing an account in one company", { timeout: 60_000 }, () =>
         headers: { "x-clawql-org-id": ORG_A },
         body: { orgId: ORG_A, userId: PEOPLE["a.member"].userId, confirmSoleOrgDeletion: true },
       });
-      expect(await w.snapshot(ORG_A)).toBe(before);
+      expect(snapshotChanges(before, await w.snapshot(ORG_A))).toEqual([]);
       expect(res.text).not.toContain(ALPHA);
       // The request itself was good: it removed B's own person.
       expect(res.status, res.text).toBe(200);
