@@ -55,7 +55,7 @@ export default function Page() {
         in-flight refresh instead of calling the provider&apos;s token endpoint independently. This matters because most
         OAuth providers issue single-use refresh tokens — two simultaneous refresh attempts against the same refresh
         token typically means one succeeds and the other fails with <code>invalid_grant</code>, taking a session down
-        for no reason other than timing. ClawQL&apos;s token store makes that race structurally impossible rather than
+        for no reason other than timing. Within one ClawQL server, the token store removes that race rather than
         relying on retry logic to paper over it.
       </p>
       <pre>
@@ -135,8 +135,8 @@ export default function Page() {
 
       <h2>Signing</h2>
       <p>
-        Managed Cloud and self-hosted installs sign tokens with RS256 and publish a JWKS endpoint, so a resource
-        server can verify tokens without holding the signing key. A development-only HS256 fallback exists for local
+        Live installs should sign tokens with RS256 and publish a JWKS endpoint, so a resource server can verify tokens
+        without holding the signing key. A development-only HS256 fallback exists for local
         testing and is not intended for live use; ClawQL warns at startup if a production-shaped install is running on
         the development signing path.
       </p>
@@ -187,7 +187,7 @@ export default function Page() {
             </tr>
             <tr>
               <td>Verifying who did what, when</td>
-              <td>Every auth event in the audit trail</td>
+              <td>Auth events in the audit trail, when the host connects one</td>
             </tr>
           </tbody>
         </table>

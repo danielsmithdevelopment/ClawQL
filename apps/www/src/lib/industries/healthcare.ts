@@ -9,7 +9,7 @@ export const healthcareIndustry: Industry = {
   packageName: 'clawql-healthcare',
   status: 'planned',
   overview:
-    'Health systems and digital health vendors juggle unstructured clinical PDFs, HL7 v2 feeds, FHIR R4 bundles, and imaging studies — often with separate OCR pipelines, manual de-identification, and brittle point-to-point integrations. clawql-healthcare (modularization v2.1) registers domain tools — fhir_parse, hl7_extract, dicom_analyze, ehr_structure, deidentify, medical_image_analyze, clinical_note_structure — on the same Agentic Gateway as search, execute, memory, and audit. PHI never enters vault notes or Onyx indexes without passing Stirling redaction in run_idp_pipeline; hitl_enqueue_label_studio routes ambiguous coding or medication extractions to clinical reviewers before downstream persistence.',
+    'Health systems and digital health vendors juggle unstructured clinical PDFs, HL7 v2 feeds, FHIR R4 bundles, and imaging studies — often with separate OCR pipelines, manual de-identification, and brittle point-to-point integrations. clawql-healthcare (modularization v2.1) will register domain tools — fhir_parse, hl7_extract, dicom_analyze, ehr_structure, deidentify, medical_image_analyze, clinical_note_structure — on the same Agentic Gateway as search, execute, memory, and audit. The plan is to redact PHI before anything reaches vault notes or Onyx indexes. Today the Stirling redaction step in run_idp_pipeline is optional and off by default, so do not send PHI through the pipeline without your own review.',
   painPoints: [
     {
       title: 'PHI in agent prompts and vault notes',

@@ -17,11 +17,10 @@ export default function Page() {
       headline="Audit Trail"
       subheadline={
         <p>
-          Every consequential action ClawQL takes — a tool call, an authentication event, a scope denial, a document
-          extraction, a payment, a model inference — is written to an append-only audit trail before that action is
-          considered complete. This is not a logging feature added for compliance checkboxes. It&apos;s the mechanism
-          that makes every other claim ClawQL makes about an agent&apos;s behavior checkable after the fact, rather than
-          merely asserted at the time.
+          Actions that go through the ClawQL gateway — tool calls, scope denials, human decisions — are written to an
+          append-only audit trail, so you can check after the fact what an agent did. In the regulated profile, a failed
+          audit write fails the call. In other profiles the write is best effort: an action can finish even if its audit
+          record could not be saved.
         </p>
       }
     >
@@ -43,17 +42,17 @@ export default function Page() {
 
       <h2>What gets recorded</h2>
       <p>
-        Anything with a consequence gets an entry: which tool was called, with what arguments, by which session, at what
+        A recorded action shows which tool was called, with what arguments, by which session, at what
         time, and what happened as a result. This includes actions that don&apos;t involve a model call at all — a
-        scheduled job firing, a file write, a credential refresh, a scope enforcement decision blocking a request. If an
-        action changed something or was denied, it&apos;s in the trail.
+        scheduled job firing, a file write, a credential refresh, a scope enforcement decision blocking a request. Actions that bypass the gateway are not
+        recorded.
       </p>
       <p>
         Entries carry enough context to answer, after the fact: what was this session authorized to do, what did it
         actually do, and did those match.
       </p>
 
-      <h2>How integrity is guaranteed</h2>
+      <h2>How integrity is checked</h2>
       <p>
         Two distinct mechanisms are used here, deliberately kept separate because they prove two different things.
       </p>
@@ -61,7 +60,9 @@ export default function Page() {
         <strong>A hash chain proves the log itself hasn&apos;t been tampered with.</strong> Every entry embeds the hash
         of the entry before it. If any entry is altered, deleted, or reordered after the fact, recomputing the chain from
         any earlier known-good point immediately reveals it. This is what makes the trail append-only in practice, not
-        just by policy — modifying history breaks verifiably.
+        just by policy — modifying history breaks verifiably. The chain
+        makes changes evident; it does not prevent them. Someone who controls the host can still delete the whole local
+        trail, which is why a remote write-once copy matters.
       </p>
       <p>
         <strong>

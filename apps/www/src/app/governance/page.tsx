@@ -12,7 +12,7 @@ const SECURE_DEFAULTS = `${GH}/blob/main/docs/security/secure-defaults.md`
 export const metadata = pageMetadata({
   title: 'Governance',
   description:
-    'Rules your agents cannot rewrite: ClawQL can govern tool calls outside the agent — classify, check, approve, inject credentials, execute, label, and audit. Panguard ATR fail-closed enforcement is opt-in in self-hosted 8.0; forced under the regulated profile.',
+    'Rules your agents cannot rewrite: ClawQL can govern tool calls outside the agent — classify, check, approve, inject credentials, execute, label, and audit. Panguard ATR fail-closed enforcement is opt-in in the upcoming self-hosted 8.0 release; forced under the regulated profile.',
   path: '/governance',
 })
 
@@ -23,8 +23,7 @@ export default function Page() {
       headline="Governance"
       subheadline={
         <p>
-          Rules your agents can&apos;t rewrite — when enforcement is enabled. Panguard ATR fail-closed is opt-in in
-          self-hosted 8.0 (<code>CLAWQL_PANGUARD_PROXY_PLUGIN=1</code>) and forced under{' '}
+          Rules your agents can&apos;t rewrite — when enforcement is enabled. Panguard ATR fail-closed is opt-in in the upcoming self-hosted 8.0 release (<code>CLAWQL_PANGUARD_PROXY_PLUGIN=1</code>) and forced under{' '}
           <code>CLAWQL_TIER=regulated</code>.
         </p>
       }

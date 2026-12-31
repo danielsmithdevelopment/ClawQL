@@ -16,6 +16,8 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
+import { PUBLISHED_VERSION } from './published-version.mjs'
+
 /** @param {string} body Exact inline script text (UTF-8). */
 export function cspSha256Token(body) {
   const digest = crypto.createHash('sha256').update(body, 'utf8').digest('base64')
@@ -34,7 +36,7 @@ export function wwwJsonLdScriptBodies(origin) {
   const site = {
     name: 'ClawQL',
     description:
-      'ClawQL is agentic infrastructure for production work in regulated industries. Autonomous event-driven agents, structured institutional knowledge recall, optional hardware attestation (clawql-tee; software-simulated today, hardware adapters planned), and a hash-chained WORM audit trail on every action (local trail on by default; remote durable copies default on Cloud paid tiers and the regulated profile). Apache 2.0.',
+      'ClawQL is agentic infrastructure for production work in regulated industries. Autonomous event-driven agents, structured institutional knowledge recall, optional hardware attestation (clawql-tee; software-simulated today, hardware adapters planned), and a hash-chained audit trail for actions that go through the gateway. Apache 2.0.',
     urls: {
       github: 'https://github.com/danielsmithdevelopment/ClawQL',
       npm: 'https://www.npmjs.com/package/clawql-mcp',
@@ -97,7 +99,7 @@ export function wwwJsonLdScriptBodies(origin) {
     },
     downloadUrl: site.urls.npm,
     installUrl: `${base}/install`,
-    softwareVersion: '8.0.0',
+    softwareVersion: PUBLISHED_VERSION,
     url: base,
     codeRepository: site.urls.github,
   }
