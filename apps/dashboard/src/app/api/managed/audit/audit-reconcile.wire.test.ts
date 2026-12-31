@@ -137,10 +137,10 @@ describe("console audit log", () => {
       path: string,
       body: unknown
     ) => ok(route.POST(wireJson(person, path, body)));
-    const park = () =>
+    const park = (id: string) =>
       parkMandateExecute({
         operationId: "crm.contacts.update",
-        args: { id: "c1" },
+        args: { id },
         risk: { level: "MEDIUM", policy: "mandate", source: "spec-default", reason: "HTTP PATCH" },
         home: join(world.home, "orgs", ORG),
       });
@@ -148,8 +148,9 @@ describe("console audit log", () => {
     let note = "";
     let keyId = "";
     let accountId = "";
-    const approveId = (await park()).executionId;
-    const declineId = (await park()).executionId;
+    const approveId = (await park("c1")).executionId;
+    const declineId = (await park("c2")).executionId;
+    const blockId = (await park("c3")).executionId;
 
     const steps: readonly {
       readonly action: string;
@@ -313,6 +314,28 @@ describe("console audit log", () => {
             id: declineId,
             kind: "change",
             decision: "decline",
+          }),
+      },
+      {
+        action: "review.change_decline_block",
+        by: ana,
+        outcome: new RegExp(`${blockId}:decline`),
+        run: () =>
+          post(review, ana, "/api/managed/review", {
+            id: blockId,
+            kind: "change",
+            decision: "decline_block",
+          }),
+      },
+      {
+        action: "review.change_unblock",
+        by: ana,
+        outcome: new RegExp(`${blockId}:unblock`),
+        run: () =>
+          post(review, ana, "/api/managed/review", {
+            id: blockId,
+            kind: "change",
+            decision: "unblock",
           }),
       },
       {

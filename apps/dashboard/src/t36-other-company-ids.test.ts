@@ -11,10 +11,14 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION } from "clawql-agents";
-import { parkMandateExecute } from "clawql-api";
+import {
+  decidePendingExecution,
+  parkMandateExecute,
+  resetPendingSqliteCacheForTests,
+} from "clawql-api";
 import { mintAgentChatTurnTokenEffect } from "clawql-auth";
 import { Effect } from "effect";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 
 import { AGENT_CHAT_POST_ACTIONS } from "@/lib/managed/agent-chat-actions";
@@ -112,7 +116,8 @@ let seq = 0;
 async function parkedChange(w: TwoCompanyWorld): Promise<string> {
   const change = await parkMandateExecute({
     operationId: `op_${ALPHA}`,
-    args: { id: ALPHA },
+    // Every case holds its own call: the same one again would be answered by the earlier request.
+    args: { id: ALPHA, case: randomUUID() },
     risk: { level: "HIGH", policy: "mandate", source: "spec-default", reason: "t36" },
     home: join(w.home, "orgs", ORG_A),
     orgId: ORG_A,
@@ -1102,6 +1107,24 @@ const COVERAGE: Readonly<Record<string, Coverage>> = {
           post({ id: await parkedChange(w), kind: "change", decision: "decline" }),
       },
       {
+        name: "deny and block a change",
+        request: async (w) =>
+          post({ id: await parkedChange(w), kind: "change", decision: "decline_block" }),
+      },
+      {
+        name: "lift a block",
+        request: async (w) => {
+          const id = await parkedChange(w);
+          await decidePendingExecution(id, "decline", {
+            home: join(w.home, "orgs", ORG_A),
+            orgId: ORG_A,
+            approvedBy: { kind: "operator", id: "a" },
+            blockSession: true,
+          });
+          return post({ id, kind: "change", decision: "unblock" });
+        },
+      },
+      {
         name: "ask for an approval challenge",
         request: async (w) => {
           await passkey("a.admin", ORG_A);
@@ -1572,6 +1595,9 @@ async function attack(w: TwoCompanyWorld, route: string, c: Case): Promise<strin
   const theirs = c.attackerRequest ? await c.attackerRequest(w, mine) : mine;
   // Company A's own work, for this case or an earlier one, must not look like B's doing.
   await w.settled(ORG_A);
+  // An open SQLite file of A is rewritten when its handle is garbage collected, which can happen
+  // while B is calling. Closing it now keeps that write out of the comparison.
+  resetPendingSqliteCacheForTests();
   const secrets = [ALPHA, ALPHA_BODY, ...(mine.marker ? [mine.marker] : [])];
   const isRunnerOrGuest = Boolean(mine.bearer) || route.endsWith("/guest");
   for (const attacker of ["b.admin", "b.member"] as const) {

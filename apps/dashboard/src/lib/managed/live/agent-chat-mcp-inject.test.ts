@@ -2,6 +2,7 @@ import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
 import {
+  gatewayRecordsToolCall,
   gatewayTaintLabelsFromText,
   mcpInjectionForCodingAgent,
   parseNativeToolGateBlockFromText,
@@ -249,5 +250,19 @@ describe("agent-chat MCP inject (L4 PR1)", () => {
         detail,
       })
     ).toBeNull();
+  });
+});
+
+describe("tool calls that the gateway records itself", () => {
+  const env = { CLAWQL_STATE_DATABASE_URL: "postgres://state" };
+  it.each([
+    ["mcp__clawql__search", true],
+    ["clawql.execute", true],
+    ["search (clawql MCP server)", true],
+    ["Read clawqlnotes.md", false],
+    ["npm test", false],
+  ])("%s: %s", (title, recorded) => {
+    expect(gatewayRecordsToolCall(title, env)).toBe(recorded);
+    expect(gatewayRecordsToolCall(title, {})).toBe(false);
   });
 });

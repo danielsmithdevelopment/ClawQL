@@ -1,3 +1,4 @@
+import { isWormEnabled, isWormRequired } from "clawql-audit/enabled";
 import { bootProcessWormFromEnvEffect } from "clawql-audit";
 import { createConsoleAuditEncryptedEntriesChecker } from "clawql-core";
 import { createInferenceGatewayAsync } from "../gateway.js";
@@ -14,11 +15,6 @@ function parseTruthy(value: string | undefined): boolean {
   return normalized === "1" || normalized === "true" || normalized === "yes" || normalized === "on";
 }
 
-function wormRequired(env: NodeJS.ProcessEnv): boolean {
-  if (env.CLAWQL_TIER?.trim().toLowerCase() === "regulated") return true;
-  return parseTruthy(env.CLAWQL_WORM_REQUIRED);
-}
-
 export type InferenceServeOptions = {
   port?: number;
   host?: string;
@@ -27,16 +23,26 @@ export type InferenceServeOptions = {
 
 async function runInferenceServeImpl(options: InferenceServeOptions = {}): Promise<number> {
   const env = resolveInferenceEffectiveEnv(options.env ?? process.env);
-  // ObservedInferenceGateway appends WORM before local-only; boot the process
-  // trail when regulated / WORM_REQUIRED so requests are not refused as "not ready".
-  if (wormRequired(env) || parseTruthy(env.CLAWQL_WORM_ENABLED)) {
+  // ObservedInferenceGateway appends WORM before local-only. When entries are required a
+  // failed start stops the server; otherwise it is reported and the server runs.
+  if (isWormEnabled(env) || isWormRequired(env)) {
+    const boot = bootProcessWormFromEnvEffect(env, {
+      orgCrypto: {
+        env,
+        hasExistingEncryptedEntries: createConsoleAuditEncryptedEntriesChecker(env),
+      },
+    });
     await Effect.runPromise(
-      bootProcessWormFromEnvEffect(env, {
-        orgCrypto: {
-          env,
-          hasExistingEncryptedEntries: createConsoleAuditEncryptedEntriesChecker(env),
-        },
-      })
+      isWormRequired(env)
+        ? boot
+        : boot.pipe(
+            Effect.catch((err) =>
+              Effect.sync(() => {
+                console.error(`[clawql-inference] audit trail did not start: ${err.reason}`);
+                return null;
+              })
+            )
+          )
     );
   }
   registerInferencePoolShutdownHooks();

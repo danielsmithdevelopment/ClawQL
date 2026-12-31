@@ -26,6 +26,16 @@ export type ReviewItem = {
   readonly change?: ReviewChangeDetail;
 };
 
+/** A call that a person denied and blocked for the session that asked. */
+export type ReviewBlock = {
+  readonly id: string;
+  readonly title: string;
+  /** Where the same call is refused, for example "this chat thread". */
+  readonly covers: string;
+  readonly blockedAt: string;
+  readonly change: ReviewChangeDetail;
+};
+
 export type ReviewChangeDetail = {
   readonly tool: string;
   /** Pretty JSON, with secret values hidden. `null` when this person cannot approve. */
@@ -33,6 +43,8 @@ export type ReviewChangeDetail = {
   readonly riskLevel: "LOW" | "MEDIUM" | "HIGH";
   /** The rule that made it wait, as recorded when it was parked. */
   readonly riskReason: string;
+  /** Where "Deny and block" would refuse the same call. `null` when the session is not known. */
+  readonly blockCovers: string | null;
 };
 
 export const REVIEW_ITEMS: readonly ReviewItem[] = [

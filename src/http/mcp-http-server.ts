@@ -34,6 +34,8 @@ import { prefetchOrgConnectionSecrets } from "../provider-vault/org-connection-s
 import {
   accumulateNativeToolReadAfterSuccess,
   clearSessionLabelsSync,
+  isWormEnabled,
+  toolCallAuditHealth,
   fireSessionEnd,
   fireSessionStart,
   loadSpec,
@@ -76,7 +78,7 @@ import {
   type AtrClaims,
   type GatewayAuthError,
 } from "clawql-auth/gateway";
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
 import {
   buildGatewayAuthConfig,
   buildNonMcpGatewayAuthConfig,
@@ -696,11 +698,9 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
   }
 
   async function buildDetailedHealthPayload(): Promise<Record<string, unknown>> {
-    const wormRaw = process.env.CLAWQL_WORM_ENABLED?.trim().toLowerCase();
-    const wormEnabled =
-      !wormRaw || (wormRaw !== "0" && wormRaw !== "false" && wormRaw !== "off" && wormRaw !== "no");
+    const toolCalls = toolCallAuditHealth();
     const base: Record<string, unknown> = {
-      status: "ok",
+      status: toolCalls.status,
       transport: "streamable-http",
       endpoint: mcpPath,
       vault: getVaultStartupStatus(),
@@ -708,7 +708,8 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
       session_idle_ms: sessionIdleMs,
       session_max: sessionMax,
       worm: {
-        enabled: wormEnabled,
+        enabled: isWormEnabled(),
+        toolCalls,
         tier: process.env.CLAWQL_TIER?.trim() || "standard",
       },
     };
@@ -727,6 +728,14 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
         (base.worm as Record<string, unknown>).appendFailures =
           audit.getProcessWormAppendFailureCount();
       }
+      const uploads = await Effect.runPromise(
+        audit.processWormUploadStatusEffect().pipe(
+          Effect.timeoutOption("2 seconds"),
+          Effect.map(Option.getOrNull),
+          Effect.catch(() => Effect.succeed({ error: "could not read the outbox" }))
+        )
+      );
+      if (uploads) (base.worm as Record<string, unknown>).uploads = uploads;
       if (typeof audit.processWormRequiredFromEnv === "function") {
         (base.worm as Record<string, unknown>).required = audit.processWormRequiredFromEnv();
       }
@@ -1205,6 +1214,7 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
             tenantId?: string;
             orgId?: string;
             sub?: string;
+            virtualKeyId?: string;
             sessionId?: string;
             tokenUse?: string;
             aiProvider?: string;
@@ -1278,6 +1288,7 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
                   tenantId,
                   orgId: claimsForScope?.orgId?.trim() || tenantId,
                   sub: claimSub,
+                  keyId: claimsForScope?.virtualKeyId?.trim() || undefined,
                   agentId: claimSub,
                   aiProvider: claimsForScope?.aiProvider?.trim() || undefined,
                   ownerUserId: claimsForScope?.ownerUserId?.trim() || undefined,
@@ -1491,6 +1502,7 @@ export async function startMcpHttpServer(): Promise<void> {
             aiProvider: claims.aiProvider?.trim() || undefined,
             ownerUserId: claims.ownerUserId?.trim() || undefined,
             tokenUse: claims.tokenUse?.trim() || undefined,
+            keyId: claims.virtualKeyId?.trim() || undefined,
           })),
           Effect.catch(() => Effect.succeed(false as const))
         )

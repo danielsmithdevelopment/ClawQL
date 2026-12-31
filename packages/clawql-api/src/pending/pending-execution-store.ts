@@ -5,15 +5,18 @@
  * file (legacy JSON+lockfile). See pending-store-backend.ts.
  */
 
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { chmod, mkdir, readFile, readdir, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Effect } from "effect";
 import { withWxFileLock } from "clawql-core";
 import { resolveClawqlHome } from "../spec/custom-sources-store.js";
 import { pendingStoreBackend } from "./pending-store-backend.js";
+import { answerRepeatedCall, type RepeatedCall } from "./repeated-call.js";
 import {
+  changeOncePostgresEffect,
   deletePendingPostgresEffect,
+  holdOncePostgresEffect,
   listPendingPostgresIdsEffect,
   readPendingPostgresEffect,
   tryClaimOutcomeUnknownRedrivePostgresEffect,
@@ -24,6 +27,7 @@ import {
 import {
   deletePendingSqliteEffect,
   listPendingSqliteIdsEffect,
+  listSameCallSqliteEffect,
   readPendingSqliteEffect,
   tryClaimOutcomeUnknownRedriveSqliteEffect,
   tryConsumeApprovedSqliteEffect,
@@ -32,7 +36,9 @@ import {
   type TryConsumeApprovedInput as SqliteConsumeInput,
 } from "./pending-execution-sqlite.js";
 import {
+  blocksSession,
   claimOutcomeUnknownRedrive,
+  type ChangeOnceInput,
   type PendingExecutionRecord,
   type PendingExecutionStatus,
 } from "./pending-execution-types.js";
@@ -41,6 +47,8 @@ const FILE_MODE = 0o600;
 const DIR_MODE = 0o700;
 const ID_PREFIX = "pex_";
 const LOCK_TIMEOUT_MS = 5_000;
+/** A decision holds the lock while its audit entry is saved, which may take 10 seconds. */
+const DECISION_LOCK_TIMEOUT_MS = 15_000;
 
 export type TryConsumeApprovedInput = SqliteConsumeInput;
 
@@ -267,6 +275,112 @@ export const updatePendingStatusEffect = (
   if (backend === "sqlite") return updatePendingSqliteStatusEffect(executionId, patch, home, orgId);
   return fileUpdateStatus(executionId, patch, home);
 };
+
+/** SQLite and file stores are used by one machine, so a lock file gives the same guarantee. */
+const changeOnceUnderLock = (
+  executionId: string,
+  input: ChangeOnceInput,
+  home: string,
+  orgId: string | undefined
+): Effect.Effect<PendingExecutionRecord | null, Error> =>
+  Effect.tryPromise({
+    try: () =>
+      withWxFileLock(
+        recordPath(executionId, home),
+        async () => {
+          const { from } = input;
+          const existing = await Effect.runPromise(
+            readPendingExecutionEffect(executionId, home, orgId)
+          );
+          const expired = Date.parse(existing?.expiresAt ?? "") <= Date.now();
+          if (
+            existing?.status !== from.status ||
+            existing.argsHash !== input.argsHash ||
+            (from.expired !== undefined && expired !== from.expired) ||
+            (from.blocking && !blocksSession(existing))
+          ) {
+            return null;
+          }
+          await input.beforeCommit?.();
+          const next: PendingExecutionRecord = { ...existing, ...input.patch };
+          await Effect.runPromise(writePendingExecutionEffect(next, home, orgId));
+          return next;
+        },
+        { timeoutMs: DECISION_LOCK_TIMEOUT_MS, label: `decision ${executionId}` }
+      ),
+    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+  });
+
+/** Change a held call once. Null means that something else changed it first. */
+export const changeOnceEffect = (
+  executionId: string,
+  input: ChangeOnceInput,
+  home = resolveClawqlHome(),
+  orgId?: string
+): Effect.Effect<PendingExecutionRecord | null, Error> =>
+  pendingStoreBackend() === "postgres"
+    ? changeOncePostgresEffect(executionId, input, process.env, { home, orgId })
+    : changeOnceUnderLock(executionId, input, home, orgId);
+
+const listSameCallEffect = (
+  argsHash: string,
+  home: string,
+  orgId: string | undefined
+): Effect.Effect<readonly PendingExecutionRecord[], Error> =>
+  pendingStoreBackend() === "sqlite"
+    ? listSameCallSqliteEffect(argsHash, home, orgId)
+    : Effect.gen(function* () {
+        const ids = yield* listPendingExecutionIdsEffect(home, orgId);
+        const records = yield* Effect.forEach(ids, (id) => readFilePending(id, home));
+        return records.flatMap((record) =>
+          record?.argsHash === argsHash && (record.orgId ?? "") === (orgId ?? "") ? [record] : []
+        );
+      });
+
+const holdOnceUnderLock = (
+  record: PendingExecutionRecord,
+  home: string,
+  orgId: string | undefined
+): Effect.Effect<RepeatedCall, Error> =>
+  Effect.tryPromise({
+    try: () => {
+      const session = record.requester?.scope;
+      const key = createHash("sha256")
+        .update(JSON.stringify([orgId ?? "", session, record.argsHash]))
+        .digest("hex");
+      return withWxFileLock(
+        join(getPendingExecutionsDir(home), `hold-${key.slice(0, 32)}`),
+        () =>
+          Effect.runPromise(
+            Effect.gen(function* () {
+              const same = yield* listSameCallEffect(record.argsHash, home, orgId);
+              const answer = answerRepeatedCall(
+                same.filter((earlier) => earlier.requester?.scope === session),
+                Date.now()
+              );
+              if (answer.kind === "new") yield* writePendingExecutionEffect(record, home, orgId);
+              if (answer.kind === "ended") {
+                const reportedAt = new Date().toISOString();
+                yield* writePendingExecutionEffect({ ...answer.record, reportedAt }, home, orgId);
+              }
+              return answer;
+            })
+          ),
+        { timeoutMs: DECISION_LOCK_TIMEOUT_MS, label: "hold a call" }
+      );
+    },
+    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+  });
+
+/** Save a new held call, unless an earlier one from the same session answers it. */
+export const holdOnceEffect = (
+  record: PendingExecutionRecord,
+  home = resolveClawqlHome(),
+  orgId?: string
+): Effect.Effect<RepeatedCall, Error> =>
+  pendingStoreBackend() === "postgres"
+    ? holdOncePostgresEffect(record, process.env, { home, orgId })
+    : holdOnceUnderLock(record, home, orgId);
 
 /**
  * Atomic consume in the shared store.

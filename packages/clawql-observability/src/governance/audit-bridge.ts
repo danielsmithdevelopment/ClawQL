@@ -1,3 +1,4 @@
+import { isWormEnabled } from "clawql-audit/enabled";
 import { appendProcessWormEffect, type WORMAppendInput } from "clawql-audit";
 import { Effect, Layer } from "effect";
 
@@ -42,18 +43,11 @@ export const ObservabilityGovernanceSinkLiveFromProcessWorm = Layer.succeed(
   }
 );
 
-function wormEnabledFromEnvSync(env: NodeJS.ProcessEnv): boolean {
-  const raw = env.CLAWQL_WORM_ENABLED?.trim().toLowerCase();
-  if (!raw) return true;
-  if (raw === "0" || raw === "false" || raw === "off" || raw === "no") return false;
-  return true;
-}
-
 /** Resolve governance sink Layer from env (WORM default on; `CLAWQL_WORM_ENABLED=0` disables). */
 export const resolveObservabilityGovernanceSinkLayer = (
   env: NodeJS.ProcessEnv = process.env
 ): Layer.Layer<ObservabilityGovernanceSink> =>
-  wormEnabledFromEnvSync(env)
+  isWormEnabled(env)
     ? ObservabilityGovernanceSinkLiveFromProcessWorm
     : Layer.succeed(ObservabilityGovernanceSink, {
         append: () => Effect.void,

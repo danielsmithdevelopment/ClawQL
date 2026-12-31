@@ -4,7 +4,7 @@
  */
 
 import { Effect, Exit } from "effect";
-import { getSessionLabelsSync, resolveSessionLabelKey } from "clawql-api";
+import { getSessionLabelsSync, isWormEnabled, resolveSessionLabelKey } from "clawql-api";
 import { getMcpRequestContext, tenantScopedSessionId } from "clawql-core";
 import { keyedWormHashRef, sha256Hex, upsertPathMapEntryEffect } from "../crypto/shred.js";
 import { parseVaultFrontmatter } from "../okf/frontmatter.js";
@@ -105,13 +105,6 @@ function isRegulatedTier(env: NodeJS.ProcessEnv): boolean {
   return env.CLAWQL_TIER?.trim().toLowerCase() === "regulated";
 }
 
-function wormEnabled(env: NodeJS.ProcessEnv): boolean {
-  const raw = env.CLAWQL_WORM_ENABLED?.trim().toLowerCase();
-  if (!raw) return true;
-  if (raw === "0" || raw === "false" || raw === "off" || raw === "no") return false;
-  return true;
-}
-
 function contentHashRef(body: string): string {
   return `sha256:${sha256Hex(body)}`;
 }
@@ -171,7 +164,7 @@ export function executeMemoryEditEffect(
       };
     }
 
-    if (isRegulatedTier(env) && !wormEnabled(env)) {
+    if (isRegulatedTier(env) && !isWormEnabled(env)) {
       return {
         ok: false,
         error: "Regulated tier requires WORM for memory_edit diffs; WORM is disabled",

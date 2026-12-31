@@ -1,6 +1,8 @@
 import {
+  blocksSession,
   classifyOperationRisk,
   decidePendingExecution,
+  liftPendingBlock,
   listPendingExecutionIdsEffect,
   loadPendingExecution,
   mandateIdempotencyKey,
@@ -28,6 +30,7 @@ import {
   APPROVAL_POLICIES,
   type ApprovalPolicyRow,
   REVIEW_ITEMS,
+  type ReviewBlock,
   type ReviewChangeDetail,
   type ReviewItem,
 } from "@/lib/managed/fixtures-ops";
@@ -96,12 +99,23 @@ function approverArgumentsJson(record: PendingExecutionRecord): string {
   );
 }
 
+/** In words, what counts as the session that asked. */
+function sessionInWords(record: PendingExecutionRecord): string | null {
+  const { requester } = record;
+  if (!requester) return null;
+  if (requester.tokenUse === "agent-chat-turn") return "this chat thread";
+  if (requester.keyId?.startsWith("cqk_")) return "every session that uses this API key";
+  if (requester.keyId || requester.sub) return "every session with this sign-in";
+  return "this session";
+}
+
 function changeDetail(record: PendingExecutionRecord, canApprove: boolean): ReviewChangeDetail {
   return {
     tool: record.operationId.replace(/^native\./, ""),
     argumentsJson: canApprove ? approverArgumentsJson(record) : null,
     riskLevel: record.risk.level,
     riskReason: record.risk.reason,
+    blockCovers: sessionInWords(record),
   };
 }
 
@@ -248,11 +262,13 @@ export const listManagedReviewEffect = (
   } = {}
 ): Effect.Effect<{
   readonly items: ReviewItem[];
+  readonly blocks: ReviewBlock[];
   readonly policies: ApprovalPolicyRow[];
   readonly source: "live" | "fixture";
 }> => {
   const env = input.env ?? process.env;
   return Effect.gen(function* () {
+    const blocks: ReviewBlock[] = [];
     const itemsResolved = yield* resolveWithFallbackEffect({
       source: readManagedDataSource(env),
       fixture: [...REVIEW_ITEMS],
@@ -274,6 +290,16 @@ export const listManagedReviewEffect = (
             catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
           });
           if (!record) continue;
+          if (blocksSession(record)) {
+            blocks.push({
+              id: record.executionId,
+              title: record.operationId,
+              covers: sessionInWords(record) ?? "this session",
+              blockedAt: record.block?.at ?? "",
+              change: changeDetail(record, input.canApprove === true),
+            });
+            continue;
+          }
           if (record.status === "pending") {
             items.push({
               id: record.executionId,
@@ -408,7 +434,7 @@ export const listManagedReviewEffect = (
       }
     }
 
-    return { items: itemsResolved.data, policies, source: itemsResolved.source };
+    return { items: itemsResolved.data, blocks, policies, source: itemsResolved.source };
   });
 };
 
@@ -424,10 +450,23 @@ function asReviewError(cause: unknown): ManagedReviewError {
   };
 }
 
+export type ReviewDecision =
+  "approve" | "decline" | "decline_block" | "unblock" | OutcomeUnknownResolve;
+
+const CHANGE_AUDIT_ACTIONS = {
+  approve: "review.change_approve",
+  decline: "review.change_decline",
+  decline_block: "review.change_decline_block",
+  unblock: "review.change_unblock",
+  mark_applied: "review.change_mark_applied",
+  mark_not_applied: "review.change_mark_not_applied",
+  retry_with_key: "review.change_retry_with_key",
+} as const satisfies Record<ReviewDecision, AuditActionName>;
+
 export const decideManagedReviewEffect = (input: {
   readonly id: string;
   readonly kind: "change" | "source";
-  readonly decision: "approve" | "decline" | OutcomeUnknownResolve;
+  readonly decision: ReviewDecision;
   readonly operatorId: string;
   readonly orgId?: string | null;
   readonly env?: NodeJS.ProcessEnv;
@@ -455,17 +494,11 @@ export const decideManagedReviewEffect = (input: {
         ? input.decision === "approve"
           ? "review.source_approve"
           : "review.source_decline"
-        : input.decision === "approve"
-          ? "review.change_approve"
-          : input.decision === "decline"
-            ? "review.change_decline"
-            : input.decision === "mark_applied"
-              ? "review.change_mark_applied"
-              : input.decision === "mark_not_applied"
-                ? "review.change_mark_not_applied"
-                : "review.change_retry_with_key";
+        : CHANGE_AUDIT_ACTIONS[input.decision];
     const auditOutcome = `${input.id}:${input.decision}:by=${input.operatorId}`;
-    if (allowDecision) {
+    // A change is recorded together with its decision, below, so that a refused one is not.
+    const recordedWithDecision = input.kind === "change" && input.decision === "approve";
+    if (allowDecision && !recordedWithDecision) {
       yield* Effect.tryPromise({
         try: () => auditRequired(orgId, input.operatorId, auditAction, auditOutcome, "ok", env),
         catch: asReviewError,
@@ -501,33 +534,54 @@ export const decideManagedReviewEffect = (input: {
         }
         return { ok: true as const, id: record.executionId, status: record.status };
       }
-      if (input.decision !== "approve" && input.decision !== "decline") {
-        return yield* Effect.fail({
-          _tag: "ManagedReviewError" as const,
-          reason: `Unsupported decision: ${String(input.decision)}`,
+      const operator = { kind: "operator" as const, id: input.operatorId };
+      if (input.decision === "unblock") {
+        const record = yield* Effect.tryPromise({
+          try: () =>
+            liftPendingBlock(input.id, {
+              home,
+              liftedBy: operator,
+              record: async () => {
+                await auditRequired(orgId, input.operatorId, auditAction, auditOutcome, "ok", env);
+              },
+            }),
+          catch: asReviewError,
         });
+        return { ok: true as const, id: record.executionId, status: "unblocked" };
       }
-      const decision = input.decision;
+      const decision = input.decision === "approve" ? "approve" : "decline";
+      const entry = { orgId, actor: input.operatorId, action: auditAction, env };
+      let approvalRecorded = false;
       const record = yield* Effect.tryPromise({
-        try: () =>
-          decidePendingExecution(input.id, decision, {
-            home,
-            approvedBy: { kind: "operator", id: input.operatorId },
-          }),
+        try: async () => {
+          try {
+            return await decidePendingExecution(input.id, decision, {
+              home,
+              approvedBy: operator,
+              blockSession: input.decision === "decline_block",
+              record: async () => {
+                if (decision === "decline") {
+                  await auditOrKeep({ ...entry, outcome: auditOutcome, tone: "warn" });
+                  return;
+                }
+                await auditRequired(orgId, input.operatorId, auditAction, auditOutcome, "ok", env);
+                approvalRecorded = true;
+              },
+            });
+          } catch (cause) {
+            // The log is another database, so its entry stays when the approval cannot be saved.
+            if (approvalRecorded) {
+              await auditOrKeep({
+                ...entry,
+                outcome: `${input.id}:approve_not_saved:by=${input.operatorId}`,
+                tone: "danger",
+              });
+            }
+            throw cause;
+          }
+        },
         catch: asReviewError,
       });
-      if (decision === "decline") {
-        yield* Effect.promise(() =>
-          auditOrKeep({
-            orgId,
-            actor: input.operatorId,
-            action: auditAction,
-            outcome: auditOutcome,
-            tone: "warn",
-            env,
-          })
-        );
-      }
       return { ok: true as const, id: record.executionId, status: record.status };
     }
 

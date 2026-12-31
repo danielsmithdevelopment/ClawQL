@@ -42,6 +42,7 @@ export function loadManagedHome(): Promise<ManagedHomeBundle> {
   return Promise.all([
     fetchManagedReview().catch(() => ({
       items: [],
+      blocks: [],
       policies: [],
       source: "live" as const,
     })),

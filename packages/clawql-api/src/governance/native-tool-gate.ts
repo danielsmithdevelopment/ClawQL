@@ -11,6 +11,11 @@
  */
 
 import { Effect } from "effect";
+import {
+  auditToolCall,
+  recordBeforeHandler,
+  setToolCallRefusalReason,
+} from "../audit/tool-call-audit.js";
 import type { Operation } from "../spec/operation-types.js";
 import {
   accumulateSessionIfcReadSync,
@@ -47,6 +52,8 @@ export type NativeToolGateBlock = {
     | "data_flow"
     | "park_destructive_write"
     | "park_write"
+    | "declined_by_person"
+    | "blocked_by_person"
     | "resume_consume_failed"
     | "resume_operation_mismatch"
     | "policy_path";
@@ -243,6 +250,10 @@ export async function gateNativeToolBeforeInvoke(opts: {
 
   const policyPath = memoryPolicyPathBlock(toolName, opts.args);
   if (policyPath) {
+    // The text for the agent repeats the path or title from its arguments.
+    setToolCallRefusalReason(
+      policyPath.replace(/(restricted (?:folder|policy note|policy type)).*/s, "$1")
+    );
     return deny({
       ok: false,
       status: "blocked",
@@ -315,10 +326,17 @@ export async function gateNativeToolBeforeInvoke(opts: {
   });
   return deny({
     ok: false,
-    status: "mandate_required",
+    status: parked.status,
     reason: parked.reason,
     toolName,
-    mechanism: policy.kind === "write" ? "park_write" : "park_destructive_write",
+    mechanism:
+      parked.status === "blocked"
+        ? "blocked_by_person"
+        : parked.status === "declined"
+          ? "declined_by_person"
+          : policy.kind === "write"
+            ? "park_write"
+            : "park_destructive_write",
     executionId: parked.executionId,
     risk,
   });
@@ -383,7 +401,7 @@ export function governNativeHandler<TArgs extends unknown[], TResult>(
   handler: (...args: TArgs) => Promise<TResult>,
   opts?: { readonly sessionId?: string; readonly env?: NodeJS.ProcessEnv }
 ): (...args: TArgs) => Promise<TResult> {
-  return async (...args: TArgs): Promise<TResult> => {
+  const governed = async (...args: TArgs): Promise<TResult> => {
     const decision = await gateNativeToolBeforeInvoke({
       toolName,
       args: args[0],
@@ -392,6 +410,7 @@ export function governNativeHandler<TArgs extends unknown[], TResult>(
     });
     if (decision.blocked) return decision.errorResult as TResult;
     try {
+      await recordBeforeHandler(toolName, args[0]);
       const result = await handler(...args);
       const ok =
         !result || typeof result !== "object" || (result as { isError?: boolean }).isError !== true;
@@ -420,6 +439,7 @@ export function governNativeHandler<TArgs extends unknown[], TResult>(
       throw err;
     }
   };
+  return (...args) => auditToolCall(toolName, args[0], () => governed(...args));
 }
 
 /**

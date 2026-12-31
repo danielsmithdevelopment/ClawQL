@@ -1213,6 +1213,7 @@ jobs:
         run: |
           npx vitest run \
             packages/clawql-api/src/pending/postgres-consume.integration.test.ts \
+            packages/clawql-api/src/pending/decide-once.test.ts \
             packages/clawql-api/src/pending/pending-store-backend.test.ts
 
   state-postgres-json:
@@ -1346,6 +1347,8 @@ jobs:
             src/composition/runtime-stores.postgres.integration.test.ts \
             src/http/two-gateway.postgres.integration.test.ts \
             src/http/mcp-shared-sessions.postgres.integration.test.ts \
+            src/http/tool-call-audit.postgres.integration.test.ts \
+            src/http/lost-database-connection.postgres.integration.test.ts \
             packages/clawql-payments/src/provisioning/account-deletion-job-store.postgres.integration.test.ts \
             packages/clawql-payments/src/credits/ledger.postgres.integration.test.ts \
             packages/clawql-payments/src/credits/org-credits.postgres.integration.test.ts \

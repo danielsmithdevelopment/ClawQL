@@ -5,6 +5,7 @@
 
 import { Context, Effect, Semaphore } from "effect";
 import type { WORMAppendInput, WORMEntry } from "./entry.js";
+import { isWormRequired } from "./enabled.js";
 import { AuditError } from "./errors.js";
 import {
   createWormTrailConfigFromEnvEffect,
@@ -14,6 +15,7 @@ import {
   type CreateWormTrailConfigOptions,
   type WormBackendStatus,
 } from "./env-config.js";
+import type { WormUploadStatus } from "./replication/dual-ack.js";
 import { PostgresBackend } from "./storage/postgres.js";
 import {
   createWORMAuditTrailEffect,
@@ -59,19 +61,12 @@ let backendStatus: WormBackendStatus | null = null;
 /** Count of swallowed or required-failed appends (exposed on health). */
 let appendFailureCount = 0;
 
-function wormRequiredFromEnv(env: NodeJS.ProcessEnv = process.env): boolean {
-  const tier = env.CLAWQL_TIER?.trim().toLowerCase();
-  if (tier === "regulated") return true;
-  const raw = env.CLAWQL_WORM_REQUIRED?.trim().toLowerCase();
-  return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
-}
-
 export function getProcessWormAppendFailureCount(): number {
   return appendFailureCount;
 }
 
 export function processWormRequiredFromEnv(env: NodeJS.ProcessEnv = process.env): boolean {
-  return wormRequiredFromEnv(env);
+  return isWormRequired(env);
 }
 
 export const processWormBootState = (): Effect.Effect<typeof bootState> =>
@@ -84,11 +79,22 @@ export const processWormReady = (): Effect.Effect<boolean> =>
 export const processWormBackendStatus = (): Effect.Effect<WormBackendStatus | null> =>
   Effect.sync(() => getProcessWormBackendStatus());
 
+/** Whether each append of the running trail waits for the remote copy (see `backendAcks`). */
+export function processWormWaitsForRemote(): boolean {
+  return trailConfig?.waitForRemote === true;
+}
+
 export function getProcessWormBackendStatus(): WormBackendStatus | null {
   // Recompute so Postgres append-only trigger status refreshes after schema init.
   if (trailConfig) return wormBackendStatusFromConfig(trailConfig);
   return backendStatus;
 }
+
+/** How far the remote copy is behind. Null when there is none, or the trail is not running. */
+export const processWormUploadStatusEffect = (): Effect.Effect<
+  WormUploadStatus | null,
+  AuditError
+> => Effect.suspend(() => trailSvc?.uploadStatus() ?? Effect.succeed(null));
 
 /** Fill sessionId / agentName when callers omit them. */
 export const withProcessWormDefaults = (input: WORMAppendInput): Effect.Effect<WORMAppendInput> =>
@@ -97,6 +103,59 @@ export const withProcessWormDefaults = (input: WORMAppendInput): Effect.Effect<W
     sessionId: input.sessionId || defaultSession,
     agentName: input.agentName ?? defaultAgent,
   }));
+
+let retrying = false;
+
+const startTrail = (
+  env: NodeJS.ProcessEnv,
+  config: WORMAuditTrailConfig,
+  stillWanted: () => boolean = () => true
+): Effect.Effect<TrailSvc, AuditError> =>
+  Effect.gen(function* () {
+    const sem = yield* Semaphore.make(1);
+    const svc = yield* createWORMAuditTrailEffect(config);
+    // Fail-closed regulated: touch Postgres schema + append-only guards before ready
+    // so missing triggers never leave a "healthy" pod that only dies on first write.
+    if (
+      env.CLAWQL_TIER?.trim().toLowerCase() === "regulated" &&
+      config.local instanceof PostgresBackend
+    ) {
+      yield* config.local.ensureSchemaReady();
+    }
+    if (!stillWanted()) {
+      yield* Effect.ignore(svc.stop());
+      return yield* Effect.fail(new AuditError({ reason: "process WORM was stopped" }));
+    }
+    appendSem = sem;
+    trailSvc = svc;
+    trailConfig = config;
+    backendStatus = wormBackendStatusFromConfig(config);
+    bootState = "ready";
+    return svc;
+  }).pipe(
+    Effect.tapError(() =>
+      config.local instanceof PostgresBackend ? Effect.ignore(config.local.close()) : Effect.void
+    )
+  );
+
+/**
+ * Try again after a start that failed, for example because the database was down. Until it works
+ * the state stays "failed", so appends do not wait for the new try.
+ */
+export const retryProcessWormBootEffect = (
+  env: NodeJS.ProcessEnv = process.env,
+  options?: CreateWormTrailConfigOptions
+): Effect.Effect<TrailSvc | null, AuditError> =>
+  Effect.gen(function* () {
+    if (bootState !== "failed" || retrying) return trailSvc;
+    retrying = true;
+    return yield* createWormTrailConfigFromEnvEffect(env, options).pipe(
+      Effect.flatMap((config) =>
+        config ? startTrail(env, config, () => bootState === "failed") : Effect.succeed(null)
+      ),
+      Effect.ensuring(Effect.sync(() => (retrying = false)))
+    );
+  });
 
 /**
  * Boot the process trail from env (idempotent). Returns null when disabled / failed.
@@ -139,22 +198,7 @@ export const bootProcessWormFromEnvEffect = (
     );
 
     bootFiber = Effect.runPromise(
-      Effect.gen(function* () {
-        const sem = yield* Semaphore.make(1);
-        const svc = yield* createWORMAuditTrailEffect(config);
-        // Fail-closed regulated: touch Postgres schema + append-only guards before ready
-        // so missing triggers never leave a "healthy" pod that only dies on first write.
-        if (
-          env.CLAWQL_TIER?.trim().toLowerCase() === "regulated" &&
-          config.local instanceof PostgresBackend
-        ) {
-          yield* config.local.ensureSchemaReady();
-        }
-        appendSem = sem;
-        trailSvc = svc;
-        bootState = "ready";
-        return svc;
-      }).pipe(
+      startTrail(env, config).pipe(
         Effect.tapError(() =>
           Effect.sync(() => {
             bootState = "failed";
@@ -180,13 +224,13 @@ export const bootProcessWormFromEnvEffect = (
 /**
  * Append to the process trail.
  * - Default: best-effort (returns null on failure / not ready).
- * - When {@link wormRequiredFromEnv}: wait for boot if booting; refuse with AuditError on failure.
+ * - When {@link isWormRequired}: wait for boot if booting; refuse with AuditError on failure.
  */
 export const appendProcessWormEffect = (
   input: WORMAppendInput
 ): Effect.Effect<WORMEntry | null, AuditError> =>
   Effect.gen(function* () {
-    const required = wormRequiredFromEnv();
+    const required = isWormRequired();
 
     if (bootState === "booting" && bootFiber) {
       yield* Effect.tryPromise({
@@ -247,7 +291,8 @@ export const stopProcessWormEffect = (): Effect.Effect<void> =>
       });
       yield* sem
         .withPermits(1)(svc.append(body))
-        .pipe(Effect.catch(() => Effect.void));
+        // A store that does not answer must not keep the process from stopping.
+        .pipe(Effect.timeoutOption("5 seconds"), Effect.ignore);
     }
     trailSvc = null;
     appendSem = null;

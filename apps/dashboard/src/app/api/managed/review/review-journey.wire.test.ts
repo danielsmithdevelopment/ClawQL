@@ -1,5 +1,5 @@
 /**
- * Review from the agent's call to its result: REV-01 to REV-04, REV-08, REV-11, REV-13,
+ * Review from the agent's call to its result: REV-01 to REV-04, REV-07, REV-08, REV-11, REV-13,
  * MEM-09 and MEM-10. The agent side is the governed `memory_ingest` handler the gateway
  * registers. The person's side is the console routes with a software passkey.
  */
@@ -20,7 +20,8 @@ import { handleMemoryIngestToolInput } from "clawql-memory/plugin";
 import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import type { ApprovalPolicyRow, ReviewItem } from "@/lib/managed/fixtures-ops";
+import type { ApprovalPolicyRow, ReviewBlock, ReviewItem } from "@/lib/managed/fixtures-ops";
+import { decideManagedReviewEffect } from "@/lib/managed/live/review";
 import {
   enrollWirePasskey,
   startWireWorld,
@@ -95,12 +96,13 @@ describe("Review journey", () => {
 
   async function review(person: WirePerson): Promise<{
     items: ReviewItem[];
+    blocks: ReviewBlock[];
     policies: ApprovalPolicyRow[];
   }> {
     const { GET } = await import("./route");
     const res = await GET(wireRequest(person, "/api/managed/review"));
     expect(res.status).toBe(200);
-    return (await res.json()) as { items: ReviewItem[]; policies: ApprovalPolicyRow[] };
+    return (await res.json()) as Awaited<ReturnType<typeof review>>;
   }
 
   async function notesHolding(word: string): Promise<string[]> {
@@ -109,10 +111,11 @@ describe("Review journey", () => {
     return ((await res.json()) as { results: { id: string }[] }).results.map((r) => r.id);
   }
 
-  async function decide(id: string, decision: "approve" | "decline"): Promise<Response> {
+  type Decision = "approve" | "decline" | "decline_block" | "unblock";
+  async function decide(id: string, decision: Decision, person = ana): Promise<Response> {
     const { POST } = await import("./route");
     const body = { id, kind: "change", decision };
-    if (decision === "decline") return POST(wireJson(ana, "/api/managed/review", body));
+    if (decision !== "approve") return POST(wireJson(person, "/api/managed/review", body));
     const challenge = await POST(
       wireJson(ana, "/api/managed/review", { ...body, action: "approve_challenge" })
     );
@@ -146,6 +149,12 @@ describe("Review journey", () => {
     const rows = await Effect.runPromise(trail.query({}));
     return rows.filter((row) => row.metadata?.executionId === executionId);
   }
+
+  /** What happened to one held call, in order. Tool call records also say what was decided. */
+  const story = (rows: Awaited<ReturnType<typeof gatewayAudit>>) =>
+    rows.map((row) =>
+      row.type === "TOOL_CALL_ATTEMPT" ? `call ${String(row.metadata?.decision)}` : row.type
+    );
 
   it("REV-01: a waiting call shows its tool, arguments and risk, with secrets and private text hidden", async () => {
     const parked = await agentSaves(NOTE);
@@ -215,14 +224,57 @@ describe("Review journey", () => {
     expect(consoleRows[0]).toMatchObject({ actor: ana.userId });
     expect(consoleRows[0]!.outcome).toContain(executionId);
     const rows = await gatewayAudit(executionId!);
-    expect(rows.map((row) => row.type)).toEqual([
+    expect(story(rows)).toEqual([
       "HUMAN_DECISION_REQUESTED",
+      "call held",
+      "call refused",
       "HUMAN_APPROVAL",
       "MANDATE_CONSUMED",
+      "call allowed",
       "MANDATE_FINALIZED",
+      "TOOL_CALL_RESULT",
+      "call refused",
     ]);
-    expect(rows[1]!.metadata?.approvedBy).toContain(ana.userId);
-    expect(rows[3]!.metadata).toMatchObject({ ok: true });
+    const only = (type: string) => rows.find((row) => row.type === type)!.metadata;
+    expect(only("HUMAN_APPROVAL")?.approvedBy).toContain(ana.userId);
+    expect(only("MANDATE_FINALIZED")).toMatchObject({ ok: true });
+    expect(only("TOOL_CALL_RESULT")).toMatchObject({ ok: true, toolName: "memory_ingest" });
+  }, 40_000);
+
+  it("REV-07: when two people decide at the same moment, one wins and only that decision is logged", async () => {
+    const { executionId } = await agentSaves(NOTE);
+    const decideAs = (operatorId: string, decision: "approve" | "decline") =>
+      Effect.runPromiseExit(
+        decideManagedReviewEffect({
+          id: executionId!,
+          kind: "change",
+          decision,
+          operatorId,
+          orgId: ORG,
+        })
+      );
+
+    const exits = await Promise.all([
+      decideAs("user-ana", "approve"),
+      decideAs("user-bo", "approve"),
+      decideAs("user-cy", "decline"),
+    ]);
+    const late = await decideAs("user-dee", "approve");
+
+    expect(exits.filter((exit) => exit._tag === "Success")).toHaveLength(1);
+    expect(late._tag).toBe("Failure");
+    const winner = ["user-ana", "user-bo", "user-cy"][
+      exits.findIndex((exit) => exit._tag === "Success")
+    ];
+    const logged = [
+      ...(await consoleAudit("review.change_approve")),
+      ...(await consoleAudit("review.change_decline")),
+    ];
+    expect(logged.map((entry) => entry.actor)).toEqual([winner]);
+    const decisions = (await gatewayAudit(executionId!)).filter((row) =>
+      ["HUMAN_APPROVAL", "HUMAN_REJECTION"].includes(row.type)
+    );
+    expect(decisions).toHaveLength(1);
   }, 40_000);
 
   it("REV-03 and MEM-10: a declined write never lands and the agent is told a person declined it", async () => {
@@ -237,11 +289,63 @@ describe("Review journey", () => {
     expect(reply.reason).toContain("did not run");
 
     expect(await notesHolding("supplierapprovalword")).toEqual([]);
-    expect((await gatewayAudit(executionId!)).map((row) => row.type)).toEqual([
+    expect(story(await gatewayAudit(executionId!))).toEqual([
       "HUMAN_DECISION_REQUESTED",
+      "call held",
       "HUMAN_REJECTION",
+      "call refused",
     ]);
     expect(await consoleAudit("review.change_decline")).toHaveLength(1);
+  }, 40_000);
+
+  it("deny once: the agent hears it, and asking again puts a new request in Review", async () => {
+    const { executionId } = await agentSaves(NOTE);
+    expect((await agentSaves(NOTE)).executionId).toBe(executionId);
+    expect((await review(ana)).items.map((item) => item.id)).toEqual([executionId]);
+    expect((await decide(executionId!, "decline")).status).toBe(200);
+
+    expect(await agentSaves(NOTE)).toMatchObject({ status: "declined", executionId });
+    expect((await review(ana)).items).toEqual([]);
+
+    const again = await agentSaves(NOTE);
+    expect(again.status).toBe("mandate_required");
+    expect((await review(ana)).items.map((item) => item.id)).toEqual([again.executionId]);
+    expect(await notesHolding("supplierapprovalword")).toEqual([]);
+  }, 40_000);
+
+  it("deny and block: the same call is refused without a new request until an approver lifts it", async () => {
+    const { executionId } = await agentSaves(NOTE);
+    expect((await decide(executionId!, "decline_block", max)).status).toBe(403);
+    expect((await decide(executionId!, "decline_block")).status).toBe(200);
+
+    for (let i = 0; i < 2; i += 1) {
+      const reply = await agentSaves(NOTE);
+      expect(reply).toMatchObject({ ok: false, status: "blocked", executionId });
+      expect(reply.reason).toContain("Only a person can lift the block");
+    }
+    const blocked = await review(ana);
+    expect(blocked.items).toEqual([]);
+    expect(blocked.blocks).toMatchObject([{ id: executionId, title: "native.memory_ingest" }]);
+    expect((await review(max)).blocks[0]!.change.argumentsJson).toBeNull();
+    expect((await agentSaves({ ...NOTE, title: "Other terms" })).status).toBe("mandate_required");
+
+    expect((await decide(executionId!, "unblock", max)).status).toBe(403);
+    expect((await decide(executionId!, "unblock")).status).toBe(200);
+    expect((await decide(executionId!, "unblock")).status).toBe(400);
+    expect((await review(ana)).blocks).toEqual([]);
+    expect((await agentSaves(NOTE)).status).toBe("mandate_required");
+
+    const actors = async (action: string) => (await consoleAudit(action)).map((e) => e.actor);
+    expect(await actors("review.change_decline")).toEqual([]);
+    expect(await actors("review.change_decline_block")).toEqual([ana.userId]);
+    expect(await actors("review.change_unblock")).toEqual([ana.userId]);
+    const decisions = (await gatewayAudit(executionId!)).filter((row) =>
+      ["HUMAN_REJECTION", "HUMAN_BLOCK_LIFTED"].includes(row.type)
+    );
+    expect(decisions.map((row) => [row.type, row.metadata?.blocksSession])).toEqual([
+      ["HUMAN_REJECTION", true],
+      ["HUMAN_BLOCK_LIFTED", undefined],
+    ]);
   }, 40_000);
 
   it("REV-04: a passkey that was revoked can no longer approve", async () => {

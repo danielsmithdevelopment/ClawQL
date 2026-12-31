@@ -12,6 +12,7 @@ import {
   recordWebhookMetric,
   renderLaunchPrometheusMetrics,
   resetLaunchPrometheusMetricsForTests,
+  setAuditUploadMetrics,
   setBackupAgeMetric,
   setBillingWebhookBacklogMetric,
   setDependencyHealthMetric,
@@ -43,6 +44,7 @@ const REQUIRED_LAUNCH_ALERTS = [
   "ClawQLRunnerEventFailuresHigh",
   "ClawQLAuditChainCheckFailed",
   "ClawQLAuditRecordUnsaved",
+  "ClawQLAuditUploadBehind",
   "ClawQLCrossOrgRefusalDetected",
   "ClawQLBackupTooOld",
   "ClawQLDiskUsageHigh",
@@ -72,6 +74,7 @@ async function seedHealthyBaseline(): Promise<string> {
   setDocumentJobQueueMetrics({ waiting: 2, failed: 0, oldestWaitingAgeSeconds: 30 });
   recordRunnerEventMetric({ eventType: "events", outcome: "ok" });
   recordAuditChainCheckMetric({ ok: true, entries: 100 });
+  setAuditUploadMetrics({ waiting: 3, oldestSeconds: 2 });
   setBackupAgeMetric({ lastSuccessTimestampSeconds: 1_750_000_000, nowSeconds: 1_750_003_600 });
   setDiskSpaceMetric({ mount: "clawql_home", totalBytes: 1_000_000, freeBytes: 500_000 });
   setDependencyHealthMetric({ dependency: "postgres", up: true, durationMs: 2 });
@@ -114,7 +117,7 @@ describe("T31 Step 2 — Launch alert rules, runbook links, and live firing veri
     }
   });
 
-  it("keeps ALL 15 launch alerts silent when system metrics are healthy", async () => {
+  it("keeps ALL launch alerts silent when system metrics are healthy", async () => {
     const rulesFile = await Effect.runPromise(loadObservabilityAlertRulesEffect(launchAlertsPath));
     const before = await seedHealthyBaseline();
     // Advance normal healthy traffic with zero failures
@@ -223,6 +226,12 @@ describe("T31 Step 2 — Launch alert rules, runbook links, and live firing veri
       expectedAlert: "ClawQLAuditRecordUnsaved",
       trigger: () => {
         recordAuditRecordUnsavedMetric("approval");
+      },
+    },
+    {
+      expectedAlert: "ClawQLAuditUploadBehind",
+      trigger: () => {
+        setAuditUploadMetrics({ waiting: 40, oldestSeconds: 700 });
       },
     },
     {

@@ -7,16 +7,10 @@
  * cbor/qrcode/raptorq/S3.
  */
 
-function wormEnabledFromEnvSync(env: NodeJS.ProcessEnv): boolean {
-  const raw = env.CLAWQL_WORM_ENABLED?.trim().toLowerCase();
-  if (!raw) return true;
-  if (raw === "0" || raw === "false" || raw === "off" || raw === "no") return false;
-  return true;
-}
-
 import { createRequire } from "node:module";
+import { isWormEnabled } from "clawql-audit/enabled";
 import { createConsoleAuditEncryptedEntriesChecker, readableErrorText } from "clawql-core";
-import { Effect } from "effect";
+import { Effect, Result } from "effect";
 
 const requireFromHere = createRequire(import.meta.url);
 
@@ -25,6 +19,19 @@ type ClawqlAudit = typeof import("clawql-audit");
 let memoryUnsub: (() => void) | undefined;
 let booted = false;
 let auditMod: ClawqlAudit | null = null;
+let retryTimer: NodeJS.Timeout | undefined;
+const RETRY_MS = 30_000;
+
+function copyMemoryEvents(audit: ClawqlAudit): void {
+  try {
+    const { registerMemoryWormSink } = requireFromHere(
+      "clawql-memory/okf"
+    ) as typeof import("clawql-memory/okf");
+    memoryUnsub = registerMemoryWormSink(audit.createMemoryWormSink());
+  } catch {
+    /* memory package optional */
+  }
+}
 
 async function loadAudit(): Promise<ClawqlAudit> {
   if (auditMod) return auditMod;
@@ -53,7 +60,7 @@ export function ensureProcessWormHostBootedEffect(
       yield* applyRegulatedProfileEnvEffect(env);
     }
 
-    if (!wormEnabledFromEnvSync(env)) {
+    if (!isWormEnabled(env)) {
       process.stderr.write(
         "[clawql] WARNING: process WORM disabled (CLAWQL_WORM_ENABLED=0). " +
           "Hash-chained audit trail is off for this process.\n"
@@ -79,18 +86,40 @@ export function ensureProcessWormHostBootedEffect(
       return;
     }
     const audit = yield* Effect.promise(() => loadAudit());
-    const svc = yield* audit
-      .bootProcessWormFromEnvEffect(env, {
-        orgCrypto: {
-          env,
-          hasExistingEncryptedEntries: createConsoleAuditEncryptedEntriesChecker(env),
-        },
-      })
-      .pipe(
-        Effect.mapError((err) => {
-          return new Error(readableErrorText(err));
-        })
+    const options = {
+      orgCrypto: {
+        env,
+        hasExistingEncryptedEntries: createConsoleAuditEncryptedEntriesChecker(env),
+      },
+    };
+    const start = yield* audit.bootProcessWormFromEnvEffect(env, options).pipe(Effect.result);
+    if (Result.isFailure(start)) {
+      const code = audit.databaseUnreachableCode(start.failure);
+      if (!code || tierIsRegulated(env) || audit.processWormRequiredFromEnv(env)) {
+        return yield* Effect.fail(new Error(readableErrorText(start.failure)));
+      }
+      process.stderr.write(
+        `[clawql] the WORM database is not reachable (${code}), trying again every ` +
+          `${RETRY_MS / 1000} s. Until then WORM entries are not saved.\n`
       );
+      booted = true;
+      retryTimer = setInterval(() => {
+        void Effect.runPromise(
+          audit.retryProcessWormBootEffect(env, options).pipe(
+            Effect.map((svc) => {
+              if (!svc) return;
+              clearInterval(retryTimer);
+              copyMemoryEvents(audit);
+              process.stderr.write("[clawql] process WORM is running now\n");
+            }),
+            Effect.ignore
+          )
+        );
+      }, RETRY_MS);
+      retryTimer.unref();
+      return;
+    }
+    const svc = start.success;
     if (!svc) {
       if (tierIsRegulated(env)) {
         return yield* Effect.fail(
@@ -113,14 +142,7 @@ export function ensureProcessWormHostBootedEffect(
         )
       );
     }
-    try {
-      const { registerMemoryWormSink } = requireFromHere(
-        "clawql-memory/okf"
-      ) as typeof import("clawql-memory/okf");
-      memoryUnsub = registerMemoryWormSink(audit.createMemoryWormSink());
-    } catch {
-      /* memory package optional */
-    }
+    copyMemoryEvents(audit);
     booted = true;
     if (status) {
       process.stderr.write(
@@ -151,6 +173,7 @@ export async function getProcessWormAuthEventSink() {
 
 export function disposeProcessWormHostEffect(): Effect.Effect<void> {
   return Effect.gen(function* () {
+    clearInterval(retryTimer);
     memoryUnsub?.();
     memoryUnsub = undefined;
     booted = false;

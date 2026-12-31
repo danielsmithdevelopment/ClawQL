@@ -5,6 +5,12 @@ import type { MerkleRoot } from "../merkle.js";
 
 /** Remote-capable backend (S3 write-primary; query may fail). */
 export type StorageBackend = {
+  /**
+   * True for a store reached over the network. Appends then return once the entry is saved
+   * locally, and the outbox delivers it, so a slow or unreachable store does not hold them up.
+   * `waitForRemote` on the trail keeps appends waiting.
+   */
+  readonly deliverInBackground?: boolean;
   readonly write: (entry: WORMEntry) => Effect.Effect<void, AuditError>;
   readonly query: (filter: WORMFilter) => Effect.Effect<WORMEntry[], AuditError>;
   readonly all: () => Effect.Effect<WORMEntry[], AuditError>;
@@ -29,6 +35,8 @@ export type AppendSealedFromTipResult = {
   readonly inserted: boolean;
 };
 
+export type OutboxStats = { readonly waiting: number; readonly oldestAt: string | null };
+
 /**
  * Local backend: authoritative reads + outbox for dual-ack replication.
  * `writeWithOutbox` must be atomic (same SQLite/Postgres transaction when applicable).
@@ -47,8 +55,16 @@ export type LocalStorageBackend = StorageBackend & {
     seal: (tip: WORMEntry | null) => Omit<WORMEntry, "backendAcks">,
     options?: AppendSealedFromTipOptions
   ) => Effect.Effect<AppendSealedFromTipResult, AuditError>;
-  readonly outboxList: () => Effect.Effect<WORMEntry[], AuditError>;
+  /** Oldest first. With `limit`, at most that many, so a long backlog is not loaded at once. */
+  /** Oldest first. `skip` leaves out that many of the oldest. */
+  readonly outboxList: (limit?: number, skip?: number) => Effect.Effect<WORMEntry[], AuditError>;
+  /** How many entries still wait for the remote copy, and since when the oldest one does. */
+  readonly outboxStats: () => Effect.Effect<OutboxStats, AuditError>;
   readonly outboxDelete: (id: string) => Effect.Effect<void, AuditError>;
   readonly storeMerkleRoot: (root: MerkleRoot) => Effect.Effect<void, AuditError>;
   readonly listMerkleRoots: () => Effect.Effect<MerkleRoot[], AuditError>;
+  /** Entries at or after `chainIndex`, oldest first. */
+  readonly entriesFrom: (chainIndex: number) => Effect.Effect<WORMEntry[], AuditError>;
+  /** Whether a company already has entries encrypted with its key. */
+  readonly hasEncryptedEntriesFor: (orgId: string) => Effect.Effect<boolean, AuditError>;
 };
