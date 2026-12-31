@@ -76,7 +76,7 @@ Publishing `clawql-api@8.0.0` when nothing was ever on npm would falsely imply s
 | Package              | In-tree   | npm       | Rule                                                                               |
 | -------------------- | --------- | --------- | ---------------------------------------------------------------------------------- |
 | `clawql-providers`   | **0.2.0** | **404**   | First publish **0.2.0** (staged specs); publish before `clawql-api` / `clawql-mcp` |
-| `clawql-ouroboros`   | **0.1.1** | **0.1.1** | Match published line; next publish is `0.1.2+` or `0.2.0`                          |
+| `clawql-ouroboros`   | **0.2.0** | **0.1.1** | npm 0.1.1 is older code; **0.2.0** keeps `^0.1.1` users where they are             |
 | `mcp-grpc-transport` | **1.0.0** | **0.2.0** | Next publish is **major** `1.0.0` per v8 release notes                             |
 
 ---
@@ -85,7 +85,7 @@ Publishing `clawql-api@8.0.0` when nothing was ever on npm would falsely imply s
 
 After applying targets, **all inter-`clawql-*` dependencies** in `package.json` files use the **target version** (e.g. `clawql-core: "0.1.0"`), not `8.0.0`.
 
-Root `package.json` still declares **`clawql-mcp` version `8.0.0`** but depends on workspace packages at **`0.1.0`** (and `clawql-providers@0.2.0`, `clawql-ouroboros@0.1.1`, `mcp-grpc-transport@1.0.0`).
+Root `package.json` still declares **`clawql-mcp` version `8.0.0`** but depends on workspace packages at **`0.1.0`** (and `clawql-providers@0.2.0`, `clawql-ouroboros@0.2.0`, `mcp-grpc-transport@1.0.0`).
 
 `scripts/release/prepack-clawql-mcp.mjs` replaces workspace pins with concrete versions from each package's `version` field at **`clawql-mcp` publish** time.
 

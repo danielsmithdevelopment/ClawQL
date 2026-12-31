@@ -42,7 +42,7 @@ node -p "require('./package.json').dependencies['clawql-providers']"   # 0.2.0
 ## Dry-run (safe — does not upload)
 
 ```bash
-# 1) Print every publish command the workflow would run (no registry writes)
+# 1) Check every version against npm and list what would be published (no registry writes)
 node scripts/release/npm-publish-workspace.mjs --dry-run
 
 # 2) Pack the three artifacts (prepack stages providers/ + builds)
@@ -86,6 +86,8 @@ npm view clawql-mcp version         # → 8.0.0
 ```
 
 **CI path (preferred):** merge green → tag `v8.0.0` → watch workflow **npm publish** → confirm `npm view` for all three.
+
+The publish script checks every version against npm first, then stops at the first package that fails. `clawql-mcp` is last, so a stopped run leaves npm users on the previous release. Fix the cause and run it again from the same commit; packages already published from that commit are skipped.
 
 ```bash
 bash scripts/release/git-release-tag.sh --dry-run   # inspect; then --push when ready
