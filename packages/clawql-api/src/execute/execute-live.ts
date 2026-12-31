@@ -1,3 +1,4 @@
+import { getMcpRequestContext, tenantScopedSessionId } from "clawql-core";
 import { createHash } from "node:crypto";
 import { Effect, Layer } from "effect";
 import { loadClawqlAuditEffect, processWormEnvLikelyEnabled } from "../audit/clawql-audit-lazy.js";
@@ -39,8 +40,14 @@ export function makeExecuteLive(loadSpecFn: LoadSpecFn = loadSpec): Layer.Layer<
   return Layer.succeed(
     ExecuteService,
     ExecuteService.of({
-      execute: (input) =>
-        Effect.gen(function* () {
+      execute: (input) => {
+        // Read before the first step: after a wait, another request's context can be current. A host
+        // that passes its own context wins, and `{}` means the host saw none.
+        const seen = input.requestContext ?? getMcpRequestContext();
+        const requestContext = seen ?? {};
+        const tenantId = input.tenantId ?? seen?.tenantId?.trim();
+        const sessionId = input.sessionId ?? tenantScopedSessionId(seen);
+        return Effect.gen(function* () {
           const args = input.args ?? {};
           if (processWormEnvLikelyEnabled()) {
             // Regulated / CLAWQL_WORM_REQUIRED: refuse the action if the attempt cannot be recorded.
@@ -61,8 +68,9 @@ export function makeExecuteLive(loadSpecFn: LoadSpecFn = loadSpec): Layer.Layer<
               fields: input.fields,
               where: input.where,
               approvedExecutionId: input.approvedExecutionId,
-              sessionId: input.sessionId,
-              tenantId: input.tenantId,
+              sessionId,
+              tenantId,
+              requestContext,
             },
             loadSpecFn
           );
@@ -84,7 +92,8 @@ export function makeExecuteLive(loadSpecFn: LoadSpecFn = loadSpec): Layer.Layer<
           }
 
           return { content };
-        }),
+        });
+      },
     })
   );
 }

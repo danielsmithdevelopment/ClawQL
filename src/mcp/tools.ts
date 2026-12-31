@@ -78,7 +78,11 @@ import {
   handleAgentChatStartChildToolInput,
   handleAgentChatWaitChildToolInput,
 } from "./agent-chat-env-tools.js";
-import { getMcpRequestContext, tenantScopedSessionId } from "./mcp-request-context.js";
+import {
+  getMcpRequestContext,
+  runWithMcpRequestContext,
+  tenantScopedSessionId,
+} from "./mcp-request-context.js";
 import { noteProcessRegisteredCapabilityTools } from "clawql-core";
 import { LOCAL_ONLY_OUTBOUND_ERROR, sessionBlocksOutboundTools } from "./local-only-outbound.js";
 import { resolveOrgConnectionHome } from "../provider-vault/org-connection-secrets.js";
@@ -243,14 +247,18 @@ export async function handleClawqlSearchToolInput(
 export async function handleClawqlExecuteToolInput(
   raw: unknown
 ): Promise<{ content: { type: "text"; text: string }[] }> {
+  // Read before the Effect starts. Inside it, after an async step, the context of another request
+  // can be current: the Effect scheduler runs waiting work of several requests in one turn.
+  const requestContext = getMcpRequestContext();
   return getClawqlApi().run(
     Effect.gen(function* () {
       const params = yield* decodeExecuteInput(raw);
       // Host-only: bind IFC labels to this MCP session (never from agent args).
-      const mcpCtx = getMcpRequestContext();
-      const sessionId = tenantScopedSessionId(mcpCtx);
-      const tenantId = mcpCtx?.tenantId?.trim();
-      const blocked = yield* Effect.promise(() => sessionBlocksOutboundTools());
+      const sessionId = tenantScopedSessionId(requestContext);
+      const tenantId = requestContext?.tenantId?.trim();
+      const blocked = yield* Effect.promise(() =>
+        runWithMcpRequestContext(requestContext ?? {}, () => sessionBlocksOutboundTools())
+      );
       if (blocked) {
         return {
           content: [
@@ -278,6 +286,7 @@ export async function handleClawqlExecuteToolInput(
         ...params,
         ...(sessionId ? { sessionId } : {}),
         ...(tenantId ? { tenantId } : {}),
+        requestContext: requestContext ?? {},
       });
       return { content: [...content] };
     })
@@ -479,20 +488,28 @@ function resolveProgramOperationEffect(operationId: string) {
  * SearchService path as the Core MCP tools (gate, session IFC, audit), with
  * programId correlation recorded by the plan runner.
  */
-async function makeMcpProgramHost(): Promise<import("clawql-api/program").ProgramHost> {
+async function makeMcpProgramHost(
+  requestContext: ReturnType<typeof getMcpRequestContext>
+): Promise<import("clawql-api/program").ProgramHost> {
   const program = await loadProgramMod();
   return {
-    execute: (input, _ctx) =>
-      Effect.tryPromise({
+    execute: (input, _ctx) => {
+      const tenantId = requestContext?.tenantId?.trim();
+      return Effect.tryPromise({
         try: () =>
           getClawqlApi().run(
             Effect.gen(function* () {
               const execute = yield* ExecuteService;
-              return yield* execute.execute(input);
+              return yield* execute.execute({
+                ...input,
+                ...(tenantId ? { tenantId } : {}),
+                requestContext: requestContext ?? {},
+              });
             })
           ),
         catch: (e) => (e instanceof Error ? e : new Error(String(e))),
-      }),
+      });
+    },
     search: (input, _ctx) =>
       Effect.tryPromise({
         try: () =>
@@ -546,8 +563,10 @@ async function makeMcpProgramHost(): Promise<import("clawql-api/program").Progra
 export async function handleExecuteProgramToolInput(
   raw: unknown
 ): Promise<{ content: { type: "text"; text: string }[] }> {
+  // Read before the first await: later, another request's context can be current.
+  const requestContext = getMcpRequestContext();
   const program = await loadProgramMod();
-  const host = await makeMcpProgramHost();
+  const host = await makeMcpProgramHost(requestContext);
   const o = (raw ?? {}) as Record<string, unknown>;
   const source = typeof o.source === "string" ? o.source : undefined;
   const timeoutMs =
@@ -587,20 +606,28 @@ export const submitProgramProposalsToolZodShape = {
  * session IFC, mandate park, audit). Parked leaves are only re-checked here: approval
  * stays with Review / `resume`.
  */
-async function makeMcpProgramSubmitHost(): Promise<import("clawql-api/program").ProgramSubmitHost> {
+async function makeMcpProgramSubmitHost(
+  requestContext: ReturnType<typeof getMcpRequestContext>
+): Promise<import("clawql-api/program").ProgramSubmitHost> {
   const program = await loadProgramMod();
   return {
-    execute: (input, _ctx) =>
-      Effect.tryPromise({
+    execute: (input, _ctx) => {
+      const tenantId = requestContext?.tenantId?.trim();
+      return Effect.tryPromise({
         try: () =>
           getClawqlApi().run(
             Effect.gen(function* () {
               const execute = yield* ExecuteService;
-              return yield* execute.execute(input);
+              return yield* execute.execute({
+                ...input,
+                ...(tenantId ? { tenantId } : {}),
+                requestContext: requestContext ?? {},
+              });
             })
           ),
         catch: (e) => (e instanceof Error ? e : new Error(String(e))),
-      }),
+      });
+    },
     lookup: resolveProgramOperationEffect,
     pendingStatus: (executionId) =>
       program.parkedMandateStatusEffect(executionId).pipe(Effect.provide(PendingExecutionLive)),
@@ -611,8 +638,10 @@ async function makeMcpProgramSubmitHost(): Promise<import("clawql-api/program").
 export async function handleSubmitProgramProposalsToolInput(
   raw: unknown
 ): Promise<{ content: { type: "text"; text: string }[] }> {
+  // Read before the first await: later, another request's context can be current.
+  const requestContext = getMcpRequestContext();
   const program = await loadProgramMod();
-  const host = await makeMcpProgramSubmitHost();
+  const host = await makeMcpProgramSubmitHost(requestContext);
   const o = (raw ?? {}) as Record<string, unknown>;
   const result = await Effect.runPromise(
     program.submitProgramProposalsEffect(
