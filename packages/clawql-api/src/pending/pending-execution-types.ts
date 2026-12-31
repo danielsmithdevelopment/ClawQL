@@ -66,8 +66,8 @@ export type PendingBlock = {
 };
 
 export type PendingRequester = {
-  /** Which calls count as the same session. See `agentSessionScope`. Absent when none is known. */
-  readonly scope?: string;
+  /** Which calls count as the same session. See `agentSessionScope`. */
+  readonly scope: string;
   readonly keyId?: string;
   readonly sub?: string;
   readonly ownerUserId?: string;
@@ -162,7 +162,7 @@ export type ChangeOnceInput = {
   readonly beforeCommit?: () => Promise<void>;
 };
 
-/** A block holds, for the session that asked, until a person lifts it. */
+/** A block holds until a person lifts it. */
 export function blocksSession(record: Pick<PendingExecutionRecord, "block">): boolean {
   return Boolean(record.block && !record.block.liftedAt);
 }

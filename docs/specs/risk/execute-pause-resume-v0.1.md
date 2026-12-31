@@ -43,19 +43,19 @@ Depends on [operation risk from the spec](./operation-risk-from-spec-v0.1.md). W
 A person who denies a held call chooses one of two answers. "Deny once" is the default.
 
 - **Deny once** refuses this request. The agent is told so the next time it sends the call. If it sends the call again after that, it makes a new request.
-- **Deny and block** also refuses the same call (same operation and arguments) for the rest of the agent's session, with `status: "blocked"` and without a new item in Review. The gateway enforces it. It ends when the session ends, or earlier when a person lifts it in Review.
+- **Deny and block** also refuses the same call (same operation and arguments) for the rest of the agent's session, with `status: "blocked"` and without a new item in Review. The gateway enforces it. It ends when a person lifts it in Review.
 
 Both need the same role as approving. Each writes its own audit entry (`review.change_decline`, `review.change_decline_block`), and so does lifting a block (`review.change_unblock`). WORM gets `HUMAN_REJECTION` (with `blocksSession: true` for a block) and `HUMAN_BLOCK_LIFTED`.
 
-**What counts as the session.**
+**What counts as the session.** An agent can open a new MCP session whenever it likes, so the MCP session id does not decide it:
 
-| Client                                                                                | Session                             | When a client reconnects                                                             |
-| ------------------------------------------------------------------------------------- | ----------------------------------- | ------------------------------------------------------------------------------------ |
-| Agent Chat                                                                            | The chat thread, for everyone in it | The same thread, so the block stays                                                  |
-| Any other MCP client                                                                  | Its MCP session                     | A new MCP session, so the block no longer applies                                    |
-| A request with no MCP session, such as the stateless protocol or a local stdio server | None                                | Nothing can be blocked. "Deny and block" is refused, and the call can be denied once |
+| Client                                           | Session                                               |
+| ------------------------------------------------ | ----------------------------------------------------- |
+| Agent Chat                                       | The chat thread, for everyone in it                   |
+| Any other client with an API key or a sign-in    | That key or sign-in, whatever MCP session id it sends |
+| A client with neither (self-hosted without auth) | The MCP session id, or the process for a stdio server |
 
-An agent that wants to get around a block can open a new MCP session. The block still keeps the same session from sending the same call again and again.
+A new API key, or a new sign-in where the server gives each one its own grant, is a new session. An agent cannot create either by itself.
 
 While a call waits for a decision, sending it again returns the same `executionId`. It is not held twice, also when it is sent twice at once.
 

@@ -121,7 +121,6 @@ async function parkedChange(w: TwoCompanyWorld): Promise<string> {
     risk: { level: "HIGH", policy: "mandate", source: "spec-default", reason: "t36" },
     home: join(w.home, "orgs", ORG_A),
     orgId: ORG_A,
-    requester: { scope: '["session","agent-session-1"]' },
   });
   return change.executionId;
 }

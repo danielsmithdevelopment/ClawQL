@@ -1,7 +1,7 @@
 /**
  * `clawql resume <executionId>` — approve (or decline) a parked mandate execute.
  * `--decline` denies it once. With `--block`, the same call is also refused for the rest of the
- * session that asked. It ends when that session ends, or with `--unblock <executionId>`.
+ * agent's session, until `--unblock <executionId>`.
  * Approve records an operator principal on HUMAN_APPROVAL (never via MCP).
  */
 

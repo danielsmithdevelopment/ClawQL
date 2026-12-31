@@ -263,7 +263,7 @@ describe("an outside write on the hosted gateway", () => {
 });
 
 describe("an outside write that an agent sends again", () => {
-  /** The same agent. A reconnect opens a new MCP session. */
+  /** The same agent, in a new MCP session each time. */
   const asKey = (keyId: string, sessionId: string) =>
     runWithMcpRequestContext(
       { sessionId, keyId, sub: "person", tenantId: COMPANY_A, orgId: COMPANY_A },
@@ -281,23 +281,23 @@ describe("an outside write that an agent sends again", () => {
 
   it("is the same request until someone decides, and is declined once", async () => {
     const first = await asKey("k1", "s1");
-    expect((await asKey("k1", "s1")).executionId).toBe(first.executionId);
+    expect((await asKey("k1", "s2")).executionId).toBe(first.executionId);
     await decline(first.executionId!, false);
 
-    expect((await asKey("k1", "s1")).status).toBe("declined");
-    const again = await asKey("k1", "s1");
+    expect((await asKey("k1", "s3")).status).toBe("declined");
+    const again = await asKey("k1", "s3");
     expect(again.status).toBe("mandate_required");
     expect(again.executionId).not.toBe(first.executionId);
     expect(received).toEqual([]);
   });
 
-  it("stays blocked for that MCP session, until the client reconnects", async () => {
+  it("stays blocked for that key, and only for that key", async () => {
     const first = await asKey("k1", "s1");
     await decline(first.executionId!, true);
 
-    expect((await asKey("k1", "s1")).status).toBe("blocked");
-    expect((await asKey("k1", "s1")).status).toBe("blocked");
-    expect((await asKey("k1", "s2")).status).toBe("mandate_required");
+    expect((await asKey("k1", "s2")).status).toBe("blocked");
+    expect((await asKey("k1", "s2")).status).toBe("blocked");
+    expect((await asKey("k2", "s2")).status).toBe("mandate_required");
     expect(received).toEqual([]);
   });
 });

@@ -6,16 +6,19 @@ import type { McpRequestContext } from "clawql-core";
 import type { PendingRequester } from "./pending-execution-types.js";
 
 /**
- * The session a block lasts for. In Agent Chat it is the chat thread, which stays the same when the
- * chat reconnects. For every other client it is the MCP session: it lasts until the client
- * disconnects, and a client that reconnects gets a new one. `"mcp"` is what the gateway puts in when
- * a request has no MCP session, so it names no session. Without a session, nothing can be blocked.
+ * An agent can open a new MCP session at any time, so a session id cannot carry a block. In Agent
+ * Chat the session is the thread. For every other client it is the API key or sign-in it uses,
+ * whatever session id it sends. Only a client without either is known by its session id alone.
  */
-export function agentSessionScope(context: McpRequestContext | undefined): string | undefined {
+export function agentSessionScope(context: McpRequestContext | undefined): string {
   const sessionId = context?.sessionId?.trim();
-  if (!sessionId || sessionId === "mcp") return undefined;
-  const kind = context?.tokenUse === "agent-chat-turn" ? "chat" : "session";
-  return JSON.stringify([kind, sessionId]);
+  if (context?.tokenUse === "agent-chat-turn" && sessionId) {
+    return JSON.stringify(["chat", sessionId]);
+  }
+  const keyId = context?.keyId?.trim() ?? "";
+  const sub = context?.sub?.trim() ?? "";
+  if (keyId || sub) return JSON.stringify(["key", keyId, sub]);
+  return JSON.stringify(sessionId ? ["session", sessionId] : ["local"]);
 }
 
 export function requesterFromContext(context: McpRequestContext | undefined): PendingRequester {
@@ -29,7 +32,7 @@ export function requesterFromContext(context: McpRequestContext | undefined): Pe
     permissions: context?.atrScopeTokens ? [...context.atrScopeTokens] : undefined,
   };
   return {
-    ...(agentSessionScope(context) ? { scope: agentSessionScope(context) } : {}),
+    scope: agentSessionScope(context),
     ...Object.fromEntries(Object.entries(known).filter(([, value]) => value)),
   };
 }

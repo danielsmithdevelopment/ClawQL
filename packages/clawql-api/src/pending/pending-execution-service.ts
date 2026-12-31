@@ -347,7 +347,7 @@ export const PendingExecutionLive = Layer.succeed(
           const declinedBy = options?.approvedBy
             ? yield* formatSourceProposalPrincipalEffect(options.approvedBy)
             : undefined;
-          if (options?.blockSession && !record.requester?.scope) {
+          if (options?.blockSession && !record.requester) {
             return yield* Effect.fail(
               new Error(
                 `${executionId} does not say which session asked, so it can only be denied once`
