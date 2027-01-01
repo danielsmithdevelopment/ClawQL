@@ -297,12 +297,6 @@ const MINI_UI_STYLES = `
   }
 `;
 
-function fontLinks(): string {
-  return `<link rel="preconnect" href="https://fonts.googleapis.com" />
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=IBM+Plex+Mono:wght@400;500&family=Source+Sans+3:wght@400;600;700&display=swap" rel="stylesheet" />`;
-}
-
 const ICON_DEPOSIT = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 19h14"/></svg>`;
 const ICON_SEND = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12 20 4l-6 16-2-7-8-1z"/></svg>`;
 const ICON_REQUEST = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4h8v4H8zM4 10h6v6H4zM14 10h6v6h-6zM9 17h6v3H9z"/></svg>`;
@@ -337,7 +331,6 @@ function renderHateoasHtmlDoc(input: {
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>${esc(input.title)} · Ontologiql</title>
-  ${fontLinks()}
   <script src="https://unpkg.com/htmx.org@2.0.4" integrity="sha384-HGfztofotfshcF7+8n44JQL2oJmowVChPTg48S+jvZoztPfvwD79OC/LPqG9RFHx" crossorigin="anonymous"></script>
   <style>${MINI_UI_STYLES}</style>
 </head>
