@@ -101,7 +101,7 @@ WEB_SEARCH          { provider: browser:kitesurf, detail: fallback, ok: true }
 WEB_ERROR           { reason: browser_fallback_failed, ok: false }
 ```
 
-The fallback decision is appended **before** the browser call. With the WORM sink installed (plugin registration), each event is also hash-chained into `$CLAWQL_HOME/Web/audit.jsonl` (or in-memory) and mirrored to the clawql-core MCP `audit` ring buffer.
+The fallback decision is appended **before** the browser call. With the WORM sink installed (plugin registration), each event is also hash-chained into `$CLAWQL_HOME/Web/audit.jsonl` (or in-memory) and mirrored to the clawql-core MCP `audit` ring buffer. Several processes can write to that file at once: each append takes a lock on `audit.jsonl.lock` and continues from the last readable line.
 
 ## Capability degradation
 

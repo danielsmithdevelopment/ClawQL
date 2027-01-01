@@ -135,7 +135,7 @@ Local state is stored under `$CLAWQL_HOME/Payments/` (default `~/.clawql/Payment
 - `x402-gates.json` — payment-gated resources and MCP tools
 - `usage.json` — metered usage counters per tenant/month
 - `audit.jsonl` — hash-chained payment audit log (append-only WORM; default store)
-- `audit.meta.json` — chain head metadata (jsonl store)
+- `audit.meta.json` — last saved entry, used by `audit verify` (jsonl store)
 - `accounting-map.json` — optional customer chart-of-accounts overrides
 - `tax-profiles.json` — opaque tax readiness tags (never SSNs)
 - `tax-evidence/<year>/` — year-end evidence packs

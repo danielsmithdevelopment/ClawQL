@@ -7,7 +7,8 @@
  * so multiple console servers produce one strictly linear hash chain.
  *
  * Without `CLAWQL_STATE_DATABASE_URL`, entries live under
- * `$CLAWQL_HOME/…/Dashboard/audit-chain.jsonl`.
+ * `$CLAWQL_HOME/…/Dashboard/audit-chain.jsonl`. The gateway appends policy
+ * refusals to the same file, so every writer takes the file lock in clawql-core.
  *
  * Every new entry (`cryptoVersion: "v1"`) encrypts `actor` and all free text
  * (`outcome`, `noteId`, `target`, `details`, URLs, repo names, etc.) with the
@@ -23,8 +24,8 @@ import {
   AUDIT_ACTION_NAMES,
   AUDIT_CRYPTO_VERSION,
   AUDIT_KEY_OUTAGE_CACHE_MAX_MS,
-  HASH_CHAIN_GENESIS,
   appendPostgresAuditChainRecordEffect,
+  appendToAuditFile,
   assertAuditActionName,
   assertAuditActionNameEffect,
   decryptAuditDetails,
@@ -39,6 +40,8 @@ import {
   readOrgAuditKeyEffect,
   readOrgAuditKeyStatusEffect,
   readableErrorText,
+  readAuditFile,
+  readAuditFileTail,
   registerAuditCryptoAlertHook,
   resetOrgAuditKeyCacheForTests,
   sealEncryptedAuditChainRecord,
@@ -49,14 +52,14 @@ import {
   type AuditCryptoAlertHook,
   type AuditCryptoCriticalAlert,
   type AuditEncryptedPayload,
+  type AuditFileContents,
   type AuditSeverity,
   type EncryptedAuditDetailsEnvelope,
   type OrgAuditKeyReadResult,
   type SealedEncryptedAuditRecord,
 } from "clawql-core";
 import { Effect, Semaphore } from "effect";
-import { appendFile, mkdir, open, readFile, stat } from "node:fs/promises";
-import { dirname } from "node:path";
+import { readFile, stat } from "node:fs/promises";
 
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 
@@ -84,13 +87,6 @@ export {
   type EncryptedAuditDetailsEnvelope,
   type OrgAuditKeyReadResult,
   type SealedEncryptedAuditRecord,
-};
-
-const throwIfAborted = (signal?: AbortSignal): void => {
-  if (!signal?.aborted) return;
-  const error = new Error("audit-chain append aborted");
-  error.name = "AbortError";
-  throw error;
 };
 
 export type ManagedAuditChainEntryPayload = {
@@ -177,11 +173,11 @@ export const DECRYPTION_FAILED_OUTCOME_PLACEHOLDER = "Could not be decrypted";
 
 const CHAIN_SEGMENTS = ["Dashboard", "audit-chain.jsonl"] as const;
 
-/** In-process per-org append mutex (one replica). Keyed by orgId. */
+/** Queue for one process, so its own appends do not compete for the file lock. Keyed by orgId. */
 const appendGatesByOrg = new Map<string, Semaphore.Semaphore>();
 
 /**
- * A timed-out or interrupted append can leave appendFile running after the org
+ * A timed-out or interrupted append can leave its write running after the org
  * lock is released. The next append must not seal a new seq until that write
  * settles. Normal overlapping writes wait for the lock instead.
  */
@@ -421,84 +417,17 @@ export function hydrateRawAuditRecord(
   };
 }
 
-/**
- * Read only the last non-empty JSONL line (scan backward from EOF).
- * Returns null when the file is missing or empty.
- */
-export const readLastJsonlLine = async (
-  path: string,
-  signal?: AbortSignal
-): Promise<string | null> => {
-  throwIfAborted(signal);
-  let fh: Awaited<ReturnType<typeof open>>;
-  try {
-    fh = await open(path, "r");
-  } catch (e: unknown) {
-    if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return null;
-    throw e;
-  }
-  try {
-    throwIfAborted(signal);
-    const { size } = await fh.stat();
-    if (size === 0) return null;
-    const maxChunk = 64 * 1024;
-    let offset = size;
-    let acc = "";
-    while (offset > 0) {
-      const len = Math.min(maxChunk, offset);
-      offset -= len;
-      const buf = Buffer.alloc(len);
-      const { bytesRead } = await fh.read(buf, 0, len, offset);
-      acc = buf.subarray(0, bytesRead).toString("utf8") + acc;
-      const withoutTrailingNl = acc.replace(/\n+$/, "");
-      const nl = withoutTrailingNl.lastIndexOf("\n");
-      if (nl !== -1) {
-        const last = withoutTrailingNl.slice(nl + 1).trim();
-        return last || null;
-      }
-      if (offset === 0) {
-        const only = withoutTrailingNl.trim();
-        return only || null;
-      }
-    }
-    return null;
-  } finally {
-    await fh.close();
-  }
-};
-
 type ChainTip = { readonly seq: number; readonly hash: string };
 
 /**
- * Tip of the durable chain for append: last sealed record, or genesis.
- * Reads only the last JSONL line — not the whole file.
+ * Tip of the durable chain: the newest readable record, or genesis.
+ * Reads only the end of the file.
  */
 export const readManagedAuditChainTipEffect = (input: {
   readonly path: string;
-  readonly signal?: AbortSignal;
 }): Effect.Effect<ChainTip, Error> =>
   Effect.tryPromise({
-    try: async (signal): Promise<ChainTip> => {
-      const abort = input.signal ?? signal;
-      throwIfAborted(abort);
-      const line = await readLastJsonlLine(input.path, abort);
-      throwIfAborted(abort);
-      if (!line) return { seq: 0, hash: HASH_CHAIN_GENESIS };
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(line);
-      } catch (cause) {
-        throw new Error(
-          `corrupt audit-chain tip (invalid JSON): ${input.path}: ${
-            cause instanceof Error ? cause.message : String(cause)
-          }`
-        );
-      }
-      if (!isSealedRecord(parsed)) {
-        throw new Error(`corrupt audit-chain tip (missing seal fields): ${input.path}`);
-      }
-      return { seq: parsed.seq, hash: parsed.hash };
-    },
+    try: async (): Promise<ChainTip> => (await readAuditFileTail(input.path)).head,
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   });
 
@@ -510,14 +439,16 @@ class DamagedAuditEntryError extends Error {
   }
 }
 
-/**
- * Load raw durable audit chain records (encrypted `v1` records stay encrypted;
- * legacy plain records stay plain). Used by hash-chain verification and export.
- */
-export const loadRawManagedAuditChainRecordsEffect = (input: {
+type StoredAuditChain = {
+  readonly records: readonly ManagedAuditChainRawRecord[];
+  /** Position of the first entry that cannot be read, counted from 1. */
+  readonly damagedAt?: number;
+};
+
+const loadStoredAuditChainEffect = (input: {
   readonly orgId: string;
   readonly env?: NodeJS.ProcessEnv;
-}): Effect.Effect<readonly ManagedAuditChainRawRecord[], Error> =>
+}): Effect.Effect<StoredAuditChain, Error> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
     const path = yield* resolveManagedAuditChainPathEffect(input);
@@ -526,50 +457,44 @@ export const loadRawManagedAuditChainRecordsEffect = (input: {
       const rows = yield* loadPostgresAuditChainRecordsEffect({ orgId, env }).pipe(
         Effect.mapError((cause) => new Error(cause.reason, { cause: cause.cause }))
       );
-      const out: ManagedAuditChainRawRecord[] = [];
-      for (const parsed of rows) {
-        if (!isSealedRecord(parsed)) {
-          return yield* Effect.fail(new DamagedAuditEntryError(out.length + 1));
-        }
-        out.push(parsed);
-      }
-      return out;
+      const damaged = rows.findIndex((row) => !isSealedRecord(row));
+      return {
+        records: (rows as readonly unknown[]).filter(isSealedRecord),
+        damagedAt: damaged === -1 ? undefined : damaged + 1,
+      };
     }
-    const raw = yield* Effect.tryPromise({
-      try: async (signal) => {
-        throwIfAborted(signal);
-        try {
-          const text = await readFile(path, "utf8");
-          throwIfAborted(signal);
-          return text;
-        } catch (e: unknown) {
-          if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return "";
-          throw e;
-        }
-      },
+    const file = yield* Effect.tryPromise({
+      try: () => readAuditFile(path),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
-    if (!raw.trim()) return [] as ManagedAuditChainRawRecord[];
-    const out: ManagedAuditChainRawRecord[] = [];
-    for (const line of raw.split("\n")) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      const parsed = yield* Effect.try({
-        try: () => JSON.parse(trimmed) as unknown,
-        catch: () => new DamagedAuditEntryError(out.length + 1),
-      });
-      if (!isSealedRecord(parsed)) {
-        return yield* Effect.fail(new DamagedAuditEntryError(out.length + 1));
-      }
-      out.push(parsed);
+    return {
+      records: file.records as readonly ManagedAuditChainRawRecord[],
+      damagedAt: file.unreadable[0],
+    };
+  });
+
+/**
+ * Load raw durable audit chain records (encrypted `v1` records stay encrypted;
+ * legacy plain records stay plain). Used by hash-chain verification and export.
+ * Fails when any entry cannot be read, so neither can pass over a damaged one.
+ */
+export const loadRawManagedAuditChainRecordsEffect = (input: {
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<readonly ManagedAuditChainRawRecord[], Error> =>
+  Effect.gen(function* () {
+    const stored = yield* loadStoredAuditChainEffect(input);
+    if (stored.damagedAt !== undefined) {
+      return yield* Effect.fail(new DamagedAuditEntryError(stored.damagedAt));
     }
-    return out;
+    return stored.records;
   });
 
 /**
  * Load durable audit chain records and decrypt `v1` records with the org's
  * Vault audit key when available. Distinguishes permanent key destruction
  * (`cryptoShredded: true`) from temporary Vault outage (`temporarilyUnavailable: true`).
+ * Returns the entries that can be read. Verification reports a damaged one.
  */
 export const loadManagedAuditChainRecordsEffect = (input: {
   readonly orgId: string;
@@ -577,7 +502,7 @@ export const loadManagedAuditChainRecordsEffect = (input: {
 }): Effect.Effect<readonly ManagedAuditChainRecord[], Error> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
-    const rawRecords = yield* loadRawManagedAuditChainRecordsEffect(input);
+    const { records: rawRecords } = yield* loadStoredAuditChainEffect(input);
     if (rawRecords.length === 0) return [] as ManagedAuditChainRecord[];
     const hasEncrypted = rawRecords.some((row) => isEncryptedAuditChainRecord(row));
     const keyStatus: OrgAuditKeyReadResult = hasEncrypted
@@ -586,44 +511,21 @@ export const loadManagedAuditChainRecordsEffect = (input: {
     return rawRecords.map((row) => hydrateRawAuditRecord(row, keyStatus));
   });
 
-const findManagedAuditChainRecordByIdEffect = (input: {
-  readonly path: string;
-  readonly id: string;
-}): Effect.Effect<ManagedAuditChainRawRecord | null, Error> =>
-  Effect.tryPromise({
-    try: async (signal) => {
-      throwIfAborted(signal);
-      try {
-        const info = await stat(input.path);
-        // FIFO hang fixtures never reach EOF while a writer stays open.
-        if (!info.isFile()) return null;
-      } catch (e: unknown) {
-        if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return null;
-        throw e;
-      }
-      throwIfAborted(signal);
-      let raw = "";
-      try {
-        raw = await readFile(input.path, "utf8");
-      } catch (e: unknown) {
-        if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return null;
-        throw e;
-      }
-      throwIfAborted(signal);
-      if (!raw.trim()) return null;
-      for (const line of raw.split("\n")) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        const parsed = JSON.parse(trimmed) as ManagedAuditChainRawRecord;
-        if (!isSealedRecord(parsed)) {
-          throw new Error(`corrupt audit-chain line (missing seal fields): ${input.path}`);
-        }
-        if (parsed.id === input.id) return parsed;
-      }
-      return null;
-    },
-    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-  });
+async function findManagedAuditChainRecordById(
+  path: string,
+  id: string,
+  read: () => Promise<AuditFileContents>
+): Promise<ManagedAuditChainRawRecord | null> {
+  try {
+    // FIFO hang fixtures never reach EOF while a writer stays open.
+    if (!(await stat(path)).isFile()) return null;
+  } catch (e: unknown) {
+    if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return null;
+    throw e;
+  }
+  const { records } = await read();
+  return (records as readonly ManagedAuditChainRawRecord[]).find((r) => r.id === id) ?? null;
+}
 
 async function fileHasExistingEncryptedEntries(path: string, orgId: string): Promise<boolean> {
   let info: Awaited<ReturnType<typeof stat>>;
@@ -749,63 +651,49 @@ export const appendManagedAuditChainEntryEffect = (input: {
         const key = yield* getOrCreateOrgAuditKeyEffect(orgId, env, {
           hasExistingEncryptedEntries: () => fileHasExistingEncryptedEntries(path, orgId),
         }).pipe(Effect.mapError((cause) => new Error(cause.reason, { cause })));
-        if (input.retry) {
-          const existing = yield* findManagedAuditChainRecordByIdEffect({
-            path,
-            id: input.entry.id,
-          });
-          if (existing) return hydrateRawAuditRecord(existing, key);
-        }
-        // Re-read tip inside the lock — never seal from a tip observed before waiting.
-        const prev = yield* readManagedAuditChainTipEffect({ path });
-        const sealed = sealEncryptedAuditChainRecord({
-          id: input.entry.id,
-          orgId,
-          time: input.entry.time,
-          actor: input.entry.actor,
-          action,
-          outcome: input.entry.outcome,
-          tone: input.entry.tone,
-          noteId: input.entry.noteId,
-          target: input.entry.target,
-          privateOwnerUserId: input.entry.privateOwnerUserId,
-          privateItem: input.entry.privateItem,
-          details: input.entry.details,
-          seq: prev.seq + 1,
-          prevHash: prev.hash,
-          key,
-        });
-        yield* Effect.tryPromise({
+        const sealed = yield* Effect.tryPromise({
           try: async (signal) => {
-            throwIfAborted(signal);
-            await mkdir(dirname(path), { recursive: true });
-            throwIfAborted(signal);
-            const write = (async () => {
-              if (auditAppendHoldForTests) await auditAppendHoldForTests;
-              if (auditAppendDelayMsForTests > 0) {
-                await new Promise((resolve) => setTimeout(resolve, auditAppendDelayMsForTests));
-              }
-              await appendFile(path, `${JSON.stringify(sealed)}\n`, {
-                encoding: "utf8",
-                flag: "a",
-              });
-            })().then(
-              () => undefined,
-              (cause: unknown) => {
-                throw cause instanceof Error
-                  ? cause
-                  : new Error(`audit-chain append failed: ${String(cause)}`);
-              }
-            );
+            const write = appendToAuditFile<ManagedAuditChainRawRecord>({
+              path,
+              signal,
+              findExisting: async (read) => {
+                if (auditAppendHoldForTests) await auditAppendHoldForTests;
+                if (auditAppendDelayMsForTests > 0) {
+                  await new Promise((resolve) => setTimeout(resolve, auditAppendDelayMsForTests));
+                }
+                return input.retry
+                  ? findManagedAuditChainRecordById(path, input.entry.id, read)
+                  : null;
+              },
+              seal: (prev) =>
+                sealEncryptedAuditChainRecord({
+                  id: input.entry.id,
+                  orgId,
+                  time: input.entry.time,
+                  actor: input.entry.actor,
+                  action,
+                  outcome: input.entry.outcome,
+                  tone: input.entry.tone,
+                  noteId: input.entry.noteId,
+                  target: input.entry.target,
+                  privateOwnerUserId: input.entry.privateOwnerUserId,
+                  privateItem: input.entry.privateItem,
+                  details: input.entry.details,
+                  seq: prev.seq + 1,
+                  prevHash: prev.hash,
+                  key,
+                }),
+            });
             const settled = write.then(
               () => undefined,
               () => undefined
             );
             call.settled = settled;
             inFlightWritesByOrg.set(orgId, settled);
-            await write;
+            const saved = await write;
             call.finished = true;
             if (inFlightWritesByOrg.get(orgId) === settled) inFlightWritesByOrg.delete(orgId);
+            return saved;
           },
           catch: (cause) =>
             cause instanceof Error

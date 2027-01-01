@@ -226,6 +226,19 @@ export {
 } from "./state-migrate.js";
 export { withWxFileLock, type WxFileLockOptions } from "./wx-file-lock.js";
 export {
+  appendToAuditFile,
+  DEFAULT_AUDIT_FILE_LOCK_TIMEOUT_MS,
+  missingSavedHead,
+  readAuditFile,
+  readAuditFileTail,
+  withAuditFileLock,
+  type AppendAuditFileOptions,
+  type AuditFileContents,
+  type AuditFileHead,
+  type AuditFileLockOptions,
+  type AuditFileRecord,
+} from "./audit-file.js";
+export {
   CONNECTION_SECRETS_ENC_PREFIX,
   DEFAULT_CONNECTION_SECRETS_KEY_ID,
   ConnectionSecretsKeyError,
