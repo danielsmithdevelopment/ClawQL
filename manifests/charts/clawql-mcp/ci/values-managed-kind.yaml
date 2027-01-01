@@ -51,6 +51,9 @@ dashboard:
       name: clawql-hosted
     connectionSecretsKeyExistingSecret:
       name: clawql-hosted
+    localInferencePairingSecretExistingSecret:
+      name: clawql-hosted
+      key: localInferencePairingSecret
     mcpOAuthSigningSecretExistingSecret:
       name: clawql-hosted
       key: mcpOAuthSigningSecret

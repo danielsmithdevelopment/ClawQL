@@ -273,6 +273,7 @@ supabaseAnonKey=${ANON_KEY}
 supabaseJwtSecret=${JWT_SECRET}
 rateLimitHmacSecret=$(secret)
 connectionSecretsKey=${CONNECTION_KEY}
+localInferencePairingSecret=$(secret)
 mcpOAuthSigningSecret=$(secret)
 natsUser=clawql
 natsPass=${NATS_PASS}
