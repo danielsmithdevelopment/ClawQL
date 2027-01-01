@@ -4,8 +4,8 @@
 
 import { writeFile } from "node:fs/promises";
 import { resolve, sep } from "node:path";
-import type { LoadedSpec } from "./spec-loader.js";
-import { loadOpenAPIFromAbsolutePath } from "./spec-loader.js";
+import type { LoadedSpec, OpenAPIDoc } from "./spec-loader.js";
+import { loadAddedSourceDocument } from "./spec-loader.js";
 import type { Operation } from "./operation-types.js";
 import { loadCliSourceOperations } from "./cli-source-loader.js";
 import { loadMcpSourceOperations } from "./mcp-source-loader.js";
@@ -27,8 +27,14 @@ import { applyOperationRiskToLoadedOps } from "../risk/operation-risk-service.js
 import { Effect } from "effect";
 
 /** Marks operations whose address came from a source someone added, not from the bundle. */
-const fromCustomSource = (ops: Operation[]): Operation[] =>
-  ops.map((op) => ({ ...op, customSource: true }));
+const fromCustomSource = (ops: Operation[], providerNames: ReadonlySet<string>): Operation[] =>
+  ops.map((op) => ({
+    ...op,
+    customSource: true,
+    ...(op.specLabel && providerNames.has(op.specLabel.toLowerCase())
+      ? { sharesNameWithProvider: true }
+      : {}),
+  }));
 
 function mergeOps(base: Operation[], extra: Operation[]): Operation[] {
   if (extra.length === 0) return base;
@@ -47,29 +53,47 @@ function mergeOps(base: Operation[], extra: Operation[]): Operation[] {
   return merged;
 }
 
-async function loadOpenApiLikeSourceImpl(
+/** Names that already mean a provider: every built-in one, and each one loaded now. */
+async function providerNamesIn(loaded: readonly Operation[]): Promise<ReadonlySet<string>> {
+  const { listBuiltInProviderNames } = await import("./provider-registry.js");
+  const names = new Set(await listBuiltInProviderNames());
+  for (const op of loaded) if (op.specLabel) names.add(op.specLabel.toLowerCase());
+  return names;
+}
+
+async function loadAddedDocument(
   entry: CustomSourceEntry,
   home: string
-): Promise<Operation[]> {
+): Promise<{ readonly operations: Operation[]; readonly openapi: OpenAPIDoc } | null> {
   if (!entry.cachePath) {
     console.error(`[spec-loader] Custom source "${entry.id}" missing cachePath`);
-    return [];
+    return null;
   }
   const abs = resolveSafeSourceCachePath(home, entry.id, entry.cachePath);
   try {
-    const loaded = await loadOpenAPIFromAbsolutePath(abs);
-    return loaded.operations.map((op) => ({
-      ...op,
-      specLabel: entry.id,
-      id: `${entry.id}::${op.id}`,
-    }));
+    const loaded = await loadAddedSourceDocument(abs, entry.url);
+    return {
+      openapi: loaded.openapi,
+      operations: loaded.operations.map((op) => ({
+        ...op,
+        specLabel: entry.id,
+        id: `${entry.id}::${op.id}`,
+      })),
+    };
   } catch (e: unknown) {
     console.error(
       `[spec-loader] Custom source "${entry.id}" load failed:`,
       e instanceof Error ? e.message : e
     );
-    return [];
+    return null;
   }
+}
+
+async function loadOpenApiLikeSourceImpl(
+  entry: CustomSourceEntry,
+  home: string
+): Promise<Operation[]> {
+  return (await loadAddedDocument(entry, home))?.operations ?? [];
 }
 
 export function loadOpenApiLikeSourceEffect(
@@ -135,13 +159,15 @@ async function loadOperationsForCustomSourceEntryImpl(
     const cfg = toGraphqlConfig(entry, home);
     if (!cfg) return [];
     const { loadGraphqlNativeOperationsFromConfigs } = await import("./graphql-native-loader.js");
-    return loadGraphqlNativeOperationsFromConfigs([cfg]);
+    const sharesName = (await providerNamesIn([])).has(cfg.name.toLowerCase());
+    return loadGraphqlNativeOperationsFromConfigs([{ ...cfg, addedSource: { sharesName } }]);
   }
   if (entry.kind === "grpc") {
     const cfg = toGrpcConfig(entry, home);
     if (!cfg) return [];
     const { loadGrpcNativeOperationsFromConfigs } = await import("./grpc-native-loader.js");
-    return loadGrpcNativeOperationsFromConfigs([cfg]);
+    const sharesName = (await providerNamesIn([])).has(cfg.name.toLowerCase());
+    return loadGrpcNativeOperationsFromConfigs([{ ...cfg, addedSource: { sharesName } }]);
   }
   if (entry.kind === "mcp") {
     return loadMcpSourceOperations([entry]);
@@ -178,22 +204,31 @@ async function mergeCustomSourceOperationsImpl(loaded: LoadedSpec): Promise<Load
   const file = await readCustomSourcesFile(home);
   let operations = loaded.operations;
   const openapis = loaded.openapis ? [...loaded.openapis] : loaded.openapi ? [loaded.openapi] : [];
+  let addedDocuments = false;
 
   if (file.sources.length > 0) {
+    const providerNames = await providerNamesIn(loaded.operations);
+    if (!loaded.multi) {
+      // The single document becomes the first of several, so its operations must say so.
+      operations = operations.map((op) =>
+        op.specIndex === undefined && (op.protocolKind ?? "openapi") === "openapi"
+          ? { ...op, specIndex: 0 }
+          : op
+      );
+    }
     const openapiLike = file.sources.filter((s) => s.kind === "openapi" || s.kind === "discovery");
     for (const entry of openapiLike) {
-      const ops = await loadOpenApiLikeSource(entry, home);
-      operations = mergeOps(operations, fromCustomSource(ops));
-      if (ops.length > 0 && entry.cachePath) {
-        try {
-          const built = await loadOpenAPIFromAbsolutePath(
-            resolveSafeSourceCachePath(home, entry.id, entry.cachePath)
-          );
-          openapis.push(built.openapi);
-        } catch {
-          /* skip */
-        }
-      }
+      const added = await loadAddedDocument(entry, home);
+      if (!added) continue;
+      const specIndex = openapis.push(added.openapi) - 1;
+      addedDocuments = true;
+      operations = mergeOps(
+        operations,
+        fromCustomSource(
+          added.operations.map((op) => ({ ...op, specIndex })),
+          providerNames
+        )
+      );
     }
 
     const gqlConfigs = file.sources
@@ -202,8 +237,13 @@ async function mergeCustomSourceOperationsImpl(loaded: LoadedSpec): Promise<Load
       .filter((c): c is GraphQLSourceConfig => c !== null);
     if (gqlConfigs.length) {
       const { loadGraphqlNativeOperationsFromConfigs } = await import("./graphql-native-loader.js");
-      const gqlOps = await loadGraphqlNativeOperationsFromConfigs(gqlConfigs);
-      operations = mergeOps(operations, fromCustomSource(gqlOps));
+      const gqlOps = await loadGraphqlNativeOperationsFromConfigs(
+        gqlConfigs.map((c) => ({
+          ...c,
+          addedSource: { sharesName: providerNames.has(c.name.toLowerCase()) },
+        }))
+      );
+      operations = mergeOps(operations, fromCustomSource(gqlOps, providerNames));
     }
 
     const grpcConfigs = file.sources
@@ -212,8 +252,13 @@ async function mergeCustomSourceOperationsImpl(loaded: LoadedSpec): Promise<Load
       .filter((c): c is GrpcSourceConfig => c !== null);
     if (grpcConfigs.length) {
       const { loadGrpcNativeOperationsFromConfigs } = await import("./grpc-native-loader.js");
-      const grpcOps = await loadGrpcNativeOperationsFromConfigs(grpcConfigs);
-      operations = mergeOps(operations, grpcOps);
+      const grpcOps = await loadGrpcNativeOperationsFromConfigs(
+        grpcConfigs.map((c) => ({
+          ...c,
+          addedSource: { sharesName: providerNames.has(c.name.toLowerCase()) },
+        }))
+      );
+      operations = mergeOps(operations, fromCustomSource(grpcOps, providerNames));
     }
 
     const mcpOps = await loadMcpSourceOperations(file.sources);
@@ -244,7 +289,7 @@ async function mergeCustomSourceOperationsImpl(loaded: LoadedSpec): Promise<Load
   return {
     ...loaded,
     operations: withRisk,
-    ...(openapis.length > 1 ? { openapis, multi: true } : {}),
+    ...(openapis.length > 1 || addedDocuments ? { openapis, multi: true } : {}),
   };
 }
 

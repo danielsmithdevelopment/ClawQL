@@ -513,6 +513,22 @@ export function resolveBundledProvider(raw: string | undefined): BundledProvider
   return BUNDLED_PROVIDERS[raw.trim().toLowerCase()];
 }
 
+/** Every name a built-in provider can have, including each Google Cloud and AWS API. */
+export async function listBuiltInProviderNames(): Promise<string[]> {
+  const root = getPackageRoot();
+  const slugs = await Promise.all(
+    ["providers/google/google-top50-apis.json", "providers/aws/aws-top50-apis.json"].map(
+      async (file) => {
+        const data = JSON.parse(await readFile(resolvePath(root, file), "utf-8")) as {
+          apis: { slug: string }[];
+        };
+        return data.apis.map((api) => api.slug.toLowerCase());
+      }
+    )
+  );
+  return [...listBundledProviderIds(), ...listBundledProviderGroupIds(), ...slugs.flat()];
+}
+
 export function listBundledProviderIds(): string[] {
   return Object.keys(BUNDLED_PROVIDERS);
 }

@@ -8,6 +8,11 @@ const graphqlSources = new Map<string, { endpoint: string; headers: Record<strin
 
 const grpcClients = new Map<string, grpc.Client>();
 
+/** An added source must not replace the endpoint of a provider that has the same name. */
+export function nativeRegistryLabel(label: string, addedSource: object | undefined): string {
+  return addedSource ? `source:${label}` : label;
+}
+
 export function registerGraphQLSource(
   label: string,
   endpoint: string,

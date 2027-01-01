@@ -141,6 +141,7 @@ export const catalogSqliteNeedsRebuild = (
         const row = db.prepare("SELECT COUNT(*) AS n FROM operations").get() as
           { n?: number } | undefined;
         if (!row || Number(row.n) === 0) return true;
+        if (readMeta(db, "version") !== CATALOG_VERSION) return true;
       } finally {
         db.close();
       }
@@ -178,6 +179,9 @@ function resolveBuildCatalogCliPath(): string {
   }
   return candidates[0]!;
 }
+
+/** 2: every added operation says which document it belongs to. */
+const CATALOG_VERSION = "2";
 
 const SCHEMA_SQL = `
 PRAGMA journal_mode = WAL;
@@ -223,7 +227,7 @@ export const writeCatalogSqliteEffect = (
       try {
         db.exec("DELETE FROM operations; DELETE FROM openapi_docs; DELETE FROM meta;");
         const insMeta = db.prepare("INSERT INTO meta(key, value) VALUES (?, ?)");
-        insMeta.run("version", "1");
+        insMeta.run("version", CATALOG_VERSION);
         insMeta.run("multi", input.multi || input.openapis.length > 1 ? "1" : "0");
         insMeta.run("ops", String(input.operations.length));
         insMeta.run("docs", String(input.openapis.length));
@@ -255,6 +259,19 @@ function readMeta(db: DatabaseSyncInstance, key: string): string | null {
   const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(key) as
     { value?: string } | undefined;
   return typeof row?.value === "string" ? row.value : null;
+}
+
+/**
+ * An older catalog did not record which document an added operation belongs to. Marking it as
+ * added makes `execute` refuse it instead of sending it to the first provider.
+ */
+function markUnindexedAddedOp(op: Operation): Operation {
+  const added =
+    op.specIndex === undefined &&
+    (op.protocolKind ?? "openapi") === "openapi" &&
+    op.specLabel !== undefined &&
+    op.id.startsWith(`${op.specLabel}::`);
+  return added ? { ...op, customSource: true } : op;
 }
 
 function readOperations(db: DatabaseSyncInstance): Operation[] {
@@ -323,13 +340,15 @@ export const loadCatalogSqliteSlimEffect = (
     try: () => {
       const db = openDb(path, true);
       try {
-        const ops = readOperations(db);
+        const stored = readOperations(db);
+        const ops =
+          readMeta(db, "version") === CATALOG_VERSION ? stored : stored.map(markUnindexedAddedOp);
         const docs = Number.parseInt(readMeta(db, "docs") ?? "1", 10) || 1;
         const multi = readMeta(db, "multi") === "1" || docs > 1;
         const cache = new Map<number, OpenAPIDoc>();
         const openapi = lazyOpenapiDoc(path, 0, cache);
         const openapis =
-          docs > 1
+          docs > 1 || multi
             ? Array.from({ length: docs }, (_, i) => lazyOpenapiDoc(path, i, cache))
             : undefined;
         return {
