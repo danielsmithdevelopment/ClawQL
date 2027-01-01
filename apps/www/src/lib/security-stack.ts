@@ -19,7 +19,7 @@ export type SecurityStackPhase = {
 export const securityStackHeadline = 'Defense in depth — every layer assumes the one before it can fail.'
 
 export const securityStackSummary =
-  'ClawQL’s security stack runs from supply chain through tool-call gates, containment, redaction, detection, and tamper-evident audit. Hardware attestation underneath is optional when the operator itself cannot be trusted.'
+  'ClawQL’s security stack runs from supply chain through tool-call gates, containment, redaction, detection, and tamper-evident audit. This page maps the full design: some layers are off by default, some depend on how you deploy, and hardware attestation is planned.'
 
 export const securityStackPhases: readonly SecurityStackPhase[] = [
   {
@@ -30,21 +30,12 @@ export const securityStackPhases: readonly SecurityStackPhase[] = [
         n: 1,
         title: 'Supply chain',
         body: 'Code, containers and node images: verify, sign, admit.',
-        tags: [
-          'Trivy',
-          'Syft',
-          'Cosign',
-          'Kyverno',
-          'Packer',
-          'Ansible CIS hardening',
-          'Approved AMIs',
-          'gdp-ts compile-time proofs',
-        ],
+        tags: ['Trivy', 'Syft', 'Cosign', 'Kyverno', 'Packer', 'gdp-ts compile-time proofs'],
       },
       {
         n: 2,
         title: 'Model weights',
-        body: 'Checked against a signed manifest on every start.',
+        body: 'Designed to check weights against a signed manifest at start. Not on by default.',
         tags: ['SHA-256 manifest', 'Cosign signature', 'Init-container check'],
       },
       {
@@ -54,11 +45,11 @@ export const securityStackPhases: readonly SecurityStackPhase[] = [
         tags: [
           'HashiCorp Vault',
           'Single-use tokens',
-          'Response wrapping',
+
           'AWS secrets engine',
-          'EKS Pod Identity',
+
           'IRSA',
-          'STS session policies',
+
           'identity provider-signed scope tokens',
           'Kubernetes RBAC',
           'Istio mTLS (SPIFFE)',
@@ -74,14 +65,14 @@ export const securityStackPhases: readonly SecurityStackPhase[] = [
       {
         n: 4,
         title: 'Tool-call gate',
-        body: 'Known attacks blocked before the call runs.',
+        body: 'Blocks known attacks before the call runs, when Panguard enforcement is turned on.',
         tags: ['Panguard', 'Agent Threat Rules (ATR)'],
       },
       {
         n: 5,
         title: 'Information-flow policy',
-        body: 'Data flows only where its label allows.',
-        tags: ['OpenAPPA', 'Deny-by-default rules'],
+        body: 'Session labels can stop untrusted content from driving sensitive actions.',
+        tags: ['Session labels', 'Untrusted-content checks'],
       },
     ],
   },
@@ -92,12 +83,12 @@ export const securityStackPhases: readonly SecurityStackPhase[] = [
       {
         n: 6,
         title: 'Containment',
-        body: 'Isolated compute; only declared network paths.',
+        body: 'Isolated compute and declared network paths, depending on how you deploy.',
         tags: [
           'Kata Containers',
           'Agent Substrate microVMs',
           'gVisor',
-          'Tetragon in-kernel blocking',
+
           'Security groups',
           'NetworkPolicy via CNI',
           'Calico or Cilium',
@@ -107,14 +98,14 @@ export const securityStackPhases: readonly SecurityStackPhase[] = [
       {
         n: 7,
         title: 'Data redaction',
-        body: 'Personal data removed before logs or events leave.',
-        tags: ['Microsoft Presidio', 'Fluent Bit log pipeline', 'Event payload redaction'],
+        body: 'Can remove personal data before logs or events leave, when redaction is turned on.',
+        tags: ['Microsoft Presidio', 'Event payload redaction'],
       },
       {
         n: 8,
         title: 'Detect & respond',
-        body: 'Sees what code actually does, then quarantines.',
-        tags: ['Falco', 'gVisor engine', 'In-guest sensors', 'Falco Talon'],
+        body: 'Can watch what code does while it runs, when you deploy Falco. Automatic quarantine is not shipped.',
+        tags: ['Falco'],
       },
     ],
   },
@@ -125,7 +116,7 @@ export const securityStackPhases: readonly SecurityStackPhase[] = [
       {
         n: 9,
         title: 'Tamper-evident audit',
-        body: 'Write-once; any edit breaks the chain.',
+        body: 'Any edit breaks the chain. Write-once where remote Object Lock is configured.',
         tags: ['WORM log', 'Hash chain', 'Merkle roots'],
       },
     ],
@@ -139,6 +130,6 @@ export const securityStackAgentsNote = {
 
 export const securityStackHardware = {
   title: 'Hardware foundation (optional)',
-  body: 'Watchdog off the host; attested execution.',
-  tags: ['NVIDIA Sentry on BlueField-4', 'clawql-tee'] as const,
+  body: 'Planned. clawql-tee is software-simulated today, and no hardware adapter ships yet.',
+  tags: ['clawql-tee (software-simulated)'] as const,
 } as const

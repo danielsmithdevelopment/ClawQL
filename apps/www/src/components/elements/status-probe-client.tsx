@@ -154,7 +154,7 @@ export function StatusProbeClient() {
       <div className="text-sm text-mist-700">
         <p>
           Policy:{' '}
-          <strong>{status?.policy?.mcp_executions ?? 'unlimited'} MCP executions</strong>
+          <strong>MCP executions: {status?.policy?.mcp_executions ?? 'not reported'}</strong>
           {status?.policy?.worker_side_meter === false
             ? ' · no Worker-side meter'
             : null}

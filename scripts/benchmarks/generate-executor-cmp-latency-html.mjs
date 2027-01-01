@@ -348,9 +348,7 @@ function renderHtml(chart) {
   <meta property="og:title" content="ClawQL vs Executor — equal-arm latency"/>
   <meta property="og:description" content="Equalized ClawQL overhead p50 ${h.clawql_p50_ms}ms · Executor ${execSourceLabel} ${h.executor_p50_ms}ms · ${ratioLabel}"/>
   <meta property="og:url" content="${escapeHtml(CANONICAL)}"/>
-  <link rel="preconnect" href="https://fonts.googleapis.com"/>
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
-  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,650;9..144,750&family=Source+Sans+3:wght@400;600;700&display=swap" rel="stylesheet"/>
+  <link href="fonts.css" rel="stylesheet"/>
   <style>
     :root {
       --ink: #0c1a1a;

@@ -35,7 +35,7 @@ const loopSteps = [
     index: '03',
     title: 'Act',
     kit: 'Full ClawQL tool surface',
-    body: 'memory_recall pulls prior context. Structured ontology queries enumerate exact entities — no near-misses. execute acts on connected backends. Every action writes to the WORM trail before acknowledgment.',
+    body: 'memory_recall pulls prior context. Structured ontology queries enumerate exact entities — no near-misses. execute acts on connected backends. Actions that go through the gateway are written to a hash-chained audit trail.',
   },
   {
     index: '04',
@@ -58,15 +58,19 @@ const benchRows = [
 ] as const
 
 const teeRows = [
-  { layer: 'Cosign binary attestation', proves: 'Binary is exactly clawql-tee vX.Y, unmodified' },
+  { layer: 'Cosign binary attestation', proves: 'The binary is the signed build, unmodified' },
   { layer: 'WASM capability sandbox', proves: 'Tool code cannot access undeclared capabilities' },
-  { layer: 'Attestation-gated virtual keys', proves: 'Model API access only after hardware verification' },
+  { layer: 'Attestation-gated virtual keys', proves: 'Planned: model API access only after attestation' },
   {
     layer: 'WORM audit trail',
-    proves: 'Hash-chained local trail on by default; fleet celld acks after disk quorum (bucket replication follows)',
+    proves:
+      'Changes to the hash-chained trail can be detected; fleet celld acks after disk quorum (bucket replication follows)',
   },
-  { layer: 'QR air-gap transport', proves: 'Audit reaches verifier via a channel the operator cannot influence' },
-  { layer: 'GPU confidential computing', proves: 'Model weights and inputs never exposed to the host' },
+  {
+    layer: 'QR air-gap transport',
+    proves: 'Planned: audit reaches the verifier over a channel the operator cannot influence',
+  },
+  { layer: 'GPU confidential computing', proves: 'Planned: keep model weights and inputs hidden from the host' },
 ] as const
 
 const differentiators = [
@@ -113,7 +117,7 @@ const verticals = [
   },
   {
     name: 'Government',
-    body: 'Outcome accountability, Arweave-anchored baselines, FOIA-ready document vault, state auditor API',
+    body: 'Planned: outcome accountability, write-once baselines, document vault, state auditor API',
   },
   {
     name: 'Lending',
@@ -135,16 +139,16 @@ const securityItems = [
     body: 'Apache 2.0 core. Full agent stack on your cluster. No forced SaaS data plane.',
   },
   {
-    title: 'WORM audit per action',
-    body: 'Merkle-chained local WORM on by default. Fleet LTX acks after disk quorum; bucket replication follows. Every tool call, inference call, and human decision.',
+    title: 'Hash-chained audit trail',
+    body: 'Records actions that go through the gateway, including human decisions. On by default in the upcoming 8.0 release. Fleet LTX acks after disk quorum; bucket replication follows.',
   },
   {
     title: 'ATR scoping',
-    body: 'Agents can only call tools declared in their scope. Panguard ATR fail-closed enforcement is opt-in in 8.0 (CLAWQL_PANGUARD_PROXY_PLUGIN=1).',
+    body: 'Agents can only call tools declared in their scope. Panguard ATR fail-closed enforcement is opt-in in the upcoming 8.0 release (CLAWQL_PANGUARD_PROXY_PLUGIN=1).',
   },
   {
     title: 'Cosign-signed images',
-    body: 'Kyverno admission enforcement on the cluster. Unsigned images never run.',
+    body: 'The Helm chart checks signatures on ClawQL images at admission. Third-party images are pinned by digest, not signature-checked.',
   },
   {
     title: 'clawql-tee',
@@ -183,12 +187,13 @@ export function AgentsLanding() {
               Agents
             </h1>
             <p className="agents-hero__headline">
-              Agents that decide when to act. Interfaces they build for the moment. Audit trails that prove everything.
+              Agents that decide when to act. Interfaces they build for the moment. Audit trails you can check.
             </p>
             <p className="agents-hero__lede">
               Agentic infrastructure for regulated production work — event-driven sessions, structured institutional
-              recall, software-simulated TEE today (hardware adapters planned), and a WORM trail on every action.
-              Mechanism-proven on OpenBench mini-firm Calderwood &amp; Harkness tasks (B-7).
+              recall, software-simulated TEE today (hardware adapters planned), and a hash-chained audit trail for
+              actions that go through the gateway. Mechanism-proven on OpenBench mini-firm Calderwood &amp; Harkness
+              tasks (B-7).
             </p>
             <div className="mt-10 flex flex-col gap-4 sm:flex-row sm:items-center">
               <ButtonLink href={site.urls.signup} size="lg" color="light">
@@ -209,12 +214,13 @@ export function AgentsLanding() {
         headline="Built for production, not demo loops"
         subheadline={
           <p>
-            Apache 2.0 core · Event-driven, not prompt-driven · OpenBench mini-firm proven · WORM trail on by default
+            Apache 2.0 core · Event-driven, not prompt-driven · OpenBench mini-firm proven · Hash-chained audit trail
           </p>
         }
       >
         <p className="max-w-3xl text-[1.05rem] leading-relaxed">
-          No human starts the session. No developer builds the interface. Everything is recorded.
+          No human starts the session. No developer builds the interface. Actions that go through the gateway are
+          recorded.
         </p>
       </Section>
 
@@ -369,17 +375,20 @@ export function AgentsLanding() {
       >
         <p className="mb-8 max-w-3xl text-[1.05rem] leading-relaxed">
           DO-compatible runtime with a software-simulated TEE today; AMD SEV-SNP, Intel TDX, and AWS Nitro Enclaves
-          adapters are planned. Simulated attestation proves what software is running. Vault can release secrets only
-          after verification when hardware adapters ship. GPU confidential computing and QR optical audit export
-          (fountain codes, encryption, HMAC, Merkle verification) are planned.
+          adapters are planned. Simulated attestation lets you test the flow. It does not prove what software is
+          running. Releasing Vault secrets only after verification is planned with the hardware adapters. GPU
+          confidential computing and QR optical audit export (fountain codes, encryption, HMAC, Merkle verification) are
+          planned.
         </p>
         <div className="-mx-6 overflow-x-auto px-6 sm:mx-0 sm:px-0">
           <table className="agents-compare min-w-[40rem]">
-            <caption>The complete zero-trust chain — no single link requires trusting any party.</caption>
+            <caption>
+              The planned chain. The TEE is software-simulated today, so none of this is hardware proof yet.
+            </caption>
             <thead>
               <tr>
                 <th scope="col">Layer</th>
-                <th scope="col">What it proves</th>
+                <th scope="col">What it is meant to show</th>
               </tr>
             </thead>
             <tbody>
@@ -438,7 +447,7 @@ export function AgentsLanding() {
         </p>
         <div className="-mx-6 overflow-x-auto px-6 sm:mx-0 sm:px-0">
           <table className="agents-compare min-w-[40rem]">
-            <caption>RockYourLobster tiers — TEE deployments for regulated buyers.</caption>
+            <caption>RockYourLobster tiers. clawql-tee is software-simulated today.</caption>
             <thead>
               <tr>
                 <th scope="col">Tier</th>
@@ -569,8 +578,7 @@ export function AgentsLanding() {
         subheadline={
           <p>
             Engineering and compliance teams: start with the gateway and memory. When you need structured ontology
-            recall, Streams event triggers, or clawql-tee for regulated environments — it&apos;s the same endpoint, no
-            second vendor conversation.
+            recall or Streams event triggers, it&apos;s the same endpoint, no second vendor conversation.
           </p>
         }
         cta={

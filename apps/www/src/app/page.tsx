@@ -64,8 +64,8 @@ export default function Page() {
         subheadline={
           <p>
             ClawQL is agentic infrastructure for production work in regulated industries. Autonomous event-driven
-            agents. Structured institutional knowledge recall. Optional hardware attestation (clawql-tee). A WORM audit
-            trail on every action — before every acknowledgment.
+            agents. Structured institutional knowledge recall. Optional hardware attestation (clawql-tee;
+            software-simulated today). A hash-chained audit trail of the actions that go through the gateway.
           </p>
         }
         cta={
@@ -79,6 +79,7 @@ export default function Page() {
               </PlainButtonLink>
             </div>
             <InstallCommand className="w-full max-w-lg" snippet={site.installCommand} />
+            <p className="max-w-lg text-xs/5 text-mist-600 dark:text-mist-400">{site.releaseNote}</p>
             <ProofChipRow chips={homepageProofChips} />
           </div>
         }
@@ -213,8 +214,8 @@ export default function Page() {
           <p>
             Core discovery and execution — plus skills_list / skills_get — are always on. Memory and documents are
             default on (opt out). Schedule, notify, workflow, Onyx, sandbox, and IDP tools opt in when you need them —
-            compose with CLAWQL_INSTANCE_SPEC / CLAWQL_TIER in 8.0. Same surface in Cursor, OpenClaw, or your Kubernetes
-            cluster. Document workflows (archive intake → Docling → Onyx → VDR) live on the{' '}
+            compose with CLAWQL_INSTANCE_SPEC / CLAWQL_TIER in the upcoming 8.0 release. Same surface in Cursor,
+            OpenClaw, or your Kubernetes cluster. Document workflows (archive intake → Docling → Onyx → VDR) live on the{' '}
             <Link href={site.urls.idp} className="font-medium underline underline-offset-2">
               IDP page
             </Link>
@@ -238,7 +239,8 @@ export default function Page() {
           <p>
             ClawQL documents how container images are scanned, signed, and enforced from CI through Kubernetes admission
             — plus a 32-module curriculum for agentic AI deployments. ATR scoping limits what each agent can call.
-            Panguard fail-closed enforcement is opt-in in 8.0 (set CLAWQL_PANGUARD_PROXY_PLUGIN=1) — not default-on.
+            Panguard fail-closed enforcement is opt-in in the upcoming 8.0 release (set CLAWQL_PANGUARD_PROXY_PLUGIN=1)
+            — not default-on.
           </p>
         }
         cta={
@@ -288,7 +290,7 @@ export default function Page() {
         <Faq
           id="faq-3"
           question="How is this different from managed agent platforms?"
-          answer="Managed platforms wait for a human to start a session and keep audit on their side. ClawQL Streams wakes agents from event sources, Protocol Fabric connects any protocol via MCP, and the WORM trail stays on your bucket or cluster. Self-host on Apache 2.0, or use clawql-tee when the operator itself cannot be in the trust model."
+          answer="Managed platforms wait for a human to start a session and keep audit on their side. ClawQL Streams wakes agents from event sources, Protocol Fabric connects any protocol via MCP, and the audit trail stays on your bucket or cluster. Self-host on Apache 2.0. clawql-tee, for cases where the operator itself cannot be trusted, is software-simulated today."
         />
         <Faq
           id="faq-4"

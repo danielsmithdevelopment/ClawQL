@@ -12,7 +12,7 @@ import { site } from '@/lib/site'
 export const metadata = pageMetadata({
   title: 'About',
   description:
-    'ClawQL provides the Agentic Gateway as the Foundational Platform for Auditable Production AI — Regional Hubs, Dedicated Virtual Gateways, and Edge swarm.',
+    'ClawQL provides the Agentic Gateway as the Foundational Platform for Auditable Production AI. Self-host it today; the multi-gateway fabric is planned.',
   path: '/about',
 })
 
@@ -26,8 +26,8 @@ export default function Page() {
           <p>
             ClawQL is the Foundational Platform where agents <strong>search</strong> APIs, <strong>execute</strong>{' '}
             operations, <strong>recall</strong> vault knowledge, <strong>ingest</strong> documents, and{' '}
-            <strong>audit</strong> what happened — from multi-tenant Regional Hubs to Dedicated Virtual Gateways and
-            Edge Gateways on every laptop.
+            <strong>audit</strong> what happened. You can self-host one gateway today. Regional Hubs, Dedicated
+            Virtual Gateways and Edge Gateways that work together as one fabric are planned.
           </p>
         }
       />

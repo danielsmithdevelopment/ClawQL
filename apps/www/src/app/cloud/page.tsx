@@ -97,8 +97,7 @@ export default function Page() {
       <h2>Models</h2>
       <p>
         Bring your own keys, stored in the vault. ClawQL never handles model providers&apos; consumer-subscription
-        credentials. Policy-routed model selection and sovereign inference inside the tenant boundary are available on
-        hosted plans or as design where marked on <Link href={site.urls.pricing}>/pricing</Link>.
+        credentials. Model calls that stay inside your own boundary are planned for hosted use.
       </p>
 
       <h2>Same stack, self-hosted</h2>
