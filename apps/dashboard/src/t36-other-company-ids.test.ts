@@ -11,7 +11,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION } from "clawql-agents";
-import { parkMandateExecute } from "clawql-api";
+import { parkMandateExecute, resetPendingSqliteCacheForTests } from "clawql-api";
 import { mintAgentChatTurnTokenEffect } from "clawql-auth";
 import { Effect } from "effect";
 import { createHash } from "node:crypto";
@@ -1572,6 +1572,9 @@ async function attack(w: TwoCompanyWorld, route: string, c: Case): Promise<strin
   const theirs = c.attackerRequest ? await c.attackerRequest(w, mine) : mine;
   // Company A's own work, for this case or an earlier one, must not look like B's doing.
   await w.settled(ORG_A);
+  // An open SQLite file of A is rewritten when its handle is garbage collected, which can happen
+  // while B is calling. Closing it now keeps that write out of the comparison.
+  resetPendingSqliteCacheForTests();
   const secrets = [ALPHA, ALPHA_BODY, ...(mine.marker ? [mine.marker] : [])];
   const isRunnerOrGuest = Boolean(mine.bearer) || route.endsWith("/guest");
   for (const attacker of ["b.admin", "b.member"] as const) {

@@ -16,6 +16,7 @@ import {
 import { resolveClawqlHome } from "../spec/custom-sources-store.js";
 import { hashPendingArgsEffect } from "./args-hash.js";
 import {
+  decideOnceEffect,
   newExecutionIdEffect,
   pendingTtlHours,
   readPendingExecutionEffect,
@@ -26,6 +27,7 @@ import {
 } from "./pending-execution-store.js";
 import {
   mandateIdempotencyKey,
+  type DecideOnceInput,
   type OutcomeUnknownResolve,
   type ParkExecuteResult,
   type PendingExecutionRecord,
@@ -56,6 +58,11 @@ export type DecidePendingOptions = {
    * Agents never hold this identity; MCP `resume` is decline-only.
    */
   readonly approvedBy?: SourceProposalPrincipal;
+  /**
+   * Saves the caller's own audit entry. Called only for the decision that wins, before it is
+   * saved. If it rejects, the call stays pending.
+   */
+  readonly record?: () => Promise<void>;
 };
 
 export type ConsumeApprovedInput = {
@@ -234,19 +241,6 @@ export const PendingExecutionLive = Layer.succeed(
             new Error(`Execution ${executionId} is not pending (status=${record.status})`)
           );
         }
-        if (isExpired(record)) {
-          const expired = yield* updatePendingStatusEffect(
-            executionId,
-            { status: "expired", lastError: "pending execution expired" },
-            home,
-            orgId,
-            context
-          );
-          return yield* Effect.fail(
-            new Error(`Execution ${executionId} expired at ${expired.expiresAt}`)
-          );
-        }
-
         const expectedHash = yield* hashPendingArgsEffect({
           operationId: record.operationId,
           args: record.args,
@@ -259,34 +253,80 @@ export const PendingExecutionLive = Layer.succeed(
           );
         }
 
+        const { argsHash } = record;
+        const decideOnce = (
+          patch: DecideOnceInput["patch"],
+          beforeCommit?: () => Promise<void>
+        ): Effect.Effect<PendingExecutionRecord, Error> =>
+          Effect.gen(function* () {
+            const decided = yield* decideOnceEffect(
+              executionId,
+              { argsHash, patch, beforeCommit },
+              home,
+              orgId,
+              context
+            );
+            if (decided) return decided;
+            const now = yield* readPendingExecutionEffect(executionId, home, orgId, context);
+            return yield* Effect.fail(
+              new Error(
+                now?.status === "pending"
+                  ? `Execution ${executionId} expired at ${now.expiresAt}`
+                  : `Execution ${executionId} is not pending (status=${now?.status ?? "deleted"})`
+              )
+            );
+          });
+
+        if (isExpired(record)) {
+          const expired = yield* decideOnce({
+            status: "expired",
+            lastError: "pending execution expired",
+          });
+          return yield* Effect.fail(
+            new Error(`Execution ${executionId} expired at ${expired.expiresAt}`)
+          );
+        }
+
         const now = new Date().toISOString();
+        const entry = {
+          timestamp: now,
+          sessionId: decisionSessionId(),
+          metadata: {
+            ...companyAndPerson(record),
+            executionId,
+            operationId: record.operationId,
+            argsHash,
+          },
+        };
         if (decision === "decline") {
           const declinedBy = options?.approvedBy
             ? yield* formatSourceProposalPrincipalEffect(options.approvedBy)
             : undefined;
-          const declined = yield* updatePendingStatusEffect(
-            executionId,
-            { status: "declined", approvedAt: null, completedAt: now },
-            home,
-            orgId,
-            context
-          );
-          yield* appendProcessWormLazyEffect({
-            type: "HUMAN_REJECTION",
-            timestamp: now,
-            sessionId: decisionSessionId(),
-            metadata: {
-              ...companyAndPerson(record),
-              executionId,
-              operationId: record.operationId,
-              argsHash: record.argsHash,
-              ...(declinedBy ? { declinedBy } : {}),
-            },
-          });
           // The console writes its own review entry for a decision made there.
-          if (getMcpRequestContext()) {
-            yield* recordHeldCallOutcomeEffect({ ...record, outcome: "declined" });
-          }
+          const calledOverMcp = Boolean(getMcpRequestContext());
+          let unsaved: Error | undefined;
+          const declined = yield* decideOnce(
+            { status: "declined", approvedAt: null, completedAt: now },
+            async () => {
+              await options?.record?.();
+              if (calledOverMcp) {
+                await Effect.runPromise(
+                  recordHeldCallOutcomeEffect({ ...record, outcome: "declined" })
+                );
+              }
+              // A decline still applies when WORM is down. The caller is told below.
+              await Effect.runPromise(
+                appendProcessWormLazyEffect({
+                  type: "HUMAN_REJECTION",
+                  ...entry,
+                  metadata: { ...entry.metadata, ...(declinedBy ? { declinedBy } : {}) },
+                })
+              ).catch((cause: unknown) => {
+                unsaved = cause instanceof Error ? cause : new Error(String(cause));
+              });
+            }
+          );
+          if (unsaved) return yield* Effect.fail(unsaved);
           return declined;
         }
 
@@ -300,26 +340,16 @@ export const PendingExecutionLive = Layer.succeed(
           );
         }
         const approvedByFormatted = yield* formatSourceProposalPrincipalEffect(approvedBy);
-        yield* appendProcessWormLazyEffect({
-          type: "HUMAN_APPROVAL",
-          timestamp: now,
-          sessionId: decisionSessionId(),
-          metadata: {
-            ...companyAndPerson(record),
-            executionId,
-            operationId: record.operationId,
-            argsHash: record.argsHash,
-            approvedBy: approvedByFormatted,
-          },
+        return yield* decideOnce({ status: "approved", approvedAt: now }, async () => {
+          await options?.record?.();
+          await Effect.runPromise(
+            appendProcessWormLazyEffect({
+              type: "HUMAN_APPROVAL",
+              ...entry,
+              metadata: { ...entry.metadata, approvedBy: approvedByFormatted },
+            })
+          );
         });
-        const approved = yield* updatePendingStatusEffect(
-          executionId,
-          { status: "approved", approvedAt: now },
-          home,
-          orgId,
-          context
-        );
-        return approved;
       }),
 
     tryConsume: (input) =>

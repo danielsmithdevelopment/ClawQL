@@ -96,3 +96,19 @@ export type ParkExecuteResult = {
 export function mandateIdempotencyKey(executionId: string): string {
   return `clawql-mandate:${executionId.trim()}`;
 }
+
+/** Turn one pending call into approved, declined or expired. Only the first attempt succeeds. */
+export type DecideOnceInput = {
+  readonly argsHash: string;
+  readonly patch: {
+    readonly status: "approved" | "declined" | "expired";
+    readonly approvedAt?: string | null;
+    readonly completedAt?: string | null;
+    readonly lastError?: string | null;
+  };
+  /**
+   * Runs once this attempt has won, before the decision is saved. If it rejects, the call stays
+   * pending. Audit entries go here, so an attempt that is refused never writes one.
+   */
+  readonly beforeCommit?: () => Promise<void>;
+};

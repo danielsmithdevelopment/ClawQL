@@ -13,6 +13,7 @@ import { withWxFileLock, type McpRequestContext } from "clawql-core";
 import { resolveClawqlHome } from "../spec/custom-sources-store.js";
 import { pendingStoreBackend } from "./pending-store-backend.js";
 import {
+  decideOncePostgresEffect,
   deletePendingPostgresEffect,
   listPendingPostgresIdsEffect,
   readPendingPostgresEffect,
@@ -33,6 +34,7 @@ import {
 } from "./pending-execution-sqlite.js";
 import {
   claimOutcomeUnknownRedrive,
+  type DecideOnceInput,
   type PendingExecutionRecord,
   type PendingExecutionStatus,
 } from "./pending-execution-types.js";
@@ -41,6 +43,8 @@ const FILE_MODE = 0o600;
 const DIR_MODE = 0o700;
 const ID_PREFIX = "pex_";
 const LOCK_TIMEOUT_MS = 5_000;
+/** A decision holds the lock while its audit entry is saved, which may take 10 seconds. */
+const DECISION_LOCK_TIMEOUT_MS = 15_000;
 
 export type TryConsumeApprovedInput = SqliteConsumeInput;
 
@@ -276,6 +280,55 @@ export const updatePendingStatusEffect = (
   }
   return fileUpdateStatus(executionId, patch, home);
 };
+
+/** SQLite and file stores are used by one machine, so a lock file gives the same guarantee. */
+const decideOnceUnderLock = (
+  executionId: string,
+  input: DecideOnceInput,
+  home: string,
+  orgId: string | undefined,
+  context?: McpRequestContext
+): Effect.Effect<PendingExecutionRecord | null, Error> =>
+  Effect.tryPromise({
+    try: async () => {
+      const path = recordPath(executionId, home);
+      await mkdir(getPendingExecutionsDir(home), { recursive: true, mode: DIR_MODE });
+      return withWxFileLock(
+        path,
+        async () => {
+          const existing = await Effect.runPromise(
+            readPendingExecutionEffect(executionId, home, orgId, context)
+          );
+          const expired = Date.parse(existing?.expiresAt ?? "") <= Date.now();
+          if (
+            existing?.status !== "pending" ||
+            existing.argsHash !== input.argsHash ||
+            expired !== (input.patch.status === "expired")
+          ) {
+            return null;
+          }
+          await input.beforeCommit?.();
+          const next: PendingExecutionRecord = { ...existing, ...input.patch };
+          await Effect.runPromise(writePendingExecutionEffect(next, home, orgId, context));
+          return next;
+        },
+        { timeoutMs: DECISION_LOCK_TIMEOUT_MS, label: `decision ${executionId}` }
+      );
+    },
+    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+  });
+
+/** Decide a pending call once. Null means that another decision or the expiry came first. */
+export const decideOnceEffect = (
+  executionId: string,
+  input: DecideOnceInput,
+  home = resolveClawqlHome(),
+  orgId?: string,
+  context?: McpRequestContext
+): Effect.Effect<PendingExecutionRecord | null, Error> =>
+  pendingStoreBackend() === "postgres"
+    ? decideOncePostgresEffect(executionId, input, process.env, { home, orgId, context })
+    : decideOnceUnderLock(executionId, input, home, orgId, context);
 
 /**
  * Atomic consume in the shared store.

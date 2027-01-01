@@ -1,5 +1,5 @@
 /**
- * Review from the agent's call to its result: REV-01 to REV-04, REV-08, REV-11, REV-13,
+ * Review from the agent's call to its result: REV-01 to REV-04, REV-07, REV-08, REV-11, REV-13,
  * MEM-09 and MEM-10. The agent side is the governed `memory_ingest` handler the gateway
  * registers. The person's side is the console routes with a software passkey.
  */
@@ -21,6 +21,7 @@ import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import type { ApprovalPolicyRow, ReviewItem } from "@/lib/managed/fixtures-ops";
+import { decideManagedReviewEffect } from "@/lib/managed/live/review";
 import {
   enrollWirePasskey,
   startWireWorld,
@@ -236,6 +237,42 @@ describe("Review journey", () => {
     expect(only("HUMAN_APPROVAL")?.approvedBy).toContain(ana.userId);
     expect(only("MANDATE_FINALIZED")).toMatchObject({ ok: true });
     expect(only("TOOL_CALL_RESULT")).toMatchObject({ ok: true, toolName: "memory_ingest" });
+  }, 40_000);
+
+  it("REV-07: when two people decide at the same moment, one wins and only that decision is logged", async () => {
+    const { executionId } = await agentSaves(NOTE);
+    const decideAs = (operatorId: string, decision: "approve" | "decline") =>
+      Effect.runPromiseExit(
+        decideManagedReviewEffect({
+          id: executionId!,
+          kind: "change",
+          decision,
+          operatorId,
+          orgId: ORG,
+        })
+      );
+
+    const exits = await Promise.all([
+      decideAs("user-ana", "approve"),
+      decideAs("user-bo", "approve"),
+      decideAs("user-cy", "decline"),
+    ]);
+    const late = await decideAs("user-dee", "approve");
+
+    expect(exits.filter((exit) => exit._tag === "Success")).toHaveLength(1);
+    expect(late._tag).toBe("Failure");
+    const winner = ["user-ana", "user-bo", "user-cy"][
+      exits.findIndex((exit) => exit._tag === "Success")
+    ];
+    const logged = [
+      ...(await consoleAudit("review.change_approve")),
+      ...(await consoleAudit("review.change_decline")),
+    ];
+    expect(logged.map((entry) => entry.actor)).toEqual([winner]);
+    const decisions = (await gatewayAudit(executionId!)).filter((row) =>
+      ["HUMAN_APPROVAL", "HUMAN_REJECTION"].includes(row.type)
+    );
+    expect(decisions).toHaveLength(1);
   }, 40_000);
 
   it("REV-03 and MEM-10: a declined write never lands and the agent is told a person declined it", async () => {
