@@ -10,7 +10,8 @@
 import { Context, Data, Effect, Layer } from "effect";
 import {
   getCreditAccount,
-  holdCredits,
+  holdUpToCredits,
+  releaseHold,
   spendableBalanceCents,
   type CreditHold,
   type CreditLedgerEntry,
@@ -90,126 +91,126 @@ export function holdOrgWaterfallEffect(
       );
     }
 
+    const baseKey = input.idempotencyKey.trim();
+    if (!baseKey) {
+      return yield* Effect.fail(new OrgWaterfallError({ reason: "idempotencyKey required" }));
+    }
+    const attempt = <A>(what: string, run: () => Promise<A>) =>
+      Effect.tryPromise({
+        try: run,
+        catch: (cause) =>
+          new OrgWaterfallError({ reason: cause instanceof Error ? cause.message : what, cause }),
+      });
+    const short = (overage: number) =>
+      new OrgWaterfallError({
+        reason: `Insufficient org credits for ${input.memberTenantId}: need ${amount}c (short ${overage}c)`,
+      });
+
     const allowOverage = input.allowOverage !== false;
-    const memberAcct = yield* Effect.tryPromise({
-      try: () => getCreditAccount(member.memberTenantId, env),
-      catch: (cause) =>
-        new OrgWaterfallError({
-          reason: cause instanceof Error ? cause.message : "Failed to load member account",
-          cause,
-        }),
-    });
-    const poolAcct = yield* Effect.tryPromise({
-      try: () => getCreditAccount(org.poolTenantId, env),
-      catch: (cause) =>
-        new OrgWaterfallError({
-          reason: cause instanceof Error ? cause.message : "Failed to load pool account",
-          cause,
-        }),
-    });
-    const memberAvail = Math.max(0, spendableBalanceCents(memberAcct));
-    const poolAvail = Math.max(0, spendableBalanceCents(poolAcct));
+    const memberKey = `${baseKey}:member`;
+    const poolKey = `${baseKey}:pool`;
+    if (!allowOverage) {
+      const memberAcct = yield* attempt("Failed to load member account", () =>
+        getCreditAccount(member.memberTenantId, env)
+      );
+      // A repeat already has its credits, so the balance says nothing about it.
+      if (!memberAcct.holds.some((h) => h.idempotencyKey === memberKey)) {
+        const poolAcct = yield* attempt("Failed to load pool account", () =>
+          getCreditAccount(org.poolTenantId, env)
+        );
+        const available = spendableBalanceCents(memberAcct) + spendableBalanceCents(poolAcct);
+        if (available < amount) return yield* Effect.fail(short(amount - available));
+      }
+    }
 
-    const fromMember = Math.min(memberAvail, amount);
-    const remainderAfterMember = amount - fromMember;
-    const fromPool = Math.min(poolAvail, remainderAfterMember);
-    const overageCents = remainderAfterMember - fromPool;
-
-    if (overageCents > 0 && !allowOverage) {
-      return yield* Effect.fail(
-        new OrgWaterfallError({
-          reason:
-            `Insufficient org credits for ${input.memberTenantId}: need ${amount}c, ` +
-            `member ${memberAvail}c + pool ${poolAvail}c (short ${overageCents}c)`,
+    // Each hold decides its amount when it is made, and a repeat gets the same hold. So the split
+    // stays the same, whatever the balances are by then.
+    const hold = (tenantId: string, amountCents: number, idempotencyKey: string, note: string) =>
+      attempt("Hold failed", () =>
+        holdUpToCredits(
+          {
+            tenantId,
+            amountCents,
+            idempotencyKey,
+            resource: input.resource,
+            correlationId: input.correlationId,
+            note: input.note ?? note,
+          },
+          env
+        ).then((result) => {
+          // The credits are back, so this key does not pay for anything any more.
+          if (result.hold.status === "released") {
+            throw new Error("This spend was given back. Use a new idempotencyKey");
+          }
+          return result;
         })
       );
+    const fromMember = yield* hold(
+      member.memberTenantId,
+      amount,
+      memberKey,
+      `org ${org.orgId} waterfall member`
+    );
+    const afterMember = amount - fromMember.hold.amountCents;
+    const fromPool =
+      afterMember > 0
+        ? yield* hold(
+            org.poolTenantId,
+            afterMember,
+            poolKey,
+            `org ${org.orgId} waterfall pool fallthrough`
+          )
+        : undefined;
+    const overageCents = afterMember - (fromPool?.hold.amountCents ?? 0);
+
+    if (overageCents > 0 && !allowOverage) {
+      // Someone else spent the credits after the check. Give back what was taken.
+      yield* attempt("Release failed", async () => {
+        await releaseHold({ tenantId: member.memberTenantId, idempotencyKey: memberKey }, env);
+        await releaseHold({ tenantId: org.poolTenantId, idempotencyKey: poolKey }, env);
+      });
+      return yield* Effect.fail(short(overageCents));
     }
 
-    const baseKey = input.idempotencyKey.trim();
     const slices: WaterfallSlice[] = [];
-    let memberHold: OrgWaterfallHoldResult["memberHold"];
-    let poolHold: OrgWaterfallHoldResult["poolHold"];
-
-    if (fromMember > 0) {
-      const key = `${baseKey}:member`;
-      const result = yield* Effect.tryPromise({
-        try: () =>
-          holdCredits(
-            {
-              tenantId: member.memberTenantId,
-              amountCents: fromMember,
-              idempotencyKey: key,
-              resource: input.resource,
-              correlationId: input.correlationId,
-              note: input.note ?? `org ${org.orgId} waterfall member`,
-            },
-            env
-          ),
-        catch: (cause) =>
-          new OrgWaterfallError({
-            reason: cause instanceof Error ? cause.message : "Member hold failed",
-            cause,
-          }),
-      });
-      memberHold = { hold: result.hold, entry: result.entry };
+    const addSlice = (kind: "member" | "pool", tenantId: string, held: CreditHold) => {
+      if (held.amountCents === 0) return;
       slices.push({
-        kind: "member",
-        tenantId: member.memberTenantId,
-        amountCents: fromMember,
-        holdId: result.hold.id,
-        idempotencyKey: key,
+        kind,
+        tenantId,
+        amountCents: held.amountCents,
+        holdId: held.id,
+        idempotencyKey: held.idempotencyKey,
       });
-    }
-
-    if (fromPool > 0) {
-      const key = `${baseKey}:pool`;
-      const result = yield* Effect.tryPromise({
-        try: () =>
-          holdCredits(
-            {
-              tenantId: org.poolTenantId,
-              amountCents: fromPool,
-              idempotencyKey: key,
-              resource: input.resource,
-              correlationId: input.correlationId,
-              note: input.note ?? `org ${org.orgId} waterfall pool fallthrough`,
-            },
-            env
-          ),
-        catch: (cause) =>
-          new OrgWaterfallError({
-            reason: cause instanceof Error ? cause.message : "Pool hold failed",
-            cause,
-          }),
-      });
-      poolHold = { hold: result.hold, entry: result.entry };
-      slices.push({
-        kind: "pool",
-        tenantId: org.poolTenantId,
-        amountCents: fromPool,
-        holdId: result.hold.id,
-        idempotencyKey: key,
-      });
-    }
-
+    };
+    addSlice("member", member.memberTenantId, fromMember.hold);
+    if (fromPool) addSlice("pool", org.poolTenantId, fromPool.hold);
     if (overageCents > 0) {
       slices.push({
         kind: "overage",
         tenantId: org.billingAdminTenantIds[0] ?? org.poolTenantId,
         amountCents: overageCents,
       });
-      recordOrgWaterfallOverage(org.orgId, overageCents);
     }
 
-    recordOrgWaterfallSplit(org.orgId, fromMember, fromPool, overageCents);
+    const isRepeat = (fromPool ?? fromMember).alreadyExisted;
+    if (!isRepeat) {
+      if (overageCents > 0) recordOrgWaterfallOverage(org.orgId, overageCents);
+      recordOrgWaterfallSplit(
+        org.orgId,
+        fromMember.hold.amountCents,
+        fromPool?.hold.amountCents ?? 0,
+        overageCents
+      );
+    }
 
     return {
       orgId: org.orgId,
       memberTenantId: member.memberTenantId,
       requestedCents: amount,
       slices,
-      memberHold,
-      poolHold,
+      memberHold: fromMember.hold.amountCents > 0 ? fromMember : undefined,
+      poolHold: fromPool && fromPool.hold.amountCents > 0 ? fromPool : undefined,
       overageCents,
       fullyCoveredByCredits: overageCents === 0,
     };

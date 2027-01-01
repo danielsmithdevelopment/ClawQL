@@ -138,6 +138,7 @@ describe("org closed-loop credits", () => {
 
     await allocateFromPoolToMember(
       {
+        idempotencyKey: "move-1",
         orgId: "acme",
         toMemberTenantId: "intern1",
         amountCents: 1000,
@@ -147,6 +148,7 @@ describe("org closed-loop credits", () => {
     );
     await allocateFromPoolToMember(
       {
+        idempotencyKey: "move-2",
         orgId: "acme",
         toMemberTenantId: "senior1",
         amountCents: 5000,
@@ -160,6 +162,7 @@ describe("org closed-loop credits", () => {
 
     await transferWithinOrg(
       {
+        idempotencyKey: "move-3",
         orgId: "acme",
         fromMemberTenantId: "senior1",
         toMemberTenantId: "intern1",
@@ -173,6 +176,7 @@ describe("org closed-loop credits", () => {
     await expect(
       transferWithinOrg(
         {
+          idempotencyKey: "move-4",
           orgId: "acme",
           fromMemberTenantId: "senior1",
           toMemberTenantId: "outsider",
