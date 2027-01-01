@@ -76,7 +76,12 @@ describe("credits + ACH top-up (dry-run)", () => {
         const ach = yield* AchTopupService;
         yield* ach.createTopup({ customerId: "cus_test", amountUsd: 10, tenantId: "t1" });
         const credits = yield* CreditsService;
-        yield* credits.debit({ tenantId: "t1", amountCents: 400, resource: "inference" });
+        yield* credits.debit({
+          tenantId: "t1",
+          amountCents: 400,
+          idempotencyKey: "d-1",
+          resource: "inference",
+        });
       })
     );
     const account = await accountBalance("t1");
@@ -85,7 +90,9 @@ describe("credits + ACH top-up (dry-run)", () => {
     const overdraft = await runPaymentsEffect(
       Effect.gen(function* () {
         const credits = yield* CreditsService;
-        return yield* credits.debit({ tenantId: "t1", amountCents: 9999 }).pipe(Effect.result);
+        return yield* credits
+          .debit({ tenantId: "t1", amountCents: 9999, idempotencyKey: "d-2" })
+          .pipe(Effect.result);
       })
     );
     expect(overdraft._tag).toBe("Failure");

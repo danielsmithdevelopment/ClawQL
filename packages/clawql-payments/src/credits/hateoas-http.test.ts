@@ -131,9 +131,9 @@ describe("credits hateoas http", () => {
       expect(body).toContain("Ontologi");
       expect(body).toContain("@bob");
       expect(body).toContain("$10.00");
-      expect(body).toContain("htmx.org");
+      expect(body).not.toMatch(/<(?:script|link)[^>]+https?:/);
       expect(body).toContain("Payment QR");
-      expect(body).toContain('hx-post="/credits/pay/stage"');
+      expect(body).toContain('<form method="post" action="/credits/pay/stage"');
       expect(body).toContain("Stage payment");
 
       const json = await fetch(`${base}/credits/pay?to=%40bob&amount=10`, {
@@ -143,6 +143,26 @@ describe("credits hateoas http", () => {
       const envelope = (await json.json()) as { kind: string; links: { clawql: string } };
       expect(envelope.kind).toBe("credits.pay");
       expect(envelope.links.clawql).toContain("clawql://pay?");
+    });
+  });
+
+  it("no page contacts Google", async () => {
+    await withApp(async (base) => {
+      for (const path of [
+        "",
+        "/pay",
+        "/pay?to=%40bob&amount=10",
+        "/topup",
+        "/activity",
+        "/request/new",
+        "/request/invite",
+        "/org",
+      ]) {
+        const page = await fetch(`${base}/credits${path}`, { headers: { Accept: "text/html" } });
+        const html = await page.text();
+        expect(html, path).toMatch(/<html/i);
+        expect(html, path).not.toMatch(/googleapis|gstatic/);
+      }
     });
   });
 
@@ -156,7 +176,7 @@ describe("credits hateoas http", () => {
     });
   });
 
-  it("invite page + claim via HTMX form post", async () => {
+  it("invite page + claim via form post", async () => {
     await claim({ email: "alice@acme.com", tenantId: "alice" });
     const { request, inviteToken } = await createRequest({
       requesterTenantId: "alice",
@@ -184,8 +204,8 @@ describe("credits hateoas http", () => {
       });
       expect(claimRes.status).toBe(200);
       const claimBody = await claimRes.text();
-      expect(claimBody).toContain("Claimed");
-      expect(claimBody).toContain("newbie");
+      expect(claimBody).toContain("Invite claimed");
+      expect(claimBody).toContain(`href="/credits/request/${request.requestId}"`);
 
       const reqPage = await fetch(`${base}/credits/request/${request.requestId}`, {
         headers: { Accept: "application/json" },
@@ -214,17 +234,8 @@ describe("credits hateoas http", () => {
         body: new URLSearchParams({ payerTenantId: "bob" }).toString(),
       });
       expect(accept.status).toBe(200);
-      const acceptBody = await accept.text();
-      expect(acceptBody).toContain("Authorize with magic link");
-      expect(acceptBody).toContain("/credits/transfer/approve?");
-      const approveHref = acceptBody
-        .match(/href="(\/credits\/transfer\/approve\?[^"]+)"/)?.[1]
-        ?.replace(/&amp;/g, "&");
-      expect(approveHref).toBeTruthy();
-
-      const approve = await fetch(`${base}${approveHref}`);
-      expect(approve.status).toBe(200);
-      const approveBody = await approve.text();
+      expect(new URL(accept.url).pathname).toBe("/credits/transfer/approve");
+      const approveBody = await accept.text();
       expect(approveBody).toContain("Authorize transfer");
       expect(approveBody).toContain("$12.00");
       expect(approveBody).toContain('action="/credits/transfer/confirm"');
@@ -262,13 +273,8 @@ describe("credits hateoas http", () => {
         }).toString(),
       });
       expect(stage.status).toBe(200);
-      const stageBody = await stage.text();
-      expect(stageBody).toContain("Authorize with magic link");
-      const approveHref = stageBody
-        .match(/href="(\/credits\/transfer\/approve\?[^"]+)"/)?.[1]
-        ?.replace(/&amp;/g, "&");
-      expect(approveHref).toBeTruthy();
-      const qs = new URL(approveHref!, "http://local").searchParams;
+      expect(await stage.text()).toContain("Authorize transfer");
+      const qs = new URL(stage.url).searchParams;
       const cancel = await fetch(
         `${base}/credits/transfer/cancel?action_id=${qs.get("action_id")}&code=${qs.get("code")}`
       );

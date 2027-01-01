@@ -217,7 +217,7 @@ describe("credits hateoas oidc gate", () => {
         }).toString(),
       });
       expect(ok.status).toBe(200);
-      expect(await ok.text()).toContain("Authorize with magic link");
+      expect(await ok.text()).toContain("Authorize transfer");
     });
   });
 });

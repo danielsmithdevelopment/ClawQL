@@ -119,6 +119,7 @@ describe("CPC dashboard", () => {
       returnPath: "/credits/org?orgId=acme",
     };
     const html = Effect.runSync(renderCpcDashboardHtml(model));
+    expect(html).not.toMatch(/googleapis|gstatic/);
     expect(html).toContain('id="billing"');
     expect(html).toContain('id="keys"');
     expect(html).toContain('id="usage"');

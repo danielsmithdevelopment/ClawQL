@@ -64,6 +64,8 @@ export class CreditsService extends Context.Service<
     readonly debit: (input: {
       tenantId: string;
       amountCents: number;
+      /** The same key again counts once. */
+      idempotencyKey: string;
       resource?: string;
       correlationId?: string;
       note?: string;
@@ -149,6 +151,7 @@ export function creditsLiveLayer(
       const debit = (input: {
         tenantId: string;
         amountCents: number;
+        idempotencyKey: string;
         resource?: string;
         correlationId?: string;
         note?: string;
@@ -162,20 +165,19 @@ export function creditsLiveLayer(
           if (!Number.isFinite(input.amountCents) || input.amountCents <= 0) {
             return yield* Effect.fail(new CreditsError({ reason: "amountCents must be > 0" }));
           }
-          const entry = yield* ledger
-            .appendEntry({
-              tenantId: input.tenantId,
-              kind: "debit",
-              deltaCents: -Math.round(input.amountCents),
-              correlationId: input.correlationId,
-              note: input.note ?? input.resource,
-            })
+          const amountCents = Math.round(input.amountCents);
+          const { entry } = yield* ledger
+            .hold({ ...input, amountCents })
             .pipe(Effect.mapError(toCreditsError));
+          const captured = yield* ledger
+            .capture({ tenantId: input.tenantId, idempotencyKey: input.idempotencyKey })
+            .pipe(Effect.mapError(toCreditsError));
+          if (captured.alreadyCaptured) return entry;
           yield* audit
             .appendEntry(
               buildCreditDebitedEntry({
                 tenantId: input.tenantId,
-                amountUsd: Math.round(input.amountCents) / 100,
+                amountUsd: amountCents / 100,
                 balanceUsd: entry.balanceAfterCents / 100,
                 resource: input.resource,
                 correlationId: input.correlationId,
@@ -445,14 +447,18 @@ export function creditsLiveLayer(
           }
 
           const amountCents = Number(record.args.amountCents);
+          const requestId =
+            typeof record.args.requestId === "string" ? record.args.requestId.trim() : "";
+          const callerKey =
+            typeof record.args.idempotencyKey === "string" ? record.args.idempotencyKey.trim() : "";
           const result = yield* transfer({
             fromTenantId,
             toTenantId: String(record.args.toTenantId ?? ""),
             amountCents,
+            // Two confirms at the same moment both see "pending". The ledger pays once per key.
             idempotencyKey:
-              typeof record.args.idempotencyKey === "string"
-                ? record.args.idempotencyKey
-                : undefined,
+              callerKey ||
+              (requestId ? `credits-request:${requestId}` : `credits-action:${record.actionId}`),
             correlationId: record.correlationId,
             note: typeof record.args.note === "string" ? record.args.note : undefined,
           });
@@ -465,8 +471,6 @@ export function creditsLiveLayer(
           };
           yield* pendingActions.save(updated).pipe(Effect.mapError(toCreditsError));
 
-          const requestId =
-            typeof record.args.requestId === "string" ? record.args.requestId.trim() : "";
           if (requestId) {
             yield* requestsSvc
               .markPaid({ requestId, transferId: result.transferId })

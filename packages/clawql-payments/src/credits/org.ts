@@ -17,7 +17,14 @@ import {
   mutateOrgCreditsStore,
   saveOrgCreditsStore,
 } from "./org-credits-store.js";
-import { getCreditAccount, transferCredits, type CreditTransferResult } from "./ledger.js";
+import {
+  getCreditAccount,
+  hasKeyedTransfer,
+  requireIdempotencyKey,
+  transferAllCredits,
+  transferCredits,
+  type CreditTransferResult,
+} from "./ledger.js";
 import {
   assertCreditsOrgTransferEnabled,
   isCreditsEnabled,
@@ -1300,7 +1307,8 @@ async function transferManagerToReportImpl(
     reportTenantId: string;
     amountCents: number;
     note?: string;
-    idempotencyKey?: string;
+    /** The same key again counts once. */
+    idempotencyKey: string;
   },
   env: NodeJS.ProcessEnv = process.env
 ): Promise<CreditTransferResult> {
@@ -1333,7 +1341,8 @@ export function transferManagerToReportEffect(
     reportTenantId: string;
     amountCents: number;
     note?: string;
-    idempotencyKey?: string;
+    /** The same key again counts once. */
+    idempotencyKey: string;
   },
   env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<CreditTransferResult, Error> {
@@ -1351,7 +1360,8 @@ export async function transferManagerToReport(
     reportTenantId: string;
     amountCents: number;
     note?: string;
-    idempotencyKey?: string;
+    /** The same key again counts once. */
+    idempotencyKey: string;
   },
   env: NodeJS.ProcessEnv = process.env
 ): Promise<CreditTransferResult> {
@@ -1645,11 +1655,13 @@ async function allocateFromPoolToMemberImpl(
     amountCents: number;
     actorTenantId: string;
     note?: string;
-    idempotencyKey?: string;
+    /** The same key again counts once. */
+    idempotencyKey: string;
   },
   env: NodeJS.ProcessEnv = process.env
 ): Promise<CreditTransferResult> {
   assertCreditsOrgTransferEnabled(env);
+  const idempotencyKey = requireIdempotencyKey(input.idempotencyKey);
   const org = await getOrg(input.orgId, env);
   if (!org) throw new Error(`Unknown org: ${input.orgId}`);
   assertBillingAdmin(org, input.actorTenantId);
@@ -1657,7 +1669,11 @@ async function allocateFromPoolToMemberImpl(
   if (!member) throw new Error(`Not an active member: ${input.toMemberTenantId}`);
 
   const policy = org.rolePolicies.find((p) => p.roleId === member.allocationRoleId);
-  if (policy?.maxBalanceCents !== undefined) {
+  const isRepeat = await hasKeyedTransfer(
+    { fromTenantId: org.poolTenantId, toTenantId: member.memberTenantId, idempotencyKey },
+    env
+  );
+  if (policy?.maxBalanceCents !== undefined && !isRepeat) {
     const acct = await getCreditAccount(member.memberTenantId, env);
     if (acct.balanceCents + input.amountCents > policy.maxBalanceCents) {
       throw new Error(
@@ -1671,7 +1687,7 @@ async function allocateFromPoolToMemberImpl(
       fromTenantId: org.poolTenantId,
       toTenantId: member.memberTenantId,
       amountCents: input.amountCents,
-      idempotencyKey: input.idempotencyKey,
+      idempotencyKey,
       note: input.note ?? `org ${org.orgId} allocate to ${member.memberTenantId}`,
       correlationId: `org-alloc:${org.orgId}`,
     },
@@ -1686,7 +1702,8 @@ export function allocateFromPoolToMemberEffect(
     amountCents: number;
     actorTenantId: string;
     note?: string;
-    idempotencyKey?: string;
+    /** The same key again counts once. */
+    idempotencyKey: string;
   },
   env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<CreditTransferResult, Error> {
@@ -1704,7 +1721,8 @@ export async function allocateFromPoolToMember(
     amountCents: number;
     actorTenantId: string;
     note?: string;
-    idempotencyKey?: string;
+    /** The same key again counts once. */
+    idempotencyKey: string;
   },
   env: NodeJS.ProcessEnv = process.env
 ): Promise<CreditTransferResult> {
@@ -1722,11 +1740,13 @@ async function transferWithinOrgImpl(
     toMemberTenantId: string;
     amountCents: number;
     note?: string;
-    idempotencyKey?: string;
+    /** The same key again counts once. */
+    idempotencyKey: string;
   },
   env: NodeJS.ProcessEnv = process.env
 ): Promise<CreditTransferResult> {
   assertCreditsOrgTransferEnabled(env);
+  const idempotencyKey = requireIdempotencyKey(input.idempotencyKey);
   const org = await getOrg(input.orgId, env);
   if (!org) throw new Error(`Unknown org: ${input.orgId}`);
   assertSameOrgMembers(org, input.fromMemberTenantId, input.toMemberTenantId);
@@ -1739,7 +1759,7 @@ async function transferWithinOrgImpl(
       fromTenantId: input.fromMemberTenantId,
       toTenantId: input.toMemberTenantId,
       amountCents: input.amountCents,
-      idempotencyKey: input.idempotencyKey,
+      idempotencyKey,
       note: input.note ?? `org ${org.orgId} peer transfer`,
       correlationId: `org-xfer:${org.orgId}`,
     },
@@ -1754,7 +1774,8 @@ export function transferWithinOrgEffect(
     toMemberTenantId: string;
     amountCents: number;
     note?: string;
-    idempotencyKey?: string;
+    /** The same key again counts once. */
+    idempotencyKey: string;
   },
   env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<CreditTransferResult, Error> {
@@ -1772,7 +1793,8 @@ export async function transferWithinOrg(
     toMemberTenantId: string;
     amountCents: number;
     note?: string;
-    idempotencyKey?: string;
+    /** The same key again counts once. */
+    idempotencyKey: string;
   },
   env: NodeJS.ProcessEnv = process.env
 ): Promise<CreditTransferResult> {
@@ -1806,29 +1828,30 @@ async function distributeOrgPeriodImpl(
   const recalled: DistributePeriodResult["recalled"] = [];
   const skipped: DistributePeriodResult["skipped"] = [];
 
+  // A member gets the grant only after the recall is settled, so no recall can take a new grant.
+  const recallFailed = new Set<string>();
   if (org.periodEndPolicy === "expire_to_pool") {
     for (const m of org.members.filter((x) => x.status === "active")) {
       if (m.memberTenantId === org.poolTenantId) continue;
-      const acct = await getCreditAccount(m.memberTenantId, env);
-      if (acct.balanceCents <= 0) continue;
       try {
-        const result = await transferCredits(
+        const result = await transferAllCredits(
           {
             fromTenantId: m.memberTenantId,
             toTenantId: org.poolTenantId,
-            amountCents: acct.balanceCents,
             idempotencyKey: `${prefix}:recall:${m.memberTenantId}`,
             note: `org ${org.orgId} period expire to pool`,
             correlationId: `org-period-recall:${org.orgId}`,
           },
           env
         );
+        if (result.amountCents === 0) continue;
         recalled.push({
           memberTenantId: m.memberTenantId,
           amountCents: result.amountCents,
           transferId: result.transferId,
         });
       } catch (err) {
+        recallFailed.add(m.memberTenantId);
         skipped.push({
           memberTenantId: m.memberTenantId,
           reason: err instanceof Error ? err.message : String(err),
@@ -1838,7 +1861,7 @@ async function distributeOrgPeriodImpl(
   }
 
   for (const m of org.members.filter((x) => x.status === "active")) {
-    if (m.memberTenantId === org.poolTenantId) continue;
+    if (m.memberTenantId === org.poolTenantId || recallFailed.has(m.memberTenantId)) continue;
     const policy = org.rolePolicies.find((p) => p.roleId === m.allocationRoleId);
     const grant = policy?.defaultGrantCents ?? 0;
     if (grant <= 0) {

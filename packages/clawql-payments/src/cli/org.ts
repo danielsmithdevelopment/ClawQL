@@ -48,6 +48,8 @@ export type OrgCliOptions = {
   month?: string;
   /** CPC: explicit overage units for report-usage. */
   overageUnits?: number;
+  /** The same key again counts once. For `distribute` it names the period. */
+  idempotencyKey?: string;
 };
 
 async function runPaymentsOrgCreateImpl(options: OrgCliOptions): Promise<number> {
@@ -287,9 +289,11 @@ async function runPaymentsOrgAllocateImpl(options: OrgCliOptions): Promise<numbe
   const actor = options.actorTenantId?.trim();
   const member = options.memberTenantId?.trim();
   const cents = Math.round((options.amountUsd ?? 0) * 100);
-  if (!orgId || !actor || !member || cents <= 0) {
+  const idempotencyKey = options.idempotencyKey?.trim();
+  if (!orgId || !actor || !member || cents <= 0 || !idempotencyKey) {
     console.error(
-      "Usage: clawql payments org allocate --org-id acme --actor-tenant cfo --member-tenant … --amount 10"
+      "Usage: clawql payments org allocate --org-id acme --actor-tenant cfo --member-tenant … --amount 10 --idempotency-key 2027-01-ann\n" +
+        "Choose a new key for each allocation. If you are not sure that a command worked, run it again with the same key: it counts once."
     );
     return 1;
   }
@@ -298,9 +302,12 @@ async function runPaymentsOrgAllocateImpl(options: OrgCliOptions): Promise<numbe
     actorTenantId: actor,
     toMemberTenantId: member,
     amountCents: cents,
+    idempotencyKey,
   });
   if (options.json) console.log(JSON.stringify(result, null, 2));
-  else console.log(`Allocated ${cents}c → ${member} (${result.transferId})`);
+  else if (result.alreadyExisted) {
+    console.log(`Already allocated with this key: ${cents}c → ${member} (${result.transferId})`);
+  } else console.log(`Allocated ${cents}c → ${member} (${result.transferId})`);
   return 0;
 }
 
@@ -321,10 +328,17 @@ async function runPaymentsOrgDistributeImpl(options: OrgCliOptions): Promise<num
   const orgId = options.orgId?.trim();
   const actor = options.actorTenantId?.trim();
   if (!orgId || !actor) {
-    console.error("Usage: clawql payments org distribute --org-id acme --actor-tenant cfo");
+    console.error(
+      "Usage: clawql payments org distribute --org-id acme --actor-tenant cfo [--idempotency-key 2027-01]\n" +
+        "The key names the period, and one period counts once. Without it, the period is today (UTC)."
+    );
     return 1;
   }
-  const result = await distributeOrgPeriod({ orgId, actorTenantId: actor });
+  const result = await distributeOrgPeriod({
+    orgId,
+    actorTenantId: actor,
+    idempotencyPrefix: options.idempotencyKey,
+  });
   console.log(JSON.stringify(result, null, 2));
   return 0;
 }

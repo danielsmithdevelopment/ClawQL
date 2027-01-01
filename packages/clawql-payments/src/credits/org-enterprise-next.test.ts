@@ -119,6 +119,7 @@ describe("enterprise next slices: seats, manager, waterfall, idp router", () => 
 
     await transferManagerToReport(
       {
+        idempotencyKey: "move-1",
         orgId: "acme",
         managerTenantId: "mgr1",
         reportTenantId: "intern1",
@@ -131,6 +132,7 @@ describe("enterprise next slices: seats, manager, waterfall, idp router", () => 
     await expect(
       transferManagerToReport(
         {
+          idempotencyKey: "move-2",
           orgId: "acme",
           managerTenantId: "mgr1",
           reportTenantId: "other",
