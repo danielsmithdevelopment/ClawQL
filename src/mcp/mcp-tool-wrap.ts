@@ -12,7 +12,6 @@ import {
 } from "clawql-api";
 import { stateDatabaseUrl } from "clawql-core";
 import { runMcpProxyBeforeCallTool } from "../composition/clawql-api-adapters.js";
-import { processWormEnabledFromEnv } from "../composition/worm-enabled.js";
 import { recordMcpToolCallAudit, type McpToolAuditOutcome } from "./mcp-tool-audit.js";
 import { wrapMcpToolHandler } from "../observability/otel-tracing.js";
 import {
