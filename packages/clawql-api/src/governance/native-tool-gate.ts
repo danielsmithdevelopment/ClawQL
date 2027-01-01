@@ -12,6 +12,11 @@
 
 import { getMcpRequestContext } from "clawql-core";
 import { Effect } from "effect";
+import {
+  auditToolCall,
+  recordBeforeHandler,
+  setToolCallRefusalReason,
+} from "../audit/tool-call-audit.js";
 import type { Operation } from "../spec/operation-types.js";
 import { decideAtrToolScope } from "./atr-tool-scope.js";
 import {
@@ -245,6 +250,10 @@ export async function gateNativeToolBeforeInvoke(opts: {
 
   const policyPath = memoryPolicyPathBlock(toolName, opts.args);
   if (policyPath) {
+    // The text for the agent repeats the path or title from its arguments.
+    setToolCallRefusalReason(
+      policyPath.replace(/(restricted (?:folder|policy note|policy type)).*/s, "$1")
+    );
     return deny({
       ok: false,
       status: "blocked",
@@ -386,7 +395,7 @@ export function governNativeHandler<TArgs extends unknown[], TResult>(
   handler: (...args: TArgs) => Promise<TResult>,
   opts?: { readonly sessionId?: string; readonly env?: NodeJS.ProcessEnv }
 ): (...args: TArgs) => Promise<TResult> {
-  return async (...args: TArgs): Promise<TResult> => {
+  const governed = async (...args: TArgs): Promise<TResult> => {
     const scope = decideAtrToolScope(toolName, getMcpRequestContext()?.atrScopeTokens);
     if (!scope.allow) {
       return {
@@ -402,6 +411,7 @@ export function governNativeHandler<TArgs extends unknown[], TResult>(
     });
     if (decision.blocked) return decision.errorResult as TResult;
     try {
+      await recordBeforeHandler(toolName, args[0]);
       const result = await handler(...args);
       const ok =
         !result || typeof result !== "object" || (result as { isError?: boolean }).isError !== true;
@@ -430,6 +440,7 @@ export function governNativeHandler<TArgs extends unknown[], TResult>(
       throw err;
     }
   };
+  return (...args) => auditToolCall(toolName, args[0], () => governed(...args));
 }
 
 /**

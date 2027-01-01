@@ -4,6 +4,7 @@ import { requireManagedAdminSession } from "@/lib/api-auth";
 import { firstEffectFailureError } from "@/lib/effect-exit-message";
 import { captureManagedServerError } from "@/lib/managed/error-capture";
 import { e2eEnabled } from "@/lib/managed/e2e/world";
+import { AUDIT_EXPORT_PARTS_HEADER } from "@/lib/managed/live/audit-export-copy";
 import {
   AuditExportError,
   buildOrgAuditExportEffect,
@@ -33,7 +34,8 @@ function withNoStore(res: Response): Response {
  * Enforces billing-admin + fresh sign-in (5 min) + rate limit + audit event.
  * Default returns `application/zip` containing `manifest.json`,
  * `entries-decrypted.json`, `audit-chain.raw.jsonl`, and `verify-audit-chain.mjs`.
- * Pass `?format=json` to receive the bundle as JSON.
+ * Pass `?format=json` to receive the bundle as JSON, and `?part=2` for the next part of a
+ * long log. The number of parts is in the `x-audit-export-parts` header.
  */
 export async function GET(req: Request) {
   if (e2eEnabled()) {
@@ -58,18 +60,26 @@ export async function GET(req: Request) {
   });
   if (crossOrg) return withNoStore(crossOrg);
 
+  const url = new URL(req.url);
+  const part = Number(url.searchParams.get("part") ?? "1");
+  if (!Number.isSafeInteger(part) || part < 1) {
+    return json(
+      { error: "invalid_part", detail: "part must be 1 or higher", code: "invalid_part" },
+      { status: 400, headers: NO_STORE },
+    );
+  }
+
   const limited = await enforceManagedRateLimitAsync({
     req,
-    route: "audit-export",
+    route: part === 1 ? "audit-export" : "audit-export-part",
     userId: auth.session.userId,
   });
   if (limited) return withNoStore(limited);
 
-  const url = new URL(req.url);
   const wantJson = url.searchParams.get("format")?.trim().toLowerCase() === "json";
 
   const exit = await Effect.runPromiseExit(
-    buildOrgAuditExportEffect({ session: auth.session }),
+    buildOrgAuditExportEffect({ session: auth.session, part }),
   );
   if (Exit.isFailure(exit)) {
     const failure = firstEffectFailureError(exit.cause);
@@ -95,8 +105,12 @@ export async function GET(req: Request) {
   }
 
   const result = exit.value;
+  const parts = String(result.payload.manifest.part.of);
   if (wantJson) {
-    return json(result.payload, { status: 200, headers: NO_STORE });
+    return json(result.payload, {
+      status: 200,
+      headers: { ...NO_STORE, [AUDIT_EXPORT_PARTS_HEADER]: parts },
+    });
   }
 
   return new Response(Buffer.from(result.bytes), {
@@ -105,6 +119,7 @@ export async function GET(req: Request) {
       "content-type": result.contentType,
       "content-disposition": `attachment; filename="${result.filename}"`,
       "cache-control": "no-store",
+      [AUDIT_EXPORT_PARTS_HEADER]: parts,
     },
   });
 }

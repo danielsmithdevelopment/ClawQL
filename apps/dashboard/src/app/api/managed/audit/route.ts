@@ -2,6 +2,7 @@ import { Effect } from "effect";
 
 import { requireManagedOrgSession } from "@/lib/api-auth";
 import { isManagedConsole } from "@/lib/console-surface";
+import { AUDIT_PAGE_TOOL_ENTRIES } from "@/lib/managed/live/audit-export-copy";
 import {
   listManagedAuditEffect,
   verifyManagedAuditNowEffect,
@@ -37,6 +38,7 @@ export async function GET(req: Request) {
     listManagedAuditEffect({
       orgId: auth.session.orgId,
       requesterUserId: auth.session.userId,
+      maxToolEntries: AUDIT_PAGE_TOOL_ENTRIES,
     }),
   );
   return json(result);

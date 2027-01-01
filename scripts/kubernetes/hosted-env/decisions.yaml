@@ -229,3 +229,8 @@ not_needed:
       CLAWQL_PLAIN_PROXY_KEY_GROUPS CLAWQL_SIGNUP_MAX_PER_EMAIL_PER_HOUR CLAWQL_WORM_API_KEY
       CLAWQL_WORM_TEE_PRIVATE_KEY_PEM CLAWQL_WORM_TEE_PRIVATE_KEY_PEM_PATH
       CLAWQL_WORM_TEE_PUBLIC_KEY_PEM CLAWQL_WORM_TEE_PUBLIC_KEY_PEM_PATH EXPO_ACCESS_TOKEN
+  - reason: >-
+      Hosted does not wait for the bucket copy: an entry is saved in Postgres first and
+      uploaded in the background. The regulated profile always waits, without this name.
+    names: >-
+      CLAWQL_WORM_REMOTE_WAIT

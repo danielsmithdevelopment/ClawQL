@@ -391,6 +391,7 @@ export function executeClawqlOperationEffect(
       : undefined;
 
     const runSideEffect = Effect.gen(function* () {
+      if (params.beforeRun) yield* fromPromise(params.beforeRun);
       const outputFields = executeOutputFields(operationId, fields);
 
       if (op.protocolKind === "graphql" && op.nativeGraphQL) {

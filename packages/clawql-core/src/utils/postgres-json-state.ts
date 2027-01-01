@@ -2182,9 +2182,79 @@ export async function appendPostgresAuditChainRecord<
   });
 }
 
+/**
+ * Append several records for one company in one transaction, in the given order. A record
+ * whose id is already saved is left as it is, so the same batch can be sent again.
+ */
+export async function appendPostgresAuditChainRecords(input: {
+  readonly orgId: string;
+  readonly records: readonly {
+    readonly recordId: string;
+    readonly seal: (prev: PostgresAuditChainTip) => PostgresAuditChainSealedRecord;
+  }[];
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<void> {
+  if (input.records.length === 0) return;
+  return runStatePromise(async () => {
+    const env = input.env ?? process.env;
+    const orgId = requireValidAuditOrgId(input.orgId);
+    const homeKey = resolveStateNamespace(env);
+    return withRoleTransaction(env, orgId, async (client) => {
+      await client.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [
+        `clawql_audit_chain:${JSON.stringify([homeKey, orgId])}`,
+      ]);
+      const saved = await client.query<{ record_id: string }>(
+        `SELECT record_id FROM ${CLAWQL_AUDIT_CHAIN_TABLE}
+         WHERE home = $1 AND org_id = $2 AND record_id = ANY($3::text[])`,
+        [homeKey, orgId, input.records.map((r) => r.recordId)]
+      );
+      const known = new Set(saved.rows.map((row) => row.record_id));
+      const tipResult = await client.query<{ seq: string; hash: string }>(
+        `SELECT seq, hash FROM ${CLAWQL_AUDIT_CHAIN_TABLE}
+         WHERE home = $1 AND org_id = $2
+         ORDER BY seq DESC LIMIT 1`,
+        [homeKey, orgId]
+      );
+      const tipRow = tipResult.rows[0];
+      let tip: PostgresAuditChainTip = tipRow
+        ? { seq: Number(tipRow.seq), hash: tipRow.hash }
+        : { seq: 0, hash: HASH_CHAIN_GENESIS };
+      const sealed: PostgresAuditChainSealedRecord[] = [];
+      for (const { recordId, seal } of input.records) {
+        if (known.has(recordId)) continue;
+        const next = seal(tip);
+        sealed.push(next);
+        tip = { seq: next.seq, hash: next.hash };
+      }
+      if (sealed.length === 0) return;
+      await client.query(
+        `INSERT INTO ${CLAWQL_AUDIT_CHAIN_TABLE}
+           (home, org_id, seq, record_id, prev_hash, hash, record, written_at)
+         SELECT $1, $2, r.seq, r.record_id, r.prev_hash, r.hash, r.record::jsonb, r.written_at
+         FROM unnest($3::bigint[], $4::text[], $5::text[], $6::text[], $7::text[], $8::timestamptz[])
+           AS r(seq, record_id, prev_hash, hash, record, written_at)
+         ORDER BY r.seq`,
+        [
+          homeKey,
+          orgId,
+          sealed.map((r) => r.seq),
+          sealed.map((r) => r.id),
+          sealed.map((r) => r.prev_hash),
+          sealed.map((r) => r.hash),
+          sealed.map((r) => JSON.stringify(r)),
+          sealed.map((r) => r.writtenAt),
+        ]
+      );
+    });
+  });
+}
+
 export async function loadPostgresAuditChainRecords(input: {
   readonly orgId: string;
   readonly env?: NodeJS.ProcessEnv;
+  /** Only entries after this one. */
+  readonly afterSeq?: number;
+  readonly limit?: number;
 }): Promise<Record<string, unknown>[]> {
   return runStatePromise(async () => {
     const env = input.env ?? process.env;
@@ -2193,9 +2263,9 @@ export async function loadPostgresAuditChainRecords(input: {
     return withRoleTransaction(env, orgId, async (client) => {
       const result = await client.query<{ record: unknown }>(
         `SELECT record FROM ${CLAWQL_AUDIT_CHAIN_TABLE}
-         WHERE home = $1 AND org_id = $2
-         ORDER BY seq ASC`,
-        [homeKey, orgId]
+         WHERE home = $1 AND org_id = $2 AND seq > $3
+         ORDER BY seq ASC LIMIT $4`,
+        [homeKey, orgId, input.afterSeq ?? 0, input.limit ?? null]
       );
       return result.rows.map((row, idx) =>
         parseAuditChainRecord(row.record, `${orgId}#${idx + 1}`)
@@ -2844,6 +2914,8 @@ export function appendPostgresAuditChainRecordEffect<
 export function loadPostgresAuditChainRecordsEffect(input: {
   readonly orgId: string;
   readonly env?: NodeJS.ProcessEnv;
+  readonly afterSeq?: number;
+  readonly limit?: number;
 }): Effect.Effect<readonly Record<string, unknown>[], StateDatabaseError> {
   return Effect.tryPromise({
     try: () => loadPostgresAuditChainRecords(input),

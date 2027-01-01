@@ -141,10 +141,12 @@ export {
   retryProcessWormBootEffect,
   getProcessWormAppendFailureCount,
   getProcessWormBackendStatus,
+  processWormWaitsForRemote,
   getProcessWormService,
   processWormBackendStatus,
   processWormBootState,
   processWormReady,
+  processWormUploadStatusEffect,
   processWormRequiredFromEnv,
   recordProcessWormDisabledEffect,
   resetProcessWormForTests,
@@ -188,6 +190,8 @@ export {
   decryptWormEntryDetailsEffect,
   emitWormCryptoCriticalAlert,
   encryptWormMetadataForOrgEffect,
+  isPersonalSessionId,
+  pseudonymousSessionIdEffect,
   getOrCreateWormOrgAuditKeyEffect,
   hasSensitiveWormMetadata,
   isHostedMultiTenantWormMode,
@@ -203,3 +207,7 @@ export {
   type WormEncryptedDetailsEnvelope,
   type WormOrgCryptoConfig,
 } from "./org-crypto.js";
+
+export type { WormUploadStatus } from "./replication/dual-ack.js";
+
+export { isWormEnabled, isWormRequired } from "./enabled.js";

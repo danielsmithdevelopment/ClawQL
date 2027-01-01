@@ -33,6 +33,8 @@ export type ExecuteClawqlOperationParams = {
    * the current AsyncLocalStorage inside an Effect: another request's can be current there.
    */
   requestContext?: McpRequestContext;
+  /** Host hook, awaited directly before the operation runs. If it rejects, nothing runs. */
+  beforeRun?: () => Promise<void>;
   /** Pending-execution home override (non-default CLAWQL_HOME stores). */
   home?: string;
 };
