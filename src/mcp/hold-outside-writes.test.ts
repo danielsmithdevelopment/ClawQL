@@ -16,7 +16,7 @@ import {
 } from "clawql-api";
 import { getProcessWormService } from "clawql-audit";
 import { encryptConnectionSecret, setConnectionSecretsEnvLookup } from "clawql-auth";
-import { runWithMcpRequestContext } from "clawql-core";
+import { runWithMcpRequestContext, writeJsonObjectFileAtomic } from "clawql-core";
 import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -45,41 +45,35 @@ async function saveGithubKey(company: string, secret: string): Promise<void> {
   const accountId = `acc_${company}`;
   await mkdir(join(orgHome, "Connections"), { recursive: true });
   await mkdir(join(orgHome, "vault"), { recursive: true });
-  await writeFile(
-    join(orgHome, "Connections", "accounts.json"),
-    JSON.stringify({
-      version: 1,
-      accounts: [
-        {
-          id: accountId,
-          connectionId: "github",
-          providerId: "github",
-          ownership: "org",
-          status: "connected",
-          authMethod: "api_key",
-          vaultProperty: "githubToken",
-          lastFour: secret.slice(-4),
-        },
-      ],
-    })
-  );
-  await writeFile(
-    join(orgHome, "vault", "connection-secrets.json"),
-    JSON.stringify({
-      version: 1,
-      secrets: {
-        [accountId]: encryptConnectionSecret(
-          secret,
-          { CLAWQL_CONNECTION_SECRETS_KEY: SECRETS_KEY, NODE_ENV: "test" },
-          { orgId: company, accountId }
-        ),
+  await writeJsonObjectFileAtomic(join(orgHome, "Connections", "accounts.json"), {
+    version: 1,
+    accounts: [
+      {
+        id: accountId,
+        connectionId: "github",
+        providerId: "github",
+        ownership: "org",
+        status: "connected",
+        authMethod: "api_key",
+        vaultProperty: "githubToken",
+        lastFour: secret.slice(-4),
       },
-    })
-  );
-  await writeFile(
-    join(orgHome, "Connections", "registry.json"),
-    JSON.stringify({ version: 1, providers: ["github"] })
-  );
+    ],
+  });
+  await writeJsonObjectFileAtomic(join(orgHome, "vault", "connection-secrets.json"), {
+    version: 1,
+    secrets: {
+      [accountId]: encryptConnectionSecret(
+        secret,
+        { CLAWQL_CONNECTION_SECRETS_KEY: SECRETS_KEY, NODE_ENV: "test" },
+        { orgId: company, accountId }
+      ),
+    },
+  });
+  await writeJsonObjectFileAtomic(join(orgHome, "Connections", "registry.json"), {
+    version: 1,
+    providers: ["github"],
+  });
 }
 
 let home: string;
