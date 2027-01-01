@@ -13,13 +13,20 @@ import { createMemorySubscriptionStore } from "./store.js";
 import { deriveSubscriptionId } from "./subscription-id.js";
 import type { DeliverableEvent } from "./types.js";
 
-function startEchoReceiver(opts?: { failChallenge?: boolean; statusOnEvent?: number }): Promise<{
+function startEchoReceiver(opts?: {
+  failChallenge?: boolean;
+  statusOnEvent?: number;
+  failFirst?: number;
+  secret?: string;
+}): Promise<{
   url: string;
   close: () => Promise<void>;
   events: unknown[];
+  eventWebhookIds: string[];
   secretsSeen: string[];
 }> {
   const events: unknown[] = [];
+  const eventWebhookIds: string[] = [];
   const secretsSeen: string[] = [];
   const server = createServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -43,7 +50,12 @@ function startEchoReceiver(opts?: { failChallenge?: boolean; statusOnEvent?: num
         return;
       }
       events.push(parsed);
-      const status = opts?.statusOnEvent ?? 200;
+      eventWebhookIds.push(String(req.headers["webhook-id"]));
+      // The library checks the id, the timestamp and the signature together.
+      if (opts?.secret) {
+        new Webhook(opts.secret).verify(raw, req.headers as Record<string, string>);
+      }
+      const status = events.length <= (opts?.failFirst ?? 0) ? 503 : (opts?.statusOnEvent ?? 200);
       res.statusCode = status;
       res.end(status >= 200 && status < 300 ? "ok" : "err");
     });
@@ -56,6 +68,7 @@ function startEchoReceiver(opts?: { failChallenge?: boolean; statusOnEvent?: num
         url: `http://127.0.0.1:${addr.port}/callback`,
         close: () => new Promise((r, j) => server.close((e) => (e ? j(e) : r()))),
         events,
+        eventWebhookIds,
         secretsSeen,
       });
     });
@@ -282,6 +295,53 @@ describe("clawql-mcp-events", () => {
     if ("error" in rpc) {
       expect(rpc.error.code).toBe(CALLBACK_ENDPOINT_ERROR_CODE);
       expect(rpc.error.data?.reason).toBe("ssrf_blocked");
+    }
+  });
+
+  it("sends each subscription its own webhook-id and keeps it across retries", async () => {
+    process.env.CLAWQL_MCP_EVENTS_ALLOW_LOCALHOST = "1";
+    process.env.CLAWQL_MCP_EVENTS_OPEN_ACCESS = "1";
+    const secret = generateWhsecSecretSync();
+    // One receiver, two subscriptions; its first delivery gets a 503 and is retried.
+    const receiver = await startEchoReceiver({ failFirst: 1, secret });
+    const store = createMemorySubscriptionStore();
+    try {
+      for (const args of [{}, { channel: "demo" }]) {
+        await runMcpEventsEffect(
+          Effect.gen(function* () {
+            const svc = yield* McpEventsService;
+            return yield* svc.subscribe({
+              principal: "erin",
+              name: "notification.sent",
+              arguments: args,
+              delivery: { mode: "webhook", url: receiver.url, secret },
+            });
+          }),
+          { store }
+        );
+      }
+      const outcomes = await runMcpEventsEffect(
+        Effect.gen(function* () {
+          const svc = yield* McpEventsService;
+          return yield* svc.emit({
+            eventId: "evt_shared",
+            name: "notification.sent",
+            timestamp: new Date().toISOString(),
+            data: { channel: "demo", text: "hi" },
+          });
+        }),
+        { store }
+      );
+      expect(outcomes.map((o) => o.accepted)).toEqual([true, true]);
+      expect(outcomes.map((o) => o.attempts).sort()).toEqual([1, 2]);
+      expect(receiver.eventWebhookIds).toHaveLength(3);
+      expect(new Set(receiver.eventWebhookIds).size).toBe(2);
+      expect(receiver.eventWebhookIds.every((id) => /^msg_[0-9a-f]{32}$/.test(id))).toBe(true);
+      expect(
+        receiver.events.every((e) => (e as { eventId: string }).eventId === "evt_shared")
+      ).toBe(true);
+    } finally {
+      await receiver.close();
     }
   });
 

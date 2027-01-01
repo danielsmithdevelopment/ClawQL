@@ -105,7 +105,7 @@ For every Delivery (and required negative) on [`mcp-events-chatgpt-checklist.md`
 
 | Evidence                         | Where                                                                                                                                                                          |
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Event ID**                     | MCP Events `eventId` (= Standard Webhooks `webhook-id` header). Same id across retries. Paste into §B **Event ID**.                                                            |
+| **Event ID**                     | MCP Events `eventId` (in the body; not the `webhook-id` header). Same id across retries. Paste into §B **Event ID**.                                                           |
 | **WORM (`mcp_events.delivery`)** | Durable trail entry type `mcp_events.delivery` whose payload includes that `eventId`. Record `worm_ref` / entry hash / Merkle leaf id as your store exposes it in §B **WORM**. |
 | **Subscribe**                    | Type `mcp_events.subscribe` once challenge succeeds (§B shared row).                                                                                                           |
 | **Negatives**                    | Event ID = `none (expected)` + time window / query proving **no** matching `mcp_events.delivery`.                                                                              |
