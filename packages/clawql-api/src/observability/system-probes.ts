@@ -16,6 +16,7 @@ import { isWormEnabled } from "clawql-audit/enabled";
 import { loadClawqlAuditEffect } from "../audit/clawql-audit-lazy.js";
 import {
   setAuditUploadMetrics,
+  setWormAppendFailuresMetric,
   setBackupAgeMetric,
   setDependencyHealthMetric,
   setDiskSpaceMetric,
@@ -299,13 +300,14 @@ export function resolveBackupStatusPath(env: NodeJS.ProcessEnv = process.env): s
   return join(home, "Ops", "last-backup-status.json");
 }
 
-/** How far the remote copy of the WORM trail is behind. Keeps the last values if it cannot be read. */
+/** Entries the WORM trail lost, and how far its remote copy is behind. Keeps the last values if it cannot be read. */
 export const collectAuditUploadMetricsEffect = (
   env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<void> =>
   Effect.gen(function* () {
     if (!isWormEnabled(env)) return;
     const audit = yield* loadClawqlAuditEffect();
+    setWormAppendFailuresMetric(audit.getProcessWormAppendFailureCount());
     const status = yield* audit.processWormUploadStatusEffect();
     if (!status) return;
     const oldestAt = status.oldestAt ? Date.parse(status.oldestAt) : Date.now();

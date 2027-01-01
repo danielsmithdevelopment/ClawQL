@@ -5,6 +5,7 @@
 - `ClawQLDatabaseDown` (`severity: critical`)
 - `ClawQLHighErrorRate` (`severity: critical`)
 - `ClawQLAuditRecordUnsaved` (`severity: critical`)
+- `ClawQLWormAppendFailing` (`severity: critical`)
 
 ## Symptoms
 
@@ -33,6 +34,8 @@
    ```
 
 5. For `ClawQLAuditRecordUnsaved` from the gateway, read `worm.toolCalls` in its detailed health answer. `lastFailure` names the store (`worm` or `chain`) and the reason. By default tool calls keep running without a record. In the regulated profile they are refused.
+
+6. For `ClawQLWormAppendFailing`, read the log of the gateway and the console for `[clawql-audit]`. The console and the gateway need the same `CLAWQL_WORM_POSTGRES_URL`.
 
 ## Mitigation and Recovery
 

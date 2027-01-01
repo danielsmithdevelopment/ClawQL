@@ -3,7 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
-import { bootProcessWormFromEnvEffect, resetProcessWormForTests } from "clawql-audit";
+import {
+  bootProcessWormFromEnvEffect,
+  getProcessWormService,
+  resetProcessWormForTests,
+} from "clawql-audit";
 import { readCustomSourcesFile } from "../spec/custom-sources-store.js";
 import { approveSourceEffect, proposeSourceEffect } from "./propose-source-core.js";
 
@@ -268,5 +272,34 @@ describe("sources propose / approve", () => {
       })
     );
     expect(otherOperator.status).toBe("approved");
+  });
+
+  it("saves the company the proposal named, and none when it named none", async () => {
+    const home = await mkdtemp(join(tmpdir(), "clawql-propose-company-"));
+    process.env.CLAWQL_HOME = home;
+    process.env.CLAWQL_SOURCES_ALLOW_HTTP = "1";
+    process.env.CLAWQL_WORM_ENABLED = "1";
+    process.env.CLAWQL_WORM_LOCAL = "memory";
+    process.env.CLAWQL_WORM_REMOTE = "memory";
+    await Effect.runPromise(bootProcessWormFromEnvEffect());
+
+    const park = (orgId?: string) =>
+      Effect.runPromise(
+        proposeSourceEffect({
+          url: "http://example.com/openapi.json",
+          dryRun: false,
+          home,
+          unsafeFetchForTests: stubFetch(MINIMAL_OPENAPI),
+          proposedBy: { kind: "agent", id: "mcp" },
+          ...(orgId ? { orgId } : {}),
+        })
+      );
+    const named = await park("org-named");
+    const unnamed = await park();
+    const rows = await Effect.runPromise(getProcessWormService()!.query({}));
+    const companyOf = (proposalId: string | null) =>
+      rows.find((entry) => entry.metadata?.proposalId === proposalId)?.metadata?.orgId;
+    expect(companyOf(named.proposalId)).toBe("org-named");
+    expect(companyOf(unnamed.proposalId)).toBeUndefined();
   });
 });

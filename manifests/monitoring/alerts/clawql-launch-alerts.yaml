@@ -115,6 +115,19 @@ groups:
           runbook_path: docs/runbooks/database-down.md
           runbook_url: https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/runbooks/database-down.md
 
+      - alert: ClawQLWormAppendFailing
+        expr: sum(increase(clawql_audit_worm_append_failures_total[5m])) > 0
+        for: 0m
+        labels:
+          severity: critical
+          team: security
+          category: audit
+        annotations:
+          summary: WORM audit entries are not saved
+          description: A gateway or console could not save entries in its WORM trail, or its trail is not running.
+          runbook_path: docs/runbooks/database-down.md
+          runbook_url: https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/runbooks/database-down.md
+
       - alert: ClawQLAuditUploadBehind
         expr: max(clawql_audit_upload_oldest_seconds) > 300
         for: 5m

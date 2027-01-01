@@ -489,7 +489,13 @@ function runAttemptEffect(
         type: "TOOL_CALL_RESULT",
         timestamp: new Date().toISOString(),
         sessionId: input.sessionId ?? "",
-        metadata: { source: "execute_program", programId, journal: api.backend, ...metadata },
+        metadata: {
+          source: "execute_program",
+          programId,
+          journal: api.backend,
+          ...metadata,
+          ...(input.orgId ? { orgId: input.orgId } : {}),
+        },
       }).pipe(
         Effect.asVoid,
         Effect.mapError(
@@ -768,6 +774,7 @@ function runAttemptEffect(
         timeoutMs: yield* resolveProgramTimeoutMsEffect(input.timeoutMs, ctx.caps),
         maxOutputBytes: ctx.caps.maxOutputBytes,
         sessionId: input.sessionId,
+        orgId: input.orgId,
         startedAtMs: ctx.startedAtMs,
         honesty: DURABLE_PROGRAM_HONESTY,
         auditMetadata: { durable: true, resumed: ctx.resumed, journal: api.backend },

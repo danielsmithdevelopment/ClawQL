@@ -8,9 +8,8 @@
  */
 
 import { createRequire } from "node:module";
-import { isWormEnabled } from "clawql-audit/enabled";
-import { createConsoleAuditEncryptedEntriesChecker, readableErrorText } from "clawql-core";
-import { Effect, Result } from "effect";
+import { bootHostWormEffect } from "clawql-api";
+import { Effect } from "effect";
 
 const requireFromHere = createRequire(import.meta.url);
 
@@ -19,8 +18,6 @@ type ClawqlAudit = typeof import("clawql-audit");
 let memoryUnsub: (() => void) | undefined;
 let booted = false;
 let auditMod: ClawqlAudit | null = null;
-let retryTimer: NodeJS.Timeout | undefined;
-const RETRY_MS = 30_000;
 
 function copyMemoryEvents(audit: ClawqlAudit): void {
   try {
@@ -60,97 +57,14 @@ export function ensureProcessWormHostBootedEffect(
       yield* applyRegulatedProfileEnvEffect(env);
     }
 
-    if (!isWormEnabled(env)) {
-      process.stderr.write(
-        "[clawql] WARNING: process WORM disabled (CLAWQL_WORM_ENABLED=0). " +
-          "Hash-chained audit trail is off for this process.\n"
-      );
-      const tier = env.CLAWQL_TIER?.trim().toLowerCase();
-      if (tier === "regulated") {
-        // Do not set `booted` — operator can fix env and retry.
-        return yield* Effect.fail(
-          new Error(
-            "CLAWQL_TIER=regulated refuses to start with WORM disabled. " +
-              "Unset CLAWQL_WORM_ENABLED=0 or leave the regulated profile."
-          )
-        );
-      }
-      // Audit 3.03: if a durable local store already exists, append WORM_DISABLED once.
-      const audit = yield* Effect.promise(() => loadAudit());
-      if (typeof audit.recordProcessWormDisabledEffect === "function") {
-        yield* audit
-          .recordProcessWormDisabledEffect(env, "CLAWQL_WORM_ENABLED=0")
-          .pipe(Effect.catch(() => Effect.void));
-      }
+    // Do not set `booted` when this fails: the operator can fix the settings and try again.
+    if (!(yield* bootHostWormEffect(env))) {
       booted = true;
       return;
     }
     const audit = yield* Effect.promise(() => loadAudit());
-    const options = {
-      orgCrypto: {
-        env,
-        hasExistingEncryptedEntries: createConsoleAuditEncryptedEntriesChecker(env),
-      },
-    };
-    const start = yield* audit.bootProcessWormFromEnvEffect(env, options).pipe(Effect.result);
-    if (Result.isFailure(start)) {
-      const code = audit.databaseUnreachableCode(start.failure);
-      if (!code || tierIsRegulated(env) || audit.processWormRequiredFromEnv(env)) {
-        return yield* Effect.fail(new Error(readableErrorText(start.failure)));
-      }
-      process.stderr.write(
-        `[clawql] the WORM database is not reachable (${code}), trying again every ` +
-          `${RETRY_MS / 1000} s. Until then WORM entries are not saved.\n`
-      );
-      booted = true;
-      retryTimer = setInterval(() => {
-        void Effect.runPromise(
-          audit.retryProcessWormBootEffect(env, options).pipe(
-            Effect.map((svc) => {
-              if (!svc) return;
-              clearInterval(retryTimer);
-              copyMemoryEvents(audit);
-              process.stderr.write("[clawql] process WORM is running now\n");
-            }),
-            Effect.ignore
-          )
-        );
-      }, RETRY_MS);
-      retryTimer.unref();
-      return;
-    }
-    const svc = start.success;
-    if (!svc) {
-      if (tierIsRegulated(env)) {
-        return yield* Effect.fail(
-          new Error(
-            "CLAWQL_TIER=regulated requires a durable process WORM trail. " +
-              "Check CLAWQL_WORM_* backends (sqlite/postgres local; s3 remote)."
-          )
-        );
-      }
-      booted = true;
-      return;
-    }
-    const status = audit.getProcessWormBackendStatus() ?? null;
-    if (tierIsRegulated(env) && status && (!status.localDurable || status.remote === "memory")) {
-      yield* audit.stopProcessWormEffect().pipe(Effect.catch(() => Effect.void));
-      return yield* Effect.fail(
-        new Error(
-          "CLAWQL_TIER=regulated refuses non-durable WORM backends " +
-            `(local=${status.local}, remote=${status.remote}).`
-        )
-      );
-    }
     copyMemoryEvents(audit);
     booted = true;
-    if (status) {
-      process.stderr.write(
-        `[clawql] process WORM ready local=${status.local} remote=${status.remote}\n`
-      );
-    } else if (env.CLAWQL_WORM_DEBUG?.trim() === "1") {
-      process.stderr.write("[clawql] process WORM trail ready (clawql-audit)\n");
-    }
   });
 }
 
@@ -173,7 +87,6 @@ export async function getProcessWormAuthEventSink() {
 
 export function disposeProcessWormHostEffect(): Effect.Effect<void> {
   return Effect.gen(function* () {
-    clearInterval(retryTimer);
     memoryUnsub?.();
     memoryUnsub = undefined;
     booted = false;

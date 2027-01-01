@@ -255,6 +255,8 @@ export function buildX402PaymentReceivedEntry(input: {
   correlationId?: string;
   /** Settlement transaction hash (audit 6.01 — only after facilitator settle). */
   txHash?: string;
+  /** Company of the request that started the payment. */
+  orgId?: string;
 }): PaymentWormEntry {
   return buildPaymentWormEntry({
     eventKind: "X402_PAYMENT_RECEIVED",
@@ -267,6 +269,7 @@ export function buildX402PaymentReceivedEntry(input: {
       resource: input.resource,
       agent_id: input.agentId,
       ...(input.txHash ? { tx_hash: input.txHash } : {}),
+      ...(input.orgId ? { org_id: input.orgId } : {}),
     },
   });
 }
@@ -276,6 +279,8 @@ export function buildX402PaymentFailedEntry(input: {
   resource: string;
   reason: string;
   correlationId?: string;
+  /** Company of the request that started the payment. */
+  orgId?: string;
 }): PaymentWormEntry {
   return buildPaymentWormEntry({
     eventKind: "X402_PAYMENT_FAILED",
@@ -285,6 +290,7 @@ export function buildX402PaymentFailedEntry(input: {
       provider: "x402",
       tenant_id: input.tenantId,
       resource: input.resource,
+      ...(input.orgId ? { org_id: input.orgId } : {}),
     },
   });
 }
