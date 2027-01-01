@@ -44,7 +44,15 @@ export function paymentAuditLiveLayer(
           reason: "payment audit append failed",
           cause,
         }),
-    });
+    }).pipe(
+      // Many payment flows continue when this fails, so the lost entry must be visible here.
+      Effect.tapError(({ cause }) =>
+        Effect.sync(() => {
+          const detail = cause instanceof Error ? cause.message : String(cause);
+          console.error(`[clawql-payments-audit] ${entry.action} entry was not saved: ${detail}`);
+        })
+      )
+    );
 
   return Layer.effect(
     PaymentAuditService,

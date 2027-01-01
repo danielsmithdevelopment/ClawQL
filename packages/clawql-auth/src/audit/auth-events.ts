@@ -118,6 +118,15 @@ export type AuthEvent =
       timestamp: string;
     }
   | {
+      /** Written by the sign-in audit log itself: this many entries before it could not be saved. */
+      type: "AUTH_AUDIT_ENTRIES_LOST";
+      count: number;
+      /** How many of them were refused because too many entries were waiting. */
+      queueFull: number;
+      since: string;
+      timestamp: string;
+    }
+  | {
       type: "MCP_TOKEN_VALIDATION_FAILED";
       reason: string;
       timestamp: string;

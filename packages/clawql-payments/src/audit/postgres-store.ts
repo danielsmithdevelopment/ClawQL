@@ -7,8 +7,11 @@ import {
   type PaymentAuditVerifyResult,
   type PaymentWormRecord,
 } from "./chain.js";
-import type { PaymentWormEntry } from "./events.js";
-import { runPaymentsAuditPostgresMigrations } from "./postgres-migrations.js";
+import type { PaymentWormEntry, PaymentWormPayload } from "./events.js";
+import {
+  lockPaymentsAuditTables,
+  runPaymentsAuditPostgresMigrations,
+} from "./postgres-migrations.js";
 import { getPaymentsAuditPgPool, registerPaymentsAuditPoolShutdownHooks } from "./postgres-pool.js";
 import type { PaymentAuditStore } from "./store.js";
 
@@ -19,6 +22,19 @@ type ChainHead = {
 
 function hydrateRecord(raw: unknown): PaymentWormRecord {
   return raw as PaymentWormRecord;
+}
+
+/**
+ * `jsonb` returns keys shortest first, then in byte order, whatever order they
+ * were written in. The hash covers the payload in key order, so seal it in the
+ * order it will be read back. Otherwise an untouched entry fails verification.
+ */
+function inJsonbKeyOrder(payload: PaymentWormPayload): PaymentWormPayload {
+  const keys = Object.entries(payload).sort(
+    ([a], [b]) =>
+      Buffer.byteLength(a) - Buffer.byteLength(b) || Buffer.compare(Buffer.from(a), Buffer.from(b))
+  );
+  return Object.fromEntries(keys) as PaymentWormPayload;
 }
 
 async function readChainHead(client: pg.PoolClient): Promise<ChainHead> {
@@ -57,6 +73,30 @@ async function writeChainHead(
   );
 }
 
+/** With the table lock the second try succeeds. More are only needed for a user who may not take it. */
+const MAX_APPEND_ATTEMPTS = 20;
+
+/**
+ * Waits for inserts that are not committed yet and holds back new ones, also from writers that
+ * do not know the advisory lock. They hold no lock while they wait. This needs more than INSERT
+ * on the table. A user who may only read and add entries goes on without it.
+ */
+async function holdBackOtherInserts(client: pg.PoolClient): Promise<boolean> {
+  try {
+    await client.query("LOCK TABLE clawql_payments_audit IN SHARE ROW EXCLUSIVE MODE");
+    return true;
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code !== "42501") throw error;
+    await client.query("ROLLBACK TO SAVEPOINT before_entry");
+    return false;
+  }
+}
+
+function isTakenSequence(error: unknown): boolean {
+  const { code, table } = (error ?? {}) as { code?: unknown; table?: unknown };
+  return code === "23505" && table === "clawql_payments_audit";
+}
+
 export class PostgresPaymentAuditStore implements PaymentAuditStore {
   private migrationsDone = false;
 
@@ -79,31 +119,77 @@ export class PostgresPaymentAuditStore implements PaymentAuditStore {
   async append(entry: PaymentWormEntry): Promise<PaymentWormRecord> {
     await this.ensureSchema();
     const client = await this.pool.connect();
+    // Without a listener, a connection the server closes would end this process.
+    const ignoreClosed = (): void => undefined;
+    client.on("error", ignoreClosed);
+    let failure: Error | undefined;
     try {
-      await client.query("BEGIN");
-      const head = await readChainHead(client);
-      const record = sealPaymentWormRecord({
-        entry,
-        seq: head.seq + 1,
-        prev_hash: head.last_hash,
-      });
-      await client.query(`INSERT INTO clawql_payments_audit (seq, record) VALUES ($1, $2::jsonb)`, [
-        record.seq,
-        JSON.stringify(record),
-      ]);
-      await writeChainHead(client, {
-        seq: record.seq,
-        last_hash: record.hash,
-        updated_at: new Date().toISOString(),
-      });
-      await client.query("COMMIT");
-      return record;
+      return await this.appendInTransaction(client, entry);
     } catch (error) {
-      await client.query("ROLLBACK");
+      await client.query("ROLLBACK").catch((cause: Error) => {
+        failure = cause;
+      });
       throw error;
     } finally {
-      client.release();
+      client.off("error", ignoreClosed);
+      // A connection that could not roll back is broken: close it, do not reuse it.
+      client.release(failure);
     }
+  }
+
+  private async appendInTransaction(
+    client: pg.PoolClient,
+    entry: PaymentWormEntry
+  ): Promise<PaymentWormRecord> {
+    // READ COMMITTED so the head is read after the lock is held, not before.
+    await client.query("BEGIN ISOLATION LEVEL READ COMMITTED");
+    await lockPaymentsAuditTables(client);
+    await client.query("SAVEPOINT before_entry");
+    let othersHeldBack = false;
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        const record = await this.insertNext(client, entry);
+        await client.query("COMMIT");
+        return record;
+      } catch (error) {
+        // A server on an earlier version does not take the lock, so during an upgrade it can
+        // save the same number first. Nothing of ours was saved then.
+        if (!isTakenSequence(error) || othersHeldBack) throw error;
+        if (attempt >= MAX_APPEND_ATTEMPTS) {
+          throw new Error(
+            "Payments audit entry not saved: another server took the next number first, " +
+              `${attempt} times in a row. It probably runs an earlier version, which does not ` +
+              "take the lock. Stop that server. It cannot be held back from here, because this " +
+              "database user may not lock the table clawql_payments_audit.",
+            { cause: error }
+          );
+        }
+        await client.query("ROLLBACK TO SAVEPOINT before_entry");
+        if (attempt === 1) othersHeldBack = await holdBackOtherInserts(client);
+      }
+    }
+  }
+
+  private async insertNext(
+    client: pg.PoolClient,
+    entry: PaymentWormEntry
+  ): Promise<PaymentWormRecord> {
+    const head = await readChainHead(client);
+    const record = sealPaymentWormRecord({
+      entry: { ...entry, payload: inJsonbKeyOrder(entry.payload) },
+      seq: head.seq + 1,
+      prev_hash: head.last_hash,
+    });
+    await client.query(`INSERT INTO clawql_payments_audit (seq, record) VALUES ($1, $2::jsonb)`, [
+      record.seq,
+      JSON.stringify(record),
+    ]);
+    await writeChainHead(client, {
+      seq: record.seq,
+      last_hash: record.hash,
+      updated_at: new Date().toISOString(),
+    });
+    return record;
   }
 
   async list(limit = 100): Promise<PaymentWormEntry[]> {
