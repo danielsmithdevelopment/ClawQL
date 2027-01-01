@@ -34,6 +34,7 @@ import { readFile, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { Context, Data, Effect, Layer } from "effect";
 import pg from "pg";
+import { surviveLostPgConnection } from "./pg-pool-errors.js";
 
 import { sealHashChainRecord, type HashChainLink } from "../hash-chain/index.js";
 import { readJsonObjectFile } from "./atomic-json-file.js";
@@ -160,12 +161,19 @@ export const AUDIT_ACTION_NAMES = [
   // Review & gateway policy
   "review.change_approve",
   "review.change_decline",
+  "review.change_decline_block",
+  "review.change_unblock",
   "review.change_mark_applied",
   "review.change_mark_not_applied",
   "review.change_retry_with_key",
   "review.source_approve",
   "review.source_decline",
   "policy.deny",
+  // Agent tool calls through the gateway
+  "tool.call",
+  "tool.refused",
+  "tool.held",
+  "tool.result",
   // Generic append action for chain tests
   "audit.append",
 ] as const;
@@ -366,6 +374,12 @@ export type GetOrCreateOrgAuditKeyOptions = {
   readonly allowCreateForDeleteComplete?: boolean;
   /** Optional caller-supplied check for pre-existing `v1` encrypted entries. */
   readonly hasExistingEncryptedEntries?: () => Promise<boolean> | boolean;
+  /**
+   * Use a key read from Vault this recently without asking again. For callers that write
+   * many entries. Default 0. After a company is deleted, another process can still seal an
+   * entry with the destroyed key for this long; nobody can read it.
+   */
+  readonly reuseKeyMs?: number;
 };
 
 const DEFAULT_K8S_TOKEN_PATH = "/var/run/secrets/kubernetes.io/serviceaccount/token";
@@ -867,7 +881,10 @@ async function hasExistingEncryptedWormEntriesForCoreRaw(
   const fallbackPgUrl = explicitWormPgUrl ? null : stateDatabaseUrl(env);
   const pgUrl = explicitWormPgUrl || fallbackPgUrl;
   if (pgUrl) {
-    const client = new pg.Client({ connectionString: pgUrl, connectionTimeoutMillis: 2_000 });
+    const client = surviveLostPgConnection(
+      new pg.Client({ connectionString: pgUrl, connectionTimeoutMillis: 2_000 }),
+      "WORM"
+    );
     try {
       await client.connect();
       try {
@@ -1121,11 +1138,15 @@ function decodeVaultAuditKey(body: unknown, orgId: string): { key: Buffer; versi
   return { key: buf, version };
 }
 
-function cachedKeyWithinOutageWindow(orgId: string, env: NodeJS.ProcessEnv): Buffer | null {
+function cachedKeyWithinOutageWindow(
+  orgId: string,
+  env: NodeJS.ProcessEnv,
+  maxAgeMs: number = AUDIT_KEY_OUTAGE_CACHE_MAX_MS
+): Buffer | null {
   const entry = ramAuditKeyCache.get(cacheKey(orgId, env));
   if (!entry) return null;
   const ageMs = clockNowMs() - entry.cachedAtMs;
-  if (ageMs < 0 || ageMs > AUDIT_KEY_OUTAGE_CACHE_MAX_MS) {
+  if (ageMs < 0 || ageMs > maxAgeMs) {
     return null;
   }
   return entry.key;
@@ -1216,6 +1237,10 @@ export function getOrCreateOrgAuditKeyEffect(
   return Effect.tryPromise({
     try: async () => {
       const orgId = normalizeOrgId(orgIdRaw);
+      if (options?.reuseKeyMs) {
+        const recent = cachedKeyWithinOutageWindow(orgId, env, options.reuseKeyMs);
+        if (recent) return recent;
+      }
       if (!isVaultAddressConfigured(env)) {
         if (isHostedProductionAuditVaultRequired(env)) {
           throw new AuditCryptoError({

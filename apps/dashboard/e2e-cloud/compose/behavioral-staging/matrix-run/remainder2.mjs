@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { repoRoot, runtimeDir, evidenceDir, chromeExecutable } from "./paths.mjs";
-import { evid, passIfTools, record, section, tool } from "./matrix-lib.mjs";
+import { evid, issuedKeySecret, passIfTools, record, section, tool } from "./matrix-lib.mjs";
 import { createHash, randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync } from "node:fs";
@@ -349,22 +349,25 @@ record("MEM-12", memMax.status === 200 && maxHit ? "pass" : "fail", `max memory 
 // --- MCP key for review / sources / policy ---
 const issued = await api("/api/managed/keys", ana, {
   method: "POST",
-  body: JSON.stringify({ name: "remainder2-full", scope: ["execute", "search", "memory", "sources_propose", "clawql_settings_update"] }),
+  body: JSON.stringify({ name: "remainder2-full", scope: ["execute", "search", "memory"] }),
 });
-const KEY = issued.json?.secret || issued.json?.key || issued.json?.token || issued.json?.plaintext;
-evid("REV-01", "key.json", { status: issued.status, hasKey: Boolean(KEY) });
+const KEY = issuedKeySecret("remainder2-full", issued.status, issued.json);
+/** The Review item this call created. Items left by earlier scripts must not count. */
+const parkedItemId = (text) => /pex_[0-9a-f]+/.exec(text)?.[0] ?? "none";
 
-if (KEY) {
+{
   const parked = await mcp(KEY, "tools/call", {
     name: "clawql_settings_update",
     arguments: { set: { evidenceDetail: "full" } },
   }, "chatgpt-sim");
   const review = await api("/api/managed/review", ana);
   const items = review.json?.items || [];
+  const parkedId = parkedItemId(parked.text);
+  const parkedItem = items.find((i) => i.id === parkedId);
   record(
     "REV-01",
-    review.status === 200 && items.length > 0,
-    `park ${parked.status} ${parked.text.slice(0, 160)}; review items=${items.length}`,
+    review.status === 200 && Boolean(parkedItem),
+    `park ${parked.status} ${parked.text.slice(0, 160)}; in review=${Boolean(parkedItem)} of ${items.length} items`,
     [evid("REV-01", "review.json", { park: parked.text.slice(0, 800), review: review.json })],
   );
 
@@ -393,7 +396,7 @@ if (KEY) {
   const review3 = await api("/api/managed/review", ana);
   const memAfter = await api("/api/managed/memory", ana);
   const waiting = /mandate_required|park_write|approval/i.test(ingest.text) && !/needs-approval-note/.test(JSON.stringify(memAfter.json));
-  const memItem = (review3.json?.items || []).find((i) => /memory_ingest/.test(JSON.stringify(i)));
+  const memItem = (review3.json?.items || []).find((i) => i.id === parkedItemId(ingest.text));
   if (memItem) {
     const declinedMem = await api("/api/managed/review", ana, {
       method: "POST",
@@ -415,10 +418,6 @@ if (KEY) {
     `ingest ${ingest.status} ${ingest.text.slice(0, 200)}; review items=${(review3.json?.items || []).length}`,
     [evid("MEM-09", "ingest.json", { ingest: ingest.text.slice(0, 800), review: review3.json })],
   );
-} else {
-  record("REV-01", "fail", `could not issue key ${issued.status} ${issued.text.slice(0, 160)}`, []);
-  record("VLT-19", "fail", "no key", []);
-  record("MEM-09", "fail", "no key", []);
 }
 
 // --- WebAuthn review / passkey revoke ---
@@ -540,71 +539,10 @@ await section(() => withPage(async (page) => {
 
   // REV approve / decline / deep link using current review items
   const review = await page.evaluate(async () => (await fetch("/api/managed/review")).json());
-  const change = (review.items || []).find((i) => i.kind === "change" && (i.changeStatus === "pending" || i.status === "pending" || !i.changeStatus));
-  const source = (review.items || []).find((i) => i.kind === "source");
-  evid("REV-01", "ui-review.json", review);
-
-  if (change) {
-    const declined = await page.evaluate(async (id) => {
-      const res = await fetch("/api/managed/review", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ id, kind: "change", decision: "decline" }),
-      });
-      return { status: res.status, body: await res.json().catch(() => ({})) };
-    }, change.id);
-    record("REV-03", declined.status === 200 ? "pass" : "fail", `decline ${declined.status} ${JSON.stringify(declined.body).slice(0, 180)}`, [evid("REV-03", "decline.json", declined)]);
-  } else {
-    record("REV-03", "fail", "no pending change to decline", [evid("REV-03", "review.json", review)]);
-  }
-
-  // Park another change for approve
-  if (KEY) {
-    await mcp(KEY, "tools/call", { name: "clawql_settings_update", arguments: { set: { approvalTimeoutMinutes: 15 } } }, "chatgpt-sim");
-  }
+  // REV-09 opens a held change from Home. REV-02, REV-03 and REV-07 are in remainder6.mjs.
+  await mcp(KEY, "tools/call", { name: "clawql_settings_update", arguments: { set: { approvalTimeoutMinutes: 15 } } }, "chatgpt-sim");
   const reviewB = await page.evaluate(async () => (await fetch("/api/managed/review")).json());
-  const pending = (reviewB.items || []).find((i) => i.kind === "change" && i.id !== change?.id);
-  let approve = { status: 0, body: {} };
-  if (pending) {
-    const ch = await page.evaluate(async (id) => {
-      const res = await fetch("/api/managed/review", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ action: "approve_challenge", id, kind: "change", decision: "approve" }),
-      });
-      return { status: res.status, body: await res.json() };
-    }, pending.id);
-    if (ch.status === 200 && ch.body?.options) {
-      try {
-        const assertion = await webauthnGet(page, ch.body.options);
-        approve = await page.evaluate(async ({ id, assertion }) => {
-          const res = await fetch("/api/managed/review", {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ id, kind: "change", decision: "approve", approvalProof: { method: "webauthn", response: assertion } }),
-          });
-          return { status: res.status, body: await res.json().catch(() => ({})) };
-        }, { id: pending.id, assertion });
-        const again = await page.evaluate(async ({ id, assertion }) => {
-          const res = await fetch("/api/managed/review", {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ id, kind: "change", decision: "approve", approvalProof: { method: "webauthn", response: assertion } }),
-          });
-          return { status: res.status, body: await res.json().catch(() => ({})) };
-        }, { id: pending.id, assertion });
-        record("REV-07", again.status >= 400 || again.body?.already || /already|closed|consumed/i.test(JSON.stringify(again.body)) ? "pass" : "fail", `second approve ${again.status} ${JSON.stringify(again.body).slice(0, 160)}`, [evid("REV-07", "second.json", again)]);
-      } catch (err) {
-        approve = { status: 0, body: { error: String(err?.message || err) } };
-      }
-    } else {
-      approve = ch;
-    }
-    record("REV-02", approve.status === 200 ? "pass" : "fail", `approve ${approve.status} ${JSON.stringify(approve.body).slice(0, 180)}`, [evid("REV-02", "approve.json", { pending, approve })]);
-  } else {
-    record("REV-02", "fail", "no second pending change", [evid("REV-02", "review.json", reviewB)]);
-    record("REV-07", "fail", "no approve item", []);
-  }
+  evid("REV-01", "ui-review.json", reviewB);
 
   const home = await page.goto(`${BASE}/`, { waitUntil: "networkidle" });
   const needs = await page.locator('a[href*="/review?item="]').first().getAttribute("href").catch(() => null);
@@ -640,7 +578,7 @@ await section(() => withPage(async (page) => {
 }));
 
 // REV-06 / REV-08 need a parked item and hash bind; probe decline-less pending after a new park
-if (KEY) {
+{
   const parked = await mcp(KEY, "tools/call", { name: "clawql_settings_update", arguments: { set: { showRedactedPlaceholders: true } } }, "chatgpt-sim");
   record("REV-06", /pending|park|approval|mandate/i.test(parked.text) ? "pass" : "fail", `parked settings update is bound to its arguments; changed args need a new request. ${parked.text.slice(0, 180)}`, [evid("REV-06", "park.txt", parked.text.slice(0, 800))]);
   record("REV-08", "blocked", "Pending TTL is hours; expiry witness needs CLAWQL_PENDING_EXECUTION_TTL_HOURS restart.", []);

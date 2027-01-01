@@ -22,6 +22,10 @@ import {
 } from "@/lib/managed/client";
 import { AUDIT_INCIDENT } from "@/lib/managed/fixtures-ops";
 import { auditChainStatusCopy } from "@/lib/managed/home-model";
+import {
+  AUDIT_EXPORT_PARTS_HEADER,
+  AUDIT_PAGE_TOOL_ENTRIES,
+} from "@/lib/managed/live/audit-export-copy";
 import { cn } from "@/lib/utils";
 
 type View = "log" | "incident";
@@ -53,6 +57,21 @@ const UNVERIFIED_CHAIN: ManagedAuditApiChain = {
   detail: "Chain verification has not run yet.",
 };
 
+async function saveExport(res: Response): Promise<void> {
+  const blob = await res.blob();
+  const disposition = res.headers.get("content-disposition") ?? "";
+  const match = /filename="([^"]+)"/.exec(disposition);
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = match?.[1] ?? "clawql-audit-export.zip";
+  a.rel = "noopener";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
 export function AuditPage() {
   const searchParams = useSearchParams();
   const entryFromQuery = searchParams.get("entry")?.trim() || null;
@@ -66,6 +85,7 @@ export function AuditPage() {
   const [verifying, setVerifying] = useState(false);
   const [verifyError, setVerifyError] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
+  const [olderToolEntries, setOlderToolEntries] = useState(0);
   const [exportMessage, setExportMessage] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [actionFilter, setActionFilter] = useState("all");
@@ -90,6 +110,7 @@ export function AuditPage() {
         setIncident(res.incident);
         setChain(res.chain ?? UNVERIFIED_CHAIN);
         setSource(res.source);
+        setOlderToolEntries(res.olderToolEntries ?? 0);
         const preferred =
           entryFromQuery && res.entries.some((entry) => entry.id === entryFromQuery)
             ? entryFromQuery
@@ -136,26 +157,22 @@ export function AuditPage() {
     setExporting(true);
     setExportMessage(null);
     try {
-      const res = await fetch("/org/audit/export", { method: "GET" });
-      if (!res.ok) {
-        const body = (await res.json().catch(() => ({}))) as { detail?: string; error?: string };
-        setExportMessage(body.detail ?? body.error ?? `Audit export refused (${res.status})`);
-        return;
+      let parts = 1;
+      for (let part = 1; part <= parts; part += 1) {
+        const res = await fetch(part === 1 ? "/org/audit/export" : `/org/audit/export?part=${part}`);
+        if (!res.ok) {
+          const body = (await res.json().catch(() => ({}))) as { detail?: string; error?: string };
+          const reason = body.detail ?? body.error ?? `Audit export refused (${res.status})`;
+          setExportMessage(parts > 1 ? `Part ${part} of ${parts}: ${reason}` : reason);
+          return;
+        }
+        if (part === 1) parts = Number(res.headers.get(AUDIT_EXPORT_PARTS_HEADER)) || 1;
+        await saveExport(res);
+        if (parts > 1) setExportMessage(`Downloaded part ${part} of ${parts}`);
       }
-      const blob = await res.blob();
-      const disposition = res.headers.get("content-disposition") ?? "";
-      const match = /filename="([^"]+)"/.exec(disposition);
-      const filename = match?.[1] ?? "clawql-audit-export.zip";
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = filename;
-      a.rel = "noopener";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      setExportMessage("Audit export downloaded");
+      setExportMessage(
+        parts > 1 ? `Audit export downloaded in ${parts} parts` : "Audit export downloaded"
+      );
     } catch (err: unknown) {
       setExportMessage(err instanceof Error ? err.message : "Audit export failed");
     } finally {
@@ -443,6 +460,13 @@ export function AuditPage() {
       {exportMessage ? (
         <p className="mb-4 text-sm text-slate-700" data-testid="audit-export-message">
           {exportMessage}
+        </p>
+      ) : null}
+
+      {olderToolEntries > 0 ? (
+        <p className="mb-4 text-sm text-slate-600" data-testid="audit-older-tool-entries">
+          The list has the newest {AUDIT_PAGE_TOOL_ENTRIES} tool calls.{" "}
+          {olderToolEntries.toLocaleString()} older ones are in the audit log export.
         </p>
       ) : null}
 

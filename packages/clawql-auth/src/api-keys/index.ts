@@ -26,6 +26,7 @@ export {
   type IssuedApiKeyStoreOptions,
 } from "./store.js";
 export {
+  findIssuedApiKeyStoreEffect,
   forgetIssuedApiKeyOrgEffect,
   forgetIssuedApiKeyOrgsByOrgIdEffect,
   lookupIssuedApiKeyStorePathEffect,
@@ -36,6 +37,7 @@ export {
   ISSUED_API_KEY_ORG_INDEX_REL,
   ApiKeyOrgIndexError,
   type IssuedApiKeyOrgIndexEntry,
+  type IssuedApiKeyStoreLookup,
 } from "./org-index.js";
 export {
   issuerAuthorizedEffect,

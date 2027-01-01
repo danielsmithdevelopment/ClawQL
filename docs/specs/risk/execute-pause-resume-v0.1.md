@@ -38,6 +38,27 @@ Depends on [operation risk from the spec](./operation-risk-from-spec-v0.1.md). W
      There is **no claim TTL** today: if the claimant crashes before finalize, the record stays
      claimed until an operator marks applied / not applied (a claim timeout is a later option).
 
+## Denying, and sending the same call again
+
+A person who denies a held call chooses one of two answers. "Deny once" is the default.
+
+- **Deny once** refuses this request. The agent is told so the next time it sends the call. If it sends the call again after that, it makes a new request.
+- **Deny and block** also refuses the same call (same operation and arguments) for the rest of the agent's session, with `status: "blocked"` and without a new item in Review. The gateway enforces it. It ends when a person lifts it in Review.
+
+Both need the same role as approving. Each writes its own audit entry (`review.change_decline`, `review.change_decline_block`), and so does lifting a block (`review.change_unblock`). WORM gets `HUMAN_REJECTION` (with `blocksSession: true` for a block) and `HUMAN_BLOCK_LIFTED`.
+
+**What counts as the session.** An agent can open a new MCP session whenever it likes, so the MCP session id does not decide it:
+
+| Client                                           | Session                                               |
+| ------------------------------------------------ | ----------------------------------------------------- |
+| Agent Chat                                       | The chat thread, for everyone in it                   |
+| Any other client with an API key or a sign-in    | That key or sign-in, whatever MCP session id it sends |
+| A client with neither (self-hosted without auth) | The MCP session id, or the process for a stdio server |
+
+A new API key, or a new sign-in where the server gives each one its own grant, is a new session. An agent cannot create either by itself.
+
+While a call waits for a decision, sending it again returns the same `executionId`. It is not held twice, also when it is sent twice at once.
+
 ## Pending record
 
 ```json
@@ -68,8 +89,9 @@ Default TTL: 24h (`CLAWQL_PENDING_EXECUTION_TTL_HOURS`). Expired records cannot 
 | MCP `execute`                               | Parks on mandate; returns `executionId`            |
 | MCP `resume`                                | Decline only (`decision: decline`); refuse approve |
 | CLI `clawql resume <executionId>`           | Operator approve; records principal on WORM        |
-| CLI `clawql resume --decline <executionId>` | WORM `HUMAN_REJECTION`; mark declined              |
-| Review / console                            | Operator approve or decline                        |
+| CLI `clawql resume --decline <executionId>` | Deny once. With `--block`: deny and block          |
+| CLI `clawql resume --unblock <executionId>` | Lift a block                                       |
+| Review / console                            | Approve, deny once, deny and block, lift a block   |
 
 ## Elicitation (deferred wire-up)
 

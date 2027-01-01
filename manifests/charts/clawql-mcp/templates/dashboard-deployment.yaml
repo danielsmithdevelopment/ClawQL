@@ -209,6 +209,9 @@
 {{- $consoleOnlySecrets := list "CLAWQL_LOCAL_INFERENCE_PAIRING_SECRET" "CLAWQL_EMAIL_RESEND_API_KEY" "CLAWQL_EMAIL_DRY_RUN" "CLAWQL_ONCALL_WEBHOOK_URL" "CLAWQL_BILLING_ALERT_EMAIL" "CLAWQL_SUPPORT_RECOVERY_TOKEN" "CLAWQL_PASSKEY_RECOVERY_NOTIFY_URL" "CLAWQL_PASSKEY_ENROLL_NOTIFY_URL" "CLAWQL_AGENT_CHAT_GITHUB_WEBHOOK_SECRET" -}}
 {{- $sharedOAuthSecrets := list "CLAWQL_OAUTH_GOOGLE_CLIENT_ID" "CLAWQL_OAUTH_GOOGLE_CLIENT_SECRET" "CLAWQL_OAUTH_SLACK_CLIENT_ID" "CLAWQL_OAUTH_SLACK_CLIENT_SECRET" "CLAWQL_OAUTH_MICROSOFT_CLIENT_ID" "CLAWQL_OAUTH_MICROSOFT_CLIENT_SECRET" -}}
 {{- range concat (.Values.extraEnv | default list) (.Values.extraEnvAppend | default list) -}}
+{{- if has .name (list "CLAWQL_MANAGED_MULTI_TENANT" "CLAWQL_HOSTED_BILLING") -}}
+{{- fail (printf "dashboard managed profile refuses %s in extraEnv or extraEnvAppend; the gateway must stay hosted" .name) -}}
+{{- end -}}
 {{- if eq .name "CLAWQL_NATS_ALLOW_INSECURE" -}}
 {{- fail "dashboard managed profile refuses to start: gateway must not receive CLAWQL_NATS_ALLOW_INSECURE from extraEnv or extraEnvAppend" -}}
 {{- end -}}
@@ -346,6 +349,8 @@ spec:
             # Image defaults to 127.0.0.1; pods need all interfaces for Service/probes (audit 8.04).
             - name: HOSTNAME
               value: "0.0.0.0"
+            - name: CLAWQL_SHUTDOWN_GRACE_SECONDS
+              value: {{ .Values.dashboard.terminationGracePeriodSeconds | default 120 | int | quote }}
             {{- $ingressHosts := list }}
             {{- range (.Values.dashboard.ingress.hosts | default list) }}
             {{- if .host }}{{- $ingressHosts = append $ingressHosts .host }}{{- end }}

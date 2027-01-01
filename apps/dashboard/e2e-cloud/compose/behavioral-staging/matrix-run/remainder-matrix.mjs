@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { repoRoot, runtimeDir, evidenceDir, chromeExecutable } from "./paths.mjs";
-import { evid, notChecked, passIf, passIfTools, record, section, startService, stopService } from "./matrix-lib.mjs";
+import { evid, issuedKeySecret, notChecked, passIf, passIfTools, record, section, startService, stopService } from "./matrix-lib.mjs";
 import { createHmac } from "node:crypto";
 import { mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -389,38 +389,36 @@ const issued = await req("/api/managed/keys", {
   tok: ANA,
   body: JSON.stringify({ name: "remainder-full", scope: ["execute", "search", "memory"] }),
 });
-const FULL_KEY = issued.json?.secret || issued.json?.key || issued.json?.token || issued.json?.plaintext;
+const FULL_KEY = issuedKeySecret("remainder-full", issued.status, issued.json);
 const issuedRead = await req("/api/managed/keys", {
   method: "POST",
   tok: ANA,
   body: JSON.stringify({ name: "remainder-read", scope: ["search"] }),
 });
-const READ_KEY = issuedRead.json?.secret || issuedRead.json?.key || issuedRead.json?.token || issuedRead.json?.plaintext;
+const READ_KEY = issuedKeySecret("remainder-read", issuedRead.status, issuedRead.json);
 evid("GW-01", "issued.json", { status: issued.status, hasSecret: Boolean(FULL_KEY), keys: Object.keys(issued.json || {}) });
 
-const initFull = FULL_KEY ? await mcp(FULL_KEY, "initialize", {}, "chatgpt-sim") : { status: 0, text: "no key" };
-passIf("GW-05", Boolean(FULL_KEY) && initFull.status === 200, `issued initialize ${initFull.status} ${initFull.text.slice(0, 160)}`, [
+const initFull = await mcp(FULL_KEY, "initialize", {}, "chatgpt-sim");
+passIf("GW-05", initFull.status === 200, `issued initialize ${initFull.status} ${initFull.text.slice(0, 160)}`, [
   evid("GW-05", "init.txt", initFull.text.slice(0, 500)),
 ]);
-const tools = FULL_KEY ? await mcp(FULL_KEY, "tools/list", {}, "chatgpt-sim") : { status: 0, text: "" };
+const tools = await mcp(FULL_KEY, "tools/list", {}, "chatgpt-sim");
 passIf("GW-03", tools.status === 200 && /memory_|search|execute/.test(tools.text), `chatgpt-sim tools/list ${tools.status} ${tools.text.slice(0, 180)}`, [
   evid("GW-03", "tools.txt", tools.text.slice(0, 1500)),
 ]);
-const toolsClaude = FULL_KEY ? await mcp(FULL_KEY, "tools/list", {}, "claude-sim") : { status: 0, text: "" };
-const toolsCursor = FULL_KEY ? await mcp(FULL_KEY, "tools/list", {}, "cursor-sim") : { status: 0, text: "" };
+const toolsClaude = await mcp(FULL_KEY, "tools/list", {}, "claude-sim");
+const toolsCursor = await mcp(FULL_KEY, "tools/list", {}, "cursor-sim");
 passIf(
   "GW-04",
   toolsClaude.status === 200 && toolsCursor.status === 200 && /search|execute/.test(toolsClaude.text),
   `claude ${toolsClaude.status} cursor ${toolsCursor.status}`,
   [evid("GW-04", "tools.txt", `claude\n${toolsClaude.text.slice(0, 800)}\ncursor\n${toolsCursor.text.slice(0, 800)}`)],
 );
-if (READ_KEY) {
+{
   const denied = await mcp(READ_KEY, "tools/call", { name: "execute", arguments: { operationId: "repos/list-for-authenticated-user", args: {} } }, "scope-sim");
   passIf("GW-06", /scope|refus|not allowed|forbidden|CAPABILITY|error/i.test(denied.text) || denied.status >= 400, `read-only execute ${denied.status} ${denied.text.slice(0, 200)}`, [
     evid("GW-06", "scope.txt", denied.text.slice(0, 800)),
   ]);
-} else {
-  record("GW-06", "blocked", "Could not issue a search-only key", []);
 }
 
 const status = await req("/api/status");
@@ -517,7 +515,7 @@ record("BILL-11", "blocked", "Live Stripe prices are not in this throwaway; mark
 notChecked("BILL-12", "Throwaway Stripe mock refunds a test charge.");
 
 // memory MCP
-if (FULL_KEY) {
+{
   const ingest = await mcp(FULL_KEY, "tools/call", {
     name: "memory_ingest",
     arguments: { title: "remainder-doc-a", content: "The launch color is cerulean-19." },
@@ -535,8 +533,6 @@ if (FULL_KEY) {
   ]);
   const miss = await mcp(FULL_KEY, "tools/call", { name: "memory_recall", arguments: { query: "no-such-fact-zz-19" } });
   passIf("MEM-06", miss.status === 200, `miss recall ${miss.status} ${miss.text.slice(0, 160)}`, [evid("MEM-06", "miss.txt", miss.text.slice(0, 500))]);
-} else {
-  record("MEM-02", "fail", "No issued key for MCP ingest", []);
 }
 
 const memList = await req("/api/managed/memory", { tok: ANA });
@@ -550,7 +546,7 @@ record("MEM-11", "blocked", "Taint labels need an IFC source fixture.", []);
 record("MEM-12", "blocked", "Restricted-label notes need IFC fixtures.", []);
 
 // VLT github via provider mock
-if (FULL_KEY) {
+{
   const search = await mcp(FULL_KEY, "tools/call", { name: "search", arguments: { query: "list repositories for the authenticated github user" } });
   const exec = await mcp(FULL_KEY, "tools/call", {
     name: "execute",
@@ -606,8 +602,6 @@ if (FULL_KEY) {
     `rotate ${rotated.status}; Vault version ${versionBefore} -> ${versionAfter}; next call ${afterRotate.text.slice(0, 180)}`,
     [evid("VLT-09", "rotate.json", { status: rotated.status, versionBefore, versionAfter, call: afterRotate.text.slice(0, 400) })],
   );
-} else {
-  record("VLT-04", "fail", "No API key", []);
 }
 
 // The hosted catalog decides which providers can connect with OAuth. Google is

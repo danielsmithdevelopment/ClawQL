@@ -351,6 +351,19 @@ must_fail_managed "plaintext state database URL" \
 must_fail_managed "extraEnv overrides CLAWQL_MANAGED_MULTI_TENANT" \
   --set "dashboard.extraEnv[0].name=CLAWQL_MANAGED_MULTI_TENANT" \
   --set "dashboard.extraEnv[0].value=0"
+# Without these two the gateway stops counting as hosted (credits/config.ts, isManagedHosting).
+for _hosted_flag in CLAWQL_MANAGED_MULTI_TENANT CLAWQL_HOSTED_BILLING; do
+  must_fail_managed "gateway extraEnv overrides ${_hosted_flag}" \
+    --set "extraEnv[0].name=${_hosted_flag}" \
+    --set "extraEnv[0].value=0"
+  if ! helm template test "${CHART}" --namespace clawql "${_LINT_SECRET[@]}" -f "${CI_PROD}" \
+    --set kyverno.imageSignaturePolicy.enabled=false --show-only templates/deployment.yaml |
+    grep -A1 "name: ${_hosted_flag}\$" | grep -q 'value: "1"'; then
+    echo "FAIL: the managed gateway does not set ${_hosted_flag}=1" >&2
+    exit 1
+  fi
+done
+echo "OK: the managed gateway is marked as hosted"
 must_fail_managed "extraEnv overrides CLAWQL_CONSOLE_ORIGIN" \
   --set "dashboard.extraEnv[0].name=CLAWQL_CONSOLE_ORIGIN" \
   --set "dashboard.extraEnv[0].value="
@@ -1172,6 +1185,24 @@ expect_gateway_ip_source xff:1 -f "${CI_PROD}" --set dashboard.managed.clientIpS
 expect_gateway_ip_source none -f "${CI_PROD}" --set dashboard.managed.clientIpSource=none
 expect_gateway_ip_source ""
 echo "OK: managed gateway takes CLAWQL_CLIENT_IP_SOURCE from dashboard.managed.clientIpSource"
+
+# Both servers must know how long Kubernetes waits, or they are killed before everything is saved.
+expect_grace() {
+  local template="$1" want="$2" rendered
+  shift 2
+  rendered="$(helm template test "${CHART}" --namespace clawql "${_LINT_SECRET[@]}" \
+    --show-only "templates/${template}.yaml" "$@")"
+  if ! grep -qE "^      terminationGracePeriodSeconds: ${want}$" <<<"${rendered}" \
+    || ! grep -A1 'name: CLAWQL_SHUTDOWN_GRACE_SECONDS$' <<<"${rendered}" | grep -q "value: \"${want}\""; then
+    echo "FAIL: ${template} grace period and CLAWQL_SHUTDOWN_GRACE_SECONDS must both be ${want} ($*)" >&2
+    exit 1
+  fi
+}
+expect_grace deployment 30
+expect_grace deployment 90 --set terminationGracePeriodSeconds=90
+expect_grace dashboard-deployment 120 --set dashboard.enabled=true
+expect_grace dashboard-deployment 60 --set dashboard.enabled=true --set dashboard.terminationGracePeriodSeconds=60
+echo "OK: gateway and console stop limits follow terminationGracePeriodSeconds"
 
 # Disruption budget stays off with a single copy.
 TMP_ONE="$(mktemp --suffix=.yaml)"

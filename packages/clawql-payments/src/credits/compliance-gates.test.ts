@@ -2,6 +2,7 @@ import { Effect } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   assertCreditsP2pEnabled,
+  billingRulesEnabled,
   isCreditsOrgTransferEnabled,
   isCreditsP2pEnabled,
   isManagedHosting,
@@ -54,5 +55,33 @@ describe("payments compliance gates", () => {
     const env = { CLAWQL_HOSTED_MODE: "1", CLAWQL_COMPENSATION_ENABLED: "1" };
     expect(isCompensationEnabled(env)).toBe(false);
     expect(() => assertCompensationEnabled(env)).toThrow(/managed hosting/i);
+  });
+
+  it.each([
+    "CLAWQL_MANAGED_MULTI_TENANT",
+    "CLAWQL_HOSTED_BILLING",
+    "CLAWQL_MANAGED_HOSTING",
+    "CLAWQL_HOSTED_MODE",
+    "CLAWQL_GATEWAY_MANAGED",
+  ])("%s alone keeps both features off", (setting) => {
+    const env = {
+      [setting]: "1",
+      CLAWQL_CREDITS_ENABLED: "1",
+      CLAWQL_CREDITS_P2P_ENABLED: "1",
+      CLAWQL_COMPENSATION_ENABLED: "1",
+    };
+    expect(Effect.runSync(isManagedHosting(env))).toBe(true);
+    expect(Effect.runSync(isCreditsP2pEnabled(env))).toBe(false);
+    expect(() => assertCreditsP2pEnabled(env)).toThrow(/managed hosting/i);
+    expect(isCompensationEnabled(env)).toBe(false);
+    expect(() => assertCompensationEnabled(env)).toThrow(/managed hosting/i);
+    expect(Effect.runSync(billingRulesEnabled(env))).toBe(true);
+    expect(Effect.runSync(billingRulesEnabled({ ...env, CLAWQL_LOCAL_ONLY: "1" }))).toBe(false);
+  });
+
+  it("does not treat a self-hosted console with its own org id as hosted", () => {
+    const env = { CLAWQL_MANAGED_ORG_ID: "org_own", CLAWQL_CREDITS_P2P_ENABLED: "1" };
+    expect(Effect.runSync(isManagedHosting(env))).toBe(false);
+    expect(Effect.runSync(isCreditsP2pEnabled(env))).toBe(true);
   });
 });

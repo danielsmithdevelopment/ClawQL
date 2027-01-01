@@ -12,6 +12,10 @@ replicaCount: 1
 # Optional Deployment strategy (e.g. `{ type: Recreate }` on single-node clusters to avoid two pods during rollout).
 deploymentStrategy: {}
 
+# On stop the gateway takes no new requests, lets running ones finish, saves queued audit entries
+# and events, and exits 5 seconds before this runs out. Raise it when tool calls take longer.
+terminationGracePeriodSeconds: 30
+
 image:
   repository: ghcr.io/danielsmithdevelopment/clawql-mcp
   # Empty → templates use Chart.AppVersion (audit 7.05). Avoid floating `latest`.
@@ -1524,6 +1528,23 @@ dashboard:
     managedGatewayUrl: ""
     publicGatewayUrl: ""
     clientIpSource: cloudflare
+    # Refuse connections to the console and gateway ingress that do not come from Cloudflare.
+    # Without this, whoever reaches the ingress directly can invent the client address that
+    # clientIpSource reads. Only for ingress-nginx.
+    cloudflareIngress:
+      # Accept only the addresses in files/cloudflare-ip-ranges.txt. Off, because the ingress
+      # controller has to see the real address of each connection. Otherwise this refuses
+      # everybody. See section 6 of docs/deployment/ontologiql-dns-and-cloudflare.md.
+      allowlist: false
+      # Authenticated Origin Pulls: accept only connections that show our own client certificate,
+      # which only our Cloudflare zone has. Off, because Cloudflare must have the certificate
+      # first. Otherwise this refuses everybody. The steps are in section 7 of the same document.
+      originPull:
+        # Secret with the CA certificate (ca.crt) that signed it. "name" or "namespace/name".
+        caSecret: ""
+        # "check" only makes the result visible in the controller's log and refuses nobody.
+        # "enforce" refuses connections without a valid certificate.
+        mode: ""
     supabaseUrl: ""
     natsUrl: ""
     pendingDatabaseUrl: ""

@@ -17,7 +17,7 @@ import { withVaultWriteLock, writeVaultTextFileAtomic } from "../vault/utils.js"
 import { migrateOkfFrontmatterToV02, parseVaultFrontmatter } from "./frontmatter.js";
 import { lintOkfMarkdown, type OkfLintIssue } from "./lint.js";
 import { isEncryptedVaultEnvelope, upsertPathMapEntry } from "../crypto/shred.js";
-import { emitMemoryWormEvent } from "./worm-events.js";
+import { emitMemoryWormEvent, memoryWormCompany } from "./worm-events.js";
 import { OKF_FORMAT_VERSION, type OkfStatus } from "./types.js";
 
 export type VaultOpsOptions = {
@@ -108,6 +108,7 @@ export function migrateVaultToOkfV02Effect(
   opts: VaultOpsOptions = {}
 ): Effect.Effect<MigrateResult, MemoryError> {
   return memoryFromPromise(async () => {
+    const company = memoryWormCompany();
     const version = (opts.okfVersion ?? "0.2").trim();
     if (version !== "0.2" && version !== OKF_FORMAT_VERSION) {
       throw new Error(`Unsupported --okf-version ${JSON.stringify(version)} (only 0.2)`);
@@ -182,6 +183,7 @@ export function migrateVaultToOkfV02Effect(
               at: new Date().toISOString(),
               pathId: mapped.pathId,
               detail: { okf_version: OKF_FORMAT_VERSION },
+              ...company,
             },
             { vaultRoot: vault }
           );

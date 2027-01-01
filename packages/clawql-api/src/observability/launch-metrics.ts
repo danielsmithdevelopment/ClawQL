@@ -13,7 +13,7 @@
  * 7. DB / NATS / Vault health (`clawql_dependency_up`, `clawql_dependency_check_duration_seconds`)
  * 8. Disk space (`clawql_disk_usage_ratio`, `clawql_disk_free_bytes`, `clawql_disk_total_bytes`)
  * 9. Certificate expiry (`clawql_tls_cert_expiry_seconds`)
- * 10. Audit chain check & unsaved audit records (T45) (`clawql_audit_chain_check_ok`, `clawql_audit_chain_check_failures_total`, `clawql_audit_record_unsaved_total`, `clawql_audit_chain_entries`)
+ * 10. Audit chain check & unsaved audit records (T45) (`clawql_audit_chain_check_ok`, `clawql_audit_chain_check_failures_total`, `clawql_audit_record_unsaved_total`, `clawql_audit_chain_entries`, `clawql_audit_worm_append_failures_total`, `clawql_audit_upload_waiting`, `clawql_audit_upload_oldest_seconds`)
  * 11. Backup age (`clawql_backup_last_success_timestamp_seconds`, `clawql_backup_age_seconds`)
  * 12. Cross-org refusals (`clawql_cross_org_refusals_total`)
  */
@@ -211,9 +211,13 @@ type LiveLaunchRegistry = {
   readonly auditChainCheckFailuresTotal: Counter;
   readonly auditRecordUnsavedTotal: Counter;
   readonly auditChainEntries: Gauge;
+  readonly auditWormAppendFailures: Counter;
+  readonly auditUploadWaiting: Gauge;
+  readonly auditUploadOldestSeconds: Gauge;
   readonly backupLastSuccessTimestampSeconds: Gauge;
   readonly backupAgeSeconds: Gauge;
   readonly crossOrgRefusalsTotal: Counter;
+  readonly authFailuresLimitedTotal: Counter;
 };
 
 let liveLaunch: LiveLaunchRegistry | null = null;
@@ -421,6 +425,26 @@ function ensureLaunchRegistry(): LiveLaunchRegistry {
   });
   auditChainEntries.set(0);
 
+  const auditWormAppendFailures = new prom.Counter({
+    name: "clawql_audit_worm_append_failures_total",
+    help: "WORM entries that this process could not save, also because its trail is not running.",
+    registers: [registry],
+  });
+
+  const auditUploadWaiting = new prom.Gauge({
+    name: "clawql_audit_upload_waiting",
+    help: "WORM entries saved locally that do not have their remote copy yet.",
+    registers: [registry],
+  });
+  auditUploadWaiting.set(0);
+
+  const auditUploadOldestSeconds = new prom.Gauge({
+    name: "clawql_audit_upload_oldest_seconds",
+    help: "How long the oldest WORM entry has been waiting for its remote copy.",
+    registers: [registry],
+  });
+  auditUploadOldestSeconds.set(0);
+
   const backupLastSuccessTimestampSeconds = new prom.Gauge({
     name: "clawql_backup_last_success_timestamp_seconds",
     help: "Unix epoch timestamp in seconds of the last verified backup.",
@@ -437,6 +461,13 @@ function ensureLaunchRegistry(): LiveLaunchRegistry {
     name: "clawql_cross_org_refusals_total",
     help: "Total cross-organization access refusals (security signal — any non-zero increase triggers an alert).",
     labelNames: ["surface"],
+    registers: [registry],
+  });
+
+  const authFailuresLimitedTotal = new prom.Counter({
+    name: "clawql_auth_failures_limited_total",
+    help: "Requests with a failed token answered with 429, by the limit they met (client: one address, overall: all addresses).",
+    labelNames: ["limit"],
     registers: [registry],
   });
 
@@ -470,9 +501,13 @@ function ensureLaunchRegistry(): LiveLaunchRegistry {
     auditChainCheckFailuresTotal,
     auditRecordUnsavedTotal,
     auditChainEntries,
+    auditWormAppendFailures,
+    auditUploadWaiting,
+    auditUploadOldestSeconds,
     backupLastSuccessTimestampSeconds,
     backupAgeSeconds,
     crossOrgRefusalsTotal,
+    authFailuresLimitedTotal,
   };
   return liveLaunch;
 }
@@ -651,6 +686,26 @@ export function recordAuditRecordUnsavedMetric(source: LaunchAuditSource | strin
   m.auditRecordUnsavedTotal.inc({ source: safeSource });
 }
 
+let countedWormAppendFailures = 0;
+
+/** `total` counts from the start of the process, as the trail does. */
+export function setWormAppendFailuresMetric(total: number): void {
+  const m = ensureLaunchRegistry();
+  if (total > countedWormAppendFailures) {
+    m.auditWormAppendFailures.inc(total - countedWormAppendFailures);
+  }
+  countedWormAppendFailures = total;
+}
+
+export function setAuditUploadMetrics(input: {
+  readonly waiting: number;
+  readonly oldestSeconds: number;
+}): void {
+  const m = ensureLaunchRegistry();
+  m.auditUploadWaiting.set(Math.max(0, input.waiting));
+  m.auditUploadOldestSeconds.set(Math.max(0, input.oldestSeconds));
+}
+
 export function setBackupAgeMetric(input: {
   readonly lastSuccessTimestampSeconds: number;
   readonly nowSeconds?: number;
@@ -671,6 +726,10 @@ export function recordCrossOrgRefusalMetric(surface: LaunchCrossOrgSurface | str
   const m = ensureLaunchRegistry();
   const safeSurface = allowlistLabel(surface, ALLOWED_CROSS_ORG_SURFACES, "other");
   m.crossOrgRefusalsTotal.inc({ surface: safeSurface });
+}
+
+export function recordAuthFailureLimitedMetric(limit: "client" | "overall"): void {
+  ensureLaunchRegistry().authFailuresLimitedTotal.inc({ limit });
 }
 
 export function renderLaunchPrometheusMetricsEffect(): Effect.Effect<
@@ -701,4 +760,5 @@ export function resetLaunchPrometheusMetricsForTests(): void {
     liveLaunch.registry.resetMetrics();
   }
   liveLaunch = null;
+  countedWormAppendFailures = 0;
 }

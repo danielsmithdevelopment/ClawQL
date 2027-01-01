@@ -752,3 +752,59 @@ dashboard.managed.wormRemote is set.
 {{- end -}}
 {{- $port -}}
 {{- end }}
+
+{{/*
+Annotations of a public ingress (console, gateway), with dashboard.managed.cloudflareIngress
+added. Call with (dict "root" $ "ingress" <values of the ingress> "name" <its values path>).
+*/}}
+{{- define "clawql-mcp.publicIngressAnnotations" -}}
+{{- $annotations := deepCopy (.ingress.annotations | default dict) }}
+{{- $managed := .root.Values.dashboard.managed | default dict }}
+{{- $cloudflare := $managed.cloudflareIngress | default dict }}
+{{- $originPull := $cloudflare.originPull | default dict }}
+{{- $caSecret := trim ($originPull.caSecret | default "") }}
+{{- $mode := $originPull.mode | default "" }}
+{{- $added := dict }}
+{{- if $cloudflare.allowlist }}
+{{- $ranges := list }}
+{{- range .root.Files.Lines "files/cloudflare-ip-ranges.txt" }}
+{{- $line := trim . }}
+{{- if and $line (not (hasPrefix "#" $line)) }}
+{{- $ranges = append $ranges $line }}
+{{- end }}
+{{- end }}
+{{- if not $ranges }}
+{{- fail "files/cloudflare-ip-ranges.txt has no address ranges" }}
+{{- end }}
+{{- $_ := set $added "nginx.ingress.kubernetes.io/whitelist-source-range" (join "," $ranges) }}
+{{- end }}
+{{- if or $caSecret $mode }}
+{{- if not (and $caSecret (has $mode (list "check" "enforce"))) }}
+{{- fail "dashboard.managed.cloudflareIngress.originPull needs caSecret, and mode check or enforce" }}
+{{- end }}
+{{- if not .ingress.tls }}
+{{- fail (printf "dashboard.managed.cloudflareIngress.originPull needs %s.tls: a client certificate is only checked on TLS connections" .name) }}
+{{- end }}
+{{- $_ := set $added "nginx.ingress.kubernetes.io/auth-tls-secret" (contains "/" $caSecret | ternary $caSecret (printf "%s/%s" .root.Release.Namespace $caSecret)) }}
+{{- $_ := set $added "nginx.ingress.kubernetes.io/auth-tls-verify-client" (eq $mode "enforce" | ternary "on" "optional_no_ca") }}
+{{- /* Plain HTTP has no client certificate, so it must never reach the pods, whatever the controller's default is. */}}
+{{- $_ := set $added "nginx.ingress.kubernetes.io/force-ssl-redirect" "true" }}
+{{- end }}
+{{- if $added }}
+{{- /* Settings that protect nothing must not look as if they did. */}}
+{{- if not $managed.enabled }}
+{{- fail "dashboard.managed.cloudflareIngress needs dashboard.managed.enabled=true" }}
+{{- end }}
+{{- if not (contains "nginx" (.ingress.className | default "")) }}
+{{- fail (printf "dashboard.managed.cloudflareIngress only works with ingress-nginx, but %s.className is %q" .name (.ingress.className | default "")) }}
+{{- end }}
+{{- range $key, $_ := $added }}
+{{- if hasKey $annotations $key }}
+{{- fail (printf "%s is set by dashboard.managed.cloudflareIngress; remove it from the ingress annotations" $key) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- with merge $added $annotations }}
+{{- toYaml . }}
+{{- end }}
+{{- end -}}

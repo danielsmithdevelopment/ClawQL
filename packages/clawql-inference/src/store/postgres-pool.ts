@@ -1,4 +1,6 @@
+import { surviveLostPgConnections } from "clawql-core";
 import pg from "pg";
+import { onProcessStopOrSignal } from "clawql-core";
 import { Context, Effect, Layer } from "effect";
 import { assertInferencePostgresAllowed } from "../policy/hosted-mode.js";
 import { runInferencePostgresMigrationsEffect } from "./postgres-migrations.js";
@@ -45,10 +47,12 @@ export function getInferencePgPool(env: NodeJS.ProcessEnv = process.env): pg.Poo
   if (!config) return null;
   assertInferencePostgresAllowed(env, "CLAWQL_INFERENCE_DATABASE_URL");
   if (!pool) {
-    pool =
+    pool = surviveLostPgConnections(
       typeof config === "string"
         ? new pg.Pool({ connectionString: config, max: 4 })
-        : new pg.Pool(config);
+        : new pg.Pool(config),
+      "inference"
+    );
   }
   return pool;
 }
@@ -99,11 +103,7 @@ export async function closeInferencePgPool(): Promise<void> {
 export function registerInferencePoolShutdownHooks(): void {
   if (shutdownHooksRegistered) return;
   shutdownHooksRegistered = true;
-  const onSignal = (): void => {
-    void closeInferencePgPool().catch(() => {});
-  };
-  process.once("SIGINT", onSignal);
-  process.once("SIGTERM", onSignal);
+  onProcessStopOrSignal("close", "inference database", closeInferencePgPool);
 }
 
 export class InferencePgPoolService extends Context.Service<

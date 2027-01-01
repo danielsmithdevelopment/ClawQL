@@ -18,11 +18,13 @@ import {
   decideManagedAgentPermission,
   decideManagedReview,
   fetchManagedReview,
+  type ManagedReviewDecision,
 } from "@/lib/managed/client";
 import { isHighTierPermissionPrompt } from "@/lib/managed/agent-chat-high-tier";
 import {
   APPROVAL_POLICY_DETAIL,
   type ApprovalPolicyRow,
+  type ReviewBlock,
   type ReviewChangeDetail,
   type ReviewItem,
   type ReviewKind,
@@ -30,7 +32,7 @@ import {
 import { NEEDS_YOU_EMPTY } from "@/lib/managed/home-model";
 import { cn } from "@/lib/utils";
 
-type Section = "queue" | "policies";
+type Section = "queue" | "blocks" | "policies";
 type Filter = "all" | ReviewKind;
 
 export function ReviewPage() {
@@ -39,6 +41,7 @@ export function ReviewPage() {
   const [section, setSection] = useState<Section>("queue");
   const [filter, setFilter] = useState<Filter>("all");
   const [items, setItems] = useState<ReviewItem[]>([]);
+  const [blocks, setBlocks] = useState<ReviewBlock[]>([]);
   const [policies, setPolicies] = useState<ApprovalPolicyRow[]>([]);
   const [source, setSource] = useState<PageSource>("loading");
   const [selectedId, setSelectedId] = useState<string | null>(deepLinkItem);
@@ -65,6 +68,7 @@ export function ReviewPage() {
           (item) => item.kind !== "skill" && item.kind !== "decision"
         );
         setItems(visible);
+        setBlocks(res.blocks ?? []);
         setPolicies(res.policies ?? []);
         setSource(res.source);
         const fromLink =
@@ -76,6 +80,7 @@ export function ReviewPage() {
       .catch((err: unknown) => {
         if (cancelled) return;
         setItems([]);
+        setBlocks([]);
         setPolicies([]);
         setSource("failed");
         setLoadError(
@@ -101,9 +106,22 @@ export function ReviewPage() {
   );
   const selected = filtered.find((i) => i.id === selectedId) ?? filtered[0] ?? items[0];
 
-  const decide = async (
-    decision: "approve" | "decline" | "mark_applied" | "mark_not_applied" | "retry_with_key"
-  ) => {
+  const liftBlock = async (block: ReviewBlock) => {
+    setBusyId(block.id);
+    setActionError(null);
+    setActionNote(null);
+    try {
+      await decideManagedReview({ id: block.id, kind: "change", decision: "unblock" });
+      setBlocks((prev) => prev.filter((b) => b.id !== block.id));
+      setActionNote("Block lifted. The agent can ask for this action again.");
+    } catch (e: unknown) {
+      setActionError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const decide = async (decision: ManagedReviewDecision) => {
     if (!selected) return;
     if (selected.kind === "permission") {
       if (decision !== "approve" && decision !== "decline") {
@@ -139,23 +157,29 @@ export function ReviewPage() {
     setActionError(null);
     setActionNote(null);
     try {
-      const res = await decideManagedReview({
+      await decideManagedReview({
         id: selected.id,
         kind: selected.kind,
         decision,
       });
       const leaveInQueue = decision === "retry_with_key";
+      if (decision === "decline_block") {
+        const refreshed = await fetchManagedReview();
+        setBlocks(refreshed.blocks ?? []);
+      }
       if (!leaveInQueue) {
         setItems((prev) => prev.filter((i) => i.id !== selected.id));
       }
       const labels: Record<typeof decision, string> = {
         approve: "Approved",
-        decline: "Declined",
+        decline: "Denied once",
+        decline_block: "Denied and blocked",
+        unblock: "Block lifted",
         mark_applied: "Marked applied",
         mark_not_applied: "Marked not applied",
         retry_with_key: "Keyed retry authorized",
       };
-      setActionNote(`${labels[decision]} · ${res.status}`);
+      setActionNote(labels[decision]);
       notifyManagedReviewChanged();
     } catch (e: unknown) {
       setActionError(e instanceof Error ? e.message : String(e));
@@ -199,6 +223,7 @@ export function ReviewPage() {
         onChange={setSection}
         tabs={[
           { id: "queue", label: "Queue", count: source === "failed" ? undefined : items.length },
+          { id: "blocks", label: "Blocked", count: blocks.length },
           { id: "policies", label: "Approval policies" },
         ]}
       />
@@ -209,6 +234,31 @@ export function ReviewPage() {
           selectedId={policyId}
           onSelect={setPolicyId}
           source={source === "fixture" ? "fixture" : "live"}
+        />
+      ) : null}
+
+      {section !== "policies" && actionError ? (
+        <PageErrorState
+          title="Could not record decision"
+          detail={formatActionableError(actionError)}
+          nextStep="Check your security key or connection and try again."
+          onRetry={() => setActionError(null)}
+        />
+      ) : null}
+      {section !== "policies" && actionNote ? (
+        <p
+          className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-900"
+          data-testid="review-action-note"
+        >
+          {actionNote}
+        </p>
+      ) : null}
+
+      {section === "blocks" ? (
+        <BlockedActionsPanel
+          blocks={blocks}
+          busyId={busyId}
+          onLift={(block) => void liftBlock(block)}
         />
       ) : null}
 
@@ -246,20 +296,6 @@ export function ReviewPage() {
             />
             Only what I can approve
           </label>
-
-          {actionError ? (
-            <PageErrorState
-              title="Could not record decision"
-              detail={formatActionableError(actionError)}
-              nextStep="Check your security key or connection and try again."
-              onRetry={() => setActionError(null)}
-            />
-          ) : null}
-          {actionNote ? (
-            <p className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-900">
-              {actionNote}
-            </p>
-          ) : null}
 
           {source === "loading" ? (
             <PageLoadingState label="Loading review queue…" testId="review-loading" />
@@ -492,6 +528,55 @@ function ApprovalPoliciesPanel({
   );
 }
 
+function BlockedActionsPanel({
+  blocks,
+  busyId,
+  onLift,
+}: {
+  blocks: ReviewBlock[];
+  busyId: string | null;
+  onLift: (block: ReviewBlock) => void;
+}) {
+  if (blocks.length === 0) {
+    return (
+      <p
+        className="rounded-xl border border-dashed border-slate-300 bg-white px-6 py-12 text-center text-sm text-slate-500"
+        data-testid="review-blocks-empty"
+      >
+        Nothing is blocked. “Deny and block” on a change adds it here.
+      </p>
+    );
+  }
+  return (
+    <ul className="space-y-3">
+      {blocks.map((block) => (
+        <li
+          key={block.id}
+          className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm shadow-slate-900/5"
+          data-testid={`review-block-${block.id}`}
+        >
+          <h2 className="text-lg font-semibold text-slate-900">{block.title}</h2>
+          <p className="mt-1 text-sm text-slate-600">
+            Refused in {block.covers} since {new Date(block.blockedAt).toLocaleString()}, with
+            exactly these arguments. No new request reaches Review.
+          </p>
+          <LiveChangeDetail change={block.change} />
+          <Button
+            type="button"
+            variant="outline"
+            className="mt-4"
+            disabled={busyId === block.id}
+            onClick={() => onLift(block)}
+            data-testid={`review-lift-block-${block.id}`}
+          >
+            {busyId === block.id ? "Working…" : "Lift block"}
+          </Button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function LiveChangeDetail({ change }: { change: ReviewChangeDetail }) {
   return (
     <section className="mt-5" data-testid="review-change-detail">
@@ -540,9 +625,7 @@ function ReviewDetail({
   item: ReviewItem;
   source: "live" | "fixture";
   busy: boolean;
-  onDecide: (
-    decision: "approve" | "decline" | "mark_applied" | "mark_not_applied" | "retry_with_key"
-  ) => void;
+  onDecide: (decision: ManagedReviewDecision) => void;
 }) {
   if (item.kind === "permission") {
     return (
@@ -669,7 +752,11 @@ function ReviewDetail({
           <>
             {item.change ? <LiveChangeDetail change={item.change} /> : null}
             <section className="mt-5 rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-700">
-              Approving lets the agent run exactly this call, once. Declining refuses it.
+              Approving lets the agent run exactly this call, once. “Deny once” refuses this
+              request, and the agent may ask again.
+              {item.change?.blockCovers
+                ? ` “Deny and block” also refuses the same call in ${item.change.blockCovers}, without a new request here, until someone lifts the block.`
+                : null}
             </section>
           </>
         )}
@@ -753,8 +840,19 @@ function ReviewDetail({
               onClick={() => onDecide("decline")}
               data-testid="review-decline"
             >
-              Decline
+              Deny once
             </Button>
+            {item.change?.blockCovers ? (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busy}
+                onClick={() => onDecide("decline_block")}
+                data-testid="review-decline-block"
+              >
+                Deny and block
+              </Button>
+            ) : null}
           </div>
         )}
       </>

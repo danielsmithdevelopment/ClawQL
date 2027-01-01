@@ -9,7 +9,7 @@ import type { Operation } from "./operation-types.js";
 import { normalizeOperationId } from "./spec-kind.js";
 import type { GrpcSourceConfig } from "./native-protocol-env.js";
 import { parseGrpcSourcesEnv } from "./native-protocol-env.js";
-import { registerGrpcClient } from "./native-protocol-registry.js";
+import { nativeRegistryLabel, registerGrpcClient } from "./native-protocol-registry.js";
 import { tryLoadableSourceId } from "./custom-sources-security.js";
 import { Effect } from "effect";
 
@@ -64,7 +64,7 @@ async function loadOne(cfg: GrpcSourceConfig): Promise<Operation[]> {
   const ops: Operation[] = [];
 
   for (const { fqName, ctor } of services) {
-    const clientKey = `${name}::${fqName}`;
+    const clientKey = `${nativeRegistryLabel(name, cfg.addedSource)}::${fqName}`;
     const client = new ctor(cfg.endpoint, creds);
     registerGrpcClient(clientKey, client);
 

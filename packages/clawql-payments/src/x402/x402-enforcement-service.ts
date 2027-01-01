@@ -1,3 +1,5 @@
+import { isWormRequired } from "clawql-audit/enabled";
+import { getMcpRequestContext } from "clawql-core";
 import { Context, Effect, Result, Layer } from "effect";
 import { PaymentsConfigService } from "../config/payments-config-service.js";
 import { PaymentAuditService } from "../plugin/payment-audit-service.js";
@@ -86,6 +88,7 @@ export class X402EnforcementService extends Context.Service<
       amountUsdc: number;
       proof: X402PaymentProof;
       correlationId?: string;
+      orgId?: string;
     }) => Effect.Effect<X402Settlement, PaymentError>;
   }
 >()("clawql/X402EnforcementService") {}
@@ -112,18 +115,12 @@ export function x402EnforcementLiveLayer(): Layer.Layer<
       const mppVerification = yield* MppVerificationService;
       const ap2 = yield* Ap2MandateService;
 
-      const wormRequired = (runEnv: NodeJS.ProcessEnv) => {
-        if (runEnv.CLAWQL_TIER?.trim().toLowerCase() === "regulated") return true;
-        const raw = runEnv.CLAWQL_WORM_REQUIRED?.trim().toLowerCase();
-        return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
-      };
-
       const gatedAuditAppend = <A, E>(
         write: Effect.Effect<A, E>,
         runEnv: NodeJS.ProcessEnv
       ): Effect.Effect<A | void, E> => {
         // Audit 6.05: gated WORM — refuse when required; best-effort otherwise.
-        if (wormRequired(runEnv)) return write.pipe(Effect.asVoid);
+        if (isWormRequired(runEnv)) return write.pipe(Effect.asVoid);
         return write.pipe(
           Effect.asVoid,
           Effect.catch(() => Effect.void)
@@ -136,6 +133,7 @@ export function x402EnforcementLiveLayer(): Layer.Layer<
         reason: string;
         correlationId?: string;
         env?: NodeJS.ProcessEnv;
+        orgId?: string;
       }) =>
         gatedAuditAppend(
           audit.appendEntry(
@@ -144,6 +142,7 @@ export function x402EnforcementLiveLayer(): Layer.Layer<
               resource: input.resource,
               reason: input.reason,
               correlationId: input.correlationId,
+              orgId: input.orgId,
             })
           ),
           input.env ?? process.env
@@ -156,8 +155,12 @@ export function x402EnforcementLiveLayer(): Layer.Layer<
         proof: X402PaymentProof;
         correlationId?: string;
         env?: NodeJS.ProcessEnv;
+        orgId?: string;
       }) =>
         Effect.gen(function* () {
+          const claim = getMcpRequestContext();
+          const orgId =
+            input.orgId ?? (claim?.orgId?.trim() || claim?.tenantId?.trim() || undefined);
           if (!input.proof.txHash?.trim()) {
             // Audit 6.01: never record PAYMENT_RECEIVED without a settlement tx.
             return {
@@ -185,6 +188,7 @@ export function x402EnforcementLiveLayer(): Layer.Layer<
                 agentId: input.proof.payer,
                 correlationId: input.correlationId,
                 txHash: input.proof.txHash,
+                orgId,
               })
             ),
             input.env ?? process.env
@@ -194,6 +198,8 @@ export function x402EnforcementLiveLayer(): Layer.Layer<
 
       const enforceGate = (input: EnforceX402GateInput) =>
         Effect.gen(function* () {
+          const claim = getMcpRequestContext();
+          const orgId = claim?.orgId?.trim() || claim?.tenantId?.trim() || undefined;
           const env = input.env ?? process.env;
           const gate = yield* gates.findForResource(input.resource);
           if (!gate) {
@@ -228,6 +234,7 @@ export function x402EnforcementLiveLayer(): Layer.Layer<
                 reason,
                 correlationId: input.correlationId,
                 env,
+                orgId,
               });
               return {
                 action: "deny" as const,
@@ -315,6 +322,7 @@ export function x402EnforcementLiveLayer(): Layer.Layer<
                 reason,
                 correlationId: input.correlationId,
                 env,
+                orgId,
               });
               return {
                 action: "deny" as const,
@@ -342,6 +350,7 @@ export function x402EnforcementLiveLayer(): Layer.Layer<
               reason,
               correlationId: input.correlationId,
               env,
+              orgId,
             });
             return {
               action: "deny" as const,
@@ -360,6 +369,7 @@ export function x402EnforcementLiveLayer(): Layer.Layer<
               reason,
               correlationId: input.correlationId,
               env,
+              orgId,
             });
             return {
               action: "deny" as const,
@@ -379,6 +389,7 @@ export function x402EnforcementLiveLayer(): Layer.Layer<
               reason,
               correlationId: input.correlationId,
               env,
+              orgId,
             });
             return {
               action: "deny" as const,
@@ -397,6 +408,7 @@ export function x402EnforcementLiveLayer(): Layer.Layer<
               reason,
               correlationId: input.correlationId,
               env,
+              orgId,
             });
             return {
               action: "deny" as const,
@@ -427,6 +439,7 @@ export function x402EnforcementLiveLayer(): Layer.Layer<
               reason: verified.reason,
               correlationId: input.correlationId,
               env,
+              orgId,
             });
             return {
               action: "deny" as const,
@@ -448,6 +461,7 @@ export function x402EnforcementLiveLayer(): Layer.Layer<
               reason,
               correlationId: input.correlationId,
               env,
+              orgId,
             });
             return {
               action: "deny" as const,
@@ -473,6 +487,7 @@ export function x402EnforcementLiveLayer(): Layer.Layer<
                 reason: settled.reason,
                 correlationId: input.correlationId,
                 env,
+                orgId,
               });
               return {
                 action: "deny" as const,
@@ -499,6 +514,7 @@ export function x402EnforcementLiveLayer(): Layer.Layer<
             },
             correlationId: input.correlationId,
             env,
+            orgId,
           });
 
           return {

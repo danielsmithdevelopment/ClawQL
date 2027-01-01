@@ -57,6 +57,7 @@
     "@firecrawl/pdf-inspector": "1.25.2",
     "clawql-api": "0.1.0",
     "clawql-core": "0.1.0",
+    "clawql-mcp-events": "0.1.0",
     "clawql-memory": "0.1.0",
     "clawql-web": "0.1.0",
     "effect": "4.0.0",

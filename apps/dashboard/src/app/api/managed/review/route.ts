@@ -28,6 +28,8 @@ export const runtime = "nodejs";
 const DECISIONS = [
   "approve",
   "decline",
+  "decline_block",
+  "unblock",
   "mark_applied",
   "mark_not_applied",
   "retry_with_key",
@@ -152,7 +154,7 @@ export async function POST(req: Request) {
     );
   }
 
-  // Declining, or stating what happened to a lost change, decides it just as approving does.
+  // Denying, lifting a block, or stating what happened to a lost change, decides it just as approving does.
   if (!sessionCanApprove(session)) {
     return NextResponse.json({ error: "Approver role required" }, { status: 403 });
   }

@@ -201,7 +201,9 @@ export const runCodingAgentTurnEffect = (input: {
             input.orgId,
             input.actor,
             kind === "thought" ? "agent_chat.thought" : "agent_chat.tool",
-            `${title}: ${detail.slice(0, 200)}`,
+            kind === "tool"
+              ? `reported by the agent: ${title}: ${detail.slice(0, 200)}`
+              : `${title}: ${detail.slice(0, 200)}`,
             "ok",
             env
           )

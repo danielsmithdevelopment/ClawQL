@@ -155,7 +155,8 @@ export function flushPendingAutoPushEffect(): Effect.Effect<void> {
   return Effect.gen(function* () {
     if (!autoPushExplicitlyEnabled()) return;
     clearPushTimer();
-    if (!pushDirty && !pushInFlight) return;
+    while (pushInFlight) yield* Effect.sleep("50 millis");
+    if (!pushDirty) return;
     yield* tryAutoPushEffect({ force: true });
   });
 }

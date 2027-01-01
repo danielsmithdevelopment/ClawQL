@@ -2,6 +2,7 @@
  * Orchestration: search with optional browser fallback, fetch/screenshot/interact.
  */
 
+import { getMcpRequestContext } from "clawql-core";
 import { appendWebAudit } from "./audit.js";
 import { loadWebConfig, type WebConfig } from "./config.js";
 import { WebCapabilityError } from "./errors.js";
@@ -80,6 +81,14 @@ function requireCapability(
   }
 }
 
+/** Read before the web call waits. A later read can be another company's request. */
+function companyOfThisRequest(): { orgId?: string; actor?: string } {
+  const request = getMcpRequestContext();
+  const orgId = request?.orgId?.trim() || request?.tenantId?.trim() || undefined;
+  const actor = request?.sub?.trim() || undefined;
+  return { ...(orgId ? { orgId } : {}), ...(actor ? { actor } : {}) };
+}
+
 export function createWebService(
   env: NodeJS.ProcessEnv = process.env,
   fetchOverride?: typeof fetch
@@ -95,6 +104,7 @@ export function createWebService(
     browserProvider,
 
     async search(query: string, options?: SearchOptions): Promise<SearchResponse> {
+      const company = companyOfThisRequest();
       const q = query.trim();
       if (!q) throw new Error("query is required");
 
@@ -106,6 +116,7 @@ export function createWebService(
           query: q,
           correlationId: options?.correlationId,
           ok: true,
+          ...company,
         });
         return result;
       }
@@ -117,6 +128,7 @@ export function createWebService(
           reason: "no_search_provider_and_no_browser_fallback",
           ok: false,
           correlationId: options?.correlationId,
+          ...company,
         });
         throw new WebCapabilityError({
           code: "NO_SEARCH_PROVIDER",
@@ -133,6 +145,7 @@ export function createWebService(
         provider: browserProvider.id,
         query: q,
         correlationId: options?.correlationId,
+        ...company,
       });
 
       try {
@@ -144,6 +157,7 @@ export function createWebService(
           ok: true,
           detail: "fallback",
           correlationId: options?.correlationId,
+          ...company,
         });
         return result;
       } catch (err) {
@@ -155,12 +169,14 @@ export function createWebService(
           ok: false,
           detail: err instanceof Error ? err.message : String(err),
           correlationId: options?.correlationId,
+          ...company,
         });
         throw err;
       }
     },
 
     async fetch(url: string, options?: FetchOptions): Promise<PageContent> {
+      const company = companyOfThisRequest();
       // Raw path: IDP / pdf-inspector — bytes + content-type, no browser required
       if (options?.raw === true) {
         try {
@@ -177,6 +193,7 @@ export function createWebService(
             ok: true,
             detail: "raw",
             correlationId: options?.correlationId,
+            ...company,
           });
           return {
             url: raw.url,
@@ -193,6 +210,7 @@ export function createWebService(
             ok: false,
             detail: err instanceof Error ? err.message : String(err),
             correlationId: options?.correlationId,
+            ...company,
           });
           throw err;
         }
@@ -209,6 +227,7 @@ export function createWebService(
           url,
           ok: true,
           correlationId: options?.correlationId,
+          ...company,
         });
         return page;
       } catch (err) {
@@ -220,12 +239,14 @@ export function createWebService(
           ok: false,
           detail: err instanceof Error ? err.message : String(err),
           correlationId: options?.correlationId,
+          ...company,
         });
         throw err;
       }
     },
 
     async screenshot(url: string, options?: FetchOptions): Promise<Uint8Array> {
+      const company = companyOfThisRequest();
       await assertSafeBrowserUrl(url);
       const browser = requireBrowser(browserProvider, "web_screenshot");
       requireCapability(browser, "screenshot", "web_screenshot");
@@ -236,6 +257,7 @@ export function createWebService(
         url,
         ok: true,
         correlationId: options?.correlationId,
+        ...company,
       });
       return buf;
     },
@@ -245,6 +267,7 @@ export function createWebService(
       steps: BrowserStep[],
       options?: FetchOptions
     ): Promise<PageContent> {
+      const company = companyOfThisRequest();
       await assertSafeBrowserUrl(url);
       await assertSafeBrowserSteps(steps);
       const browser = requireBrowser(browserProvider, "web_interact");
@@ -256,6 +279,7 @@ export function createWebService(
         url,
         ok: true,
         correlationId: options?.correlationId,
+        ...company,
       });
       return page;
     },

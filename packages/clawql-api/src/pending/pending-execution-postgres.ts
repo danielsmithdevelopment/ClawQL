@@ -8,13 +8,17 @@
  * Env: CLAWQL_PENDING_DATABASE_URL
  */
 
+import { surviveLostPgConnections } from "clawql-core";
 import { createRequire } from "node:module";
+import { onProcessStop } from "clawql-core";
 import { Effect } from "effect";
 import {
   claimOutcomeUnknownRedrive,
+  type ChangeOnceInput,
   type PendingExecutionRecord,
   type PendingExecutionStatus,
 } from "./pending-execution-types.js";
+import { answerRepeatedCall, type RepeatedCall } from "./repeated-call.js";
 import { resolvePendingOrgId, type PendingOrgScope } from "./pending-org.js";
 
 export type PendingPgPoolClient = {
@@ -54,7 +58,28 @@ WHERE execution_id = $2
 RETURNING execution_id, payload_json, consumed_at, consumed_by
 `.trim();
 
+/** The row stays locked until commit, so a second attempt waits and then finds it changed. */
+export const POSTGRES_CHANGE_ONCE_SQL = `
+UPDATE pending_executions
+SET status = $1,
+    payload_json = payload_json || $2::jsonb,
+    last_error = $3,
+    updated_at = NOW()
+WHERE execution_id = $4
+  AND org_id = $5
+  AND args_hash = $6
+  AND status = $7
+  AND ($8::boolean IS NULL OR (expires_at <= NOW()) = $8)
+  AND (NOT $9::boolean OR (jsonb_typeof(payload_json->'block') = 'object'
+    AND payload_json->'block'->>'liftedAt' IS NULL))
+RETURNING payload_json
+`.trim();
+
+/** Two processes that start on an empty database would otherwise both create the table. */
+const SCHEMA_LOCK_SQL = `SELECT pg_advisory_xact_lock(hashtextextended('pending_executions', 0));`;
+
 const DDL = `
+${SCHEMA_LOCK_SQL}
 CREATE TABLE IF NOT EXISTS pending_executions (
   execution_id TEXT PRIMARY KEY,
   org_id TEXT NOT NULL DEFAULT '',
@@ -72,12 +97,14 @@ CREATE INDEX IF NOT EXISTS idx_pending_exec_org_status ON pending_executions(org
 `;
 
 const MIGRATE_ORG_ID_DDL = `
+${SCHEMA_LOCK_SQL}
 ALTER TABLE pending_executions ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS idx_pending_exec_org_status ON pending_executions(org_id, status);
 `;
 
 let pool: PendingPgPool | null = null;
 let schemaReady = false;
+let removeStopTask: (() => void) | undefined;
 
 function loadPg(): PgModule {
   const req = createRequire(import.meta.url);
@@ -105,7 +132,8 @@ function getPool(env: NodeJS.ProcessEnv = process.env): PendingPgPool {
     );
   }
   const pg = loadPg();
-  pool = new pg.Pool({ connectionString: url, max: 8 });
+  pool = surviveLostPgConnections(new pg.Pool({ connectionString: url, max: 8 }), "approvals");
+  removeStopTask ??= onProcessStop("close", "pending actions database", closePendingPostgresPool);
   return pool;
 }
 
@@ -115,13 +143,17 @@ export function setPendingPostgresPoolForTests(customPool: PendingPgPool | null)
   schemaReady = false;
 }
 
-export async function resetPendingPostgresPoolForTests(): Promise<void> {
+async function closePendingPostgresPool(): Promise<void> {
+  removeStopTask?.();
+  removeStopTask = undefined;
   if (pool) {
     await pool.end().catch(() => undefined);
     pool = null;
     schemaReady = false;
   }
 }
+
+export const resetPendingPostgresPoolForTests = closePendingPostgresPool;
 
 async function probeSchemaState(p: PendingPgPool): Promise<"ready" | "needs_org_id" | "missing"> {
   const tableRes = await p.query(
@@ -196,23 +228,14 @@ export const readPendingPostgresEffect = (
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   });
 
-export const writePendingPostgresEffect = (
+async function writeRow(
+  db: Pick<PendingPgPoolClient, "query">,
   record: PendingExecutionRecord,
-  env: NodeJS.ProcessEnv = process.env,
-  scope?: Omit<PendingOrgScope, "env">
-): Effect.Effect<string, Error> =>
-  Effect.tryPromise({
-    try: async () => {
-      const orgId = resolvePendingOrgId({
-        ...scope,
-        orgId: scope?.orgId ?? record.orgId,
-        env,
-      });
-      const p = await ensureSchema(env);
-      const expiresAt = record.expiresAt;
-      const stamped: PendingExecutionRecord = orgId ? { ...record, orgId } : record;
-      const res = await p.query(
-        `
+  orgId: string
+): Promise<void> {
+  const stamped: PendingExecutionRecord = orgId ? { ...record, orgId } : record;
+  const res = await db.query(
+    `
         INSERT INTO pending_executions (
           execution_id, org_id, payload_json, status, args_hash, expires_at,
           consumed_at, consumed_by, last_error, updated_at
@@ -228,24 +251,35 @@ export const writePendingPostgresEffect = (
           updated_at = NOW()
         WHERE pending_executions.org_id = EXCLUDED.org_id
       `,
-        [
-          stamped.executionId,
-          orgId,
-          JSON.stringify(stamped),
-          stamped.status,
-          stamped.argsHash,
-          expiresAt,
-          stamped.consumedAt,
-          stamped.consumedBy,
-          stamped.lastError,
-        ]
-      );
-      if (res.rowCount === 0) {
-        throw new Error(
-          `Cross-tenant write refused for pending_executions executionId=${stamped.executionId}`
-        );
-      }
-      return `postgres:pending_executions/${stamped.executionId}`;
+    [
+      stamped.executionId,
+      orgId,
+      JSON.stringify(stamped),
+      stamped.status,
+      stamped.argsHash,
+      stamped.expiresAt,
+      stamped.consumedAt,
+      stamped.consumedBy,
+      stamped.lastError,
+    ]
+  );
+  if (res.rowCount === 0) {
+    throw new Error(
+      `Cross-tenant write refused for pending_executions executionId=${stamped.executionId}`
+    );
+  }
+}
+
+export const writePendingPostgresEffect = (
+  record: PendingExecutionRecord,
+  env: NodeJS.ProcessEnv = process.env,
+  scope?: Omit<PendingOrgScope, "env">
+): Effect.Effect<string, Error> =>
+  Effect.tryPromise({
+    try: async () => {
+      const orgId = resolvePendingOrgId({ ...scope, orgId: scope?.orgId ?? record.orgId, env });
+      await writeRow(await ensureSchema(env), record, orgId);
+      return `postgres:pending_executions/${record.executionId}`;
     },
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   });
@@ -279,6 +313,104 @@ export const updatePendingPostgresStatusEffect = (
     };
     yield* writePendingPostgresEffect(next, env, scope);
     return next;
+  });
+
+/** Null when the call is not what `from` says any more. */
+export const changeOncePostgresEffect = (
+  executionId: string,
+  input: ChangeOnceInput,
+  env: NodeJS.ProcessEnv = process.env,
+  scope?: Omit<PendingOrgScope, "env">
+): Effect.Effect<PendingExecutionRecord | null, Error> =>
+  Effect.tryPromise({
+    try: async () => {
+      const orgId = resolvePendingOrgId({ ...scope, env });
+      const p = await ensureSchema(env);
+      const client = await p.connect();
+      try {
+        await client.query("BEGIN");
+        const updated = await client.query(POSTGRES_CHANGE_ONCE_SQL, [
+          input.patch.status,
+          JSON.stringify(input.patch),
+          input.patch.lastError ?? null,
+          executionId,
+          orgId,
+          input.argsHash,
+          input.from.status,
+          input.from.expired ?? null,
+          input.from.blocking === true,
+        ]);
+        const row = updated.rows[0] as { payload_json: unknown } | undefined;
+        if (!row) {
+          await client.query("ROLLBACK");
+          return null;
+        }
+        await input.beforeCommit?.();
+        await client.query("COMMIT");
+        return rowToRecord(row.payload_json);
+      } catch (e) {
+        await client.query("ROLLBACK").catch(() => undefined);
+        throw e;
+      } finally {
+        client.release();
+      }
+    },
+    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+  });
+
+/**
+ * Save a new held call, unless an earlier one from the same session answers it. The lock covers
+ * the look and the write, so that the same call sent twice at once is held once.
+ */
+export const holdOncePostgresEffect = (
+  record: PendingExecutionRecord,
+  env: NodeJS.ProcessEnv = process.env,
+  scope?: Omit<PendingOrgScope, "env">
+): Effect.Effect<RepeatedCall, Error> =>
+  Effect.tryPromise({
+    try: async () => {
+      const orgId = resolvePendingOrgId({ ...scope, orgId: scope?.orgId ?? record.orgId, env });
+      const session = record.requester?.scope ?? "";
+      const p = await ensureSchema(env);
+      const client = await p.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [
+          JSON.stringify(["hold", orgId, session, record.argsHash]),
+        ]);
+        const { rows } = await client.query(
+          `SELECT payload_json FROM pending_executions
+           WHERE org_id = $1 AND args_hash = $2 AND payload_json->'requester'->>'scope' = $3
+           ORDER BY payload_json->>'createdAt' DESC LIMIT 20`,
+          [orgId, record.argsHash, session]
+        );
+        const earlier = rows.map((row) =>
+          rowToRecord((row as { payload_json: unknown }).payload_json)
+        );
+        const answer = answerRepeatedCall(earlier, Date.now());
+        if (answer.kind === "new") {
+          await writeRow(client, record, orgId);
+        } else if (answer.kind === "ended") {
+          await client.query(
+            `UPDATE pending_executions SET payload_json = payload_json || $1::jsonb
+             WHERE execution_id = $2 AND org_id = $3`,
+            [
+              JSON.stringify({ reportedAt: new Date().toISOString() }),
+              answer.record.executionId,
+              orgId,
+            ]
+          );
+        }
+        await client.query("COMMIT");
+        return answer;
+      } catch (e) {
+        await client.query("ROLLBACK").catch(() => undefined);
+        throw e;
+      } finally {
+        client.release();
+      }
+    },
+    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   });
 
 export type TryConsumeApprovedInput = {

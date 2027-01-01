@@ -9,22 +9,31 @@ import { createRequire } from "node:module";
 import { Effect } from "effect";
 import type { WORMEntry, WORMFilter } from "../entry.js";
 import { AuditError } from "../errors.js";
+import { WORM_CRYPTO_VERSION } from "../org-crypto.js";
 import type { MerkleRoot } from "../merkle.js";
-import type { LocalStorageBackend } from "./types.js";
+import { surviveLostPoolConnections, type PgPoolEvents } from "./lost-connection.js";
+import type { LocalStorageBackend, OutboxStats } from "./types.js";
 
 type PgPoolClient = {
   query: (text: string, params?: unknown[]) => Promise<{ rows: unknown[] }>;
-  release: () => void;
+  release: (broken?: Error) => void;
 };
+
+type PgQuery = { text: string; values: unknown[]; query_timeout?: number };
 
 type PgPool = {
   connect: () => Promise<PgPoolClient>;
-  query: (text: string, params?: unknown[]) => Promise<{ rows: unknown[] }>;
+  query: (text: string | PgQuery, params?: unknown[]) => Promise<{ rows: unknown[] }>;
   end: () => Promise<void>;
-};
+} & PgPoolEvents;
 
 type PgModule = {
-  Pool: new (config: { connectionString: string; max?: number }) => PgPool;
+  Pool: new (config: {
+    connectionString: string;
+    max?: number;
+    connectionTimeoutMillis?: number;
+    query_timeout?: number;
+  }) => PgPool;
 };
 
 function loadPg(): PgModule {
@@ -73,6 +82,13 @@ CREATE INDEX IF NOT EXISTS idx_worm_session ON worm_entries ((entry_json->>'sess
 CREATE INDEX IF NOT EXISTS idx_worm_type ON worm_entries ((entry_json->>'type'));
 CREATE INDEX IF NOT EXISTS idx_worm_timestamp ON worm_entries ((entry_json->>'timestamp'));
 `;
+
+/**
+ * Servers that start together take turns. Statements sent in one query run in one
+ * transaction, which holds the lock and is rolled back as a whole on an error.
+ */
+const withSchemaLock = (ddl: string): string =>
+  `SELECT pg_advisory_xact_lock(hashtext('clawql.worm_schema')); ${ddl}`;
 
 const HARD_SCHEMA_OBJECT_NAMES = [
   "worm_entries",
@@ -170,9 +186,62 @@ function tierIsRegulated(env: NodeJS.ProcessEnv = process.env): boolean {
 export type PostgresBackendOptions = {
   connectionString: string;
   max?: number;
+  queryTimeoutMs?: number;
 };
 
 export type PostgresAppendOnlyTriggersStatus = "present" | "missing" | "unknown";
+
+/** A database that does not answer must not hold up the start or an append for ever. */
+const CONNECTION_TIMEOUT_MS = 5_000;
+/** The driver closes the connection of a query that takes longer. */
+const QUERY_TIMEOUT_MS = 30_000;
+/** Reading a long log takes time. */
+const LOG_QUERY_TIMEOUT_MS = 10 * 60_000;
+
+const UNREACHABLE =
+  /^(ECONNREFUSED|ECONNRESET|EHOSTUNREACH|ENETUNREACH|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EPIPE|08...|57P0[123]|53300)$/;
+
+/**
+ * The code of a failure to reach the database, or null for any other failure, for example a wrong
+ * password or missing rights, which trying again does not fix.
+ */
+export function databaseUnreachableCode(error: unknown): string | null {
+  for (let cause = error, depth = 0; cause instanceof Error && depth < 8; depth += 1) {
+    const { code } = cause as { code?: unknown };
+    if (typeof code === "string" && UNREACHABLE.test(code)) return code;
+    if (/^(timeout exceeded when trying to connect|Connection terminated)/.test(cause.message)) {
+      return "ETIMEDOUT";
+    }
+    cause = cause.cause;
+  }
+  return null;
+}
+
+/**
+ * A caller that waits only for a limited time has treated the entry as not saved, and may have
+ * refused the action. Committing it afterwards would leave an entry for something that did not
+ * happen.
+ */
+function stopIfAborted(callerGaveUp: AbortSignal): void {
+  if (callerGaveUp.aborted) {
+    throw new AuditError({ reason: "the caller stopped waiting before the entry was saved" });
+  }
+}
+
+/**
+ * Undo the transaction. Returns an error when the connection has to be closed instead, because
+ * it broke or gave no answer: the next append must not get it.
+ */
+async function rollback(client: PgPoolClient, cause: unknown): Promise<Error | undefined> {
+  const { code } = (cause ?? {}) as { code?: unknown };
+  const answered =
+    cause instanceof AuditError || (typeof code === "string" && /^[0-9A-Z]{5}$/.test(code));
+  if (!answered) return cause instanceof Error ? cause : new Error(String(cause));
+  return client.query("ROLLBACK").then(
+    () => undefined,
+    (error: Error) => error
+  );
+}
 
 export class PostgresBackend implements LocalStorageBackend {
   private readonly pool: PgPool;
@@ -184,7 +253,10 @@ export class PostgresBackend implements LocalStorageBackend {
     this.pool = new pg.Pool({
       connectionString: options.connectionString,
       max: options.max ?? 4,
+      connectionTimeoutMillis: CONNECTION_TIMEOUT_MS,
+      query_timeout: options.queryTimeoutMs ?? QUERY_TIMEOUT_MS,
     });
+    surviveLostPoolConnections(this.pool);
   }
 
   /** Whether both abort UPDATE/DELETE triggers are installed (after schema init). */
@@ -217,7 +289,8 @@ export class PostgresBackend implements LocalStorageBackend {
         // an owner migration. CREATE IF NOT EXISTS alone is not enough — Postgres
         // checks CREATE privilege before noticing the table is already there.
         if (!(await queryHardSchemaObjectsPresent(pool))) {
-          await pool.query(DDL_TABLES);
+          // CREATE ... IF NOT EXISTS is not safe when two servers run it at the same moment.
+          await pool.query(withSchemaLock(DDL_TABLES));
         }
 
         // Soft: function + triggers. A least-privilege app role that does not own
@@ -225,7 +298,7 @@ export class PostgresBackend implements LocalStorageBackend {
         // owner already installed them — we only require pg_trigger presence.
         const installed = await (async (): Promise<boolean> => {
           try {
-            await pool.query(APPEND_ONLY_DDL_REPLACE);
+            await pool.query(withSchemaLock(APPEND_ONLY_DDL_REPLACE));
             return true;
           } catch {
             try {
@@ -292,6 +365,7 @@ export class PostgresBackend implements LocalStorageBackend {
       yield* Effect.tryPromise({
         try: async () => {
           const client = await pool.connect();
+          let broken: Error | undefined;
           try {
             await client.query("BEGIN");
             await client.query(
@@ -313,10 +387,10 @@ export class PostgresBackend implements LocalStorageBackend {
             );
             await client.query("COMMIT");
           } catch (err) {
-            await client.query("ROLLBACK");
+            broken = await rollback(client, err);
             throw err;
           } finally {
-            client.release();
+            client.release(broken);
           }
         },
         catch: (cause) => new AuditError({ reason: "Postgres writeWithOutbox failed", cause }),
@@ -338,8 +412,9 @@ export class PostgresBackend implements LocalStorageBackend {
     return Effect.gen(function* () {
       yield* ensure;
       return yield* Effect.tryPromise({
-        try: async () => {
+        try: async (callerGaveUp) => {
           const client = await pool.connect();
+          let broken: Error | undefined;
           try {
             await client.query("BEGIN");
             // Contention only. An advisory lock excludes callers that take this
@@ -349,6 +424,7 @@ export class PostgresBackend implements LocalStorageBackend {
             // cannot take LOCK TABLE EXCLUSIVE, and this lock needs neither
             // UPDATE nor DELETE on worm_entries.
             await client.query("SELECT pg_advisory_xact_lock(hashtext('clawql.worm_entries'))");
+            stopIfAborted(callerGaveUp);
             if (rejectIfExistsOfType) {
               const rejectRes = await client.query(
                 `SELECT 1 AS ok FROM worm_entries
@@ -405,13 +481,14 @@ export class PostgresBackend implements LocalStorageBackend {
               `INSERT INTO worm_outbox (id, entry_json, enqueued_at) VALUES ($1, $2::jsonb, $3)`,
               [entry.id, JSON.stringify(entry), new Date().toISOString()]
             );
+            stopIfAborted(callerGaveUp);
             await client.query("COMMIT");
             return { entry, inserted: true };
           } catch (err) {
-            await client.query("ROLLBACK");
+            broken = await rollback(client, err);
             throw err;
           } finally {
-            client.release();
+            client.release(broken);
           }
         },
         catch: (cause) =>
@@ -422,21 +499,75 @@ export class PostgresBackend implements LocalStorageBackend {
     });
   }
 
-  outboxList(): Effect.Effect<WORMEntry[], AuditError> {
-    const pool = this.pool;
-    const ensure = this.ensureSchema();
-    return Effect.gen(function* () {
-      yield* ensure;
+  outboxList(limit?: number, skip = 0): Effect.Effect<WORMEntry[], AuditError> {
+    return this.entriesOf(
+      "outboxList",
+      `SELECT entry_json FROM worm_outbox ORDER BY enqueued_at ASC, id ASC LIMIT $1 OFFSET $2`,
+      [limit ?? null, skip]
+    );
+  }
+
+  outboxStats(): Effect.Effect<OutboxStats, AuditError> {
+    return Effect.gen({ self: this }, function* () {
+      yield* this.ensureSchemaReady();
       return yield* Effect.tryPromise({
         try: async () => {
-          const res = await pool.query(
-            `SELECT entry_json FROM worm_outbox ORDER BY enqueued_at ASC`
+          const res = await this.pool.query(
+            `SELECT count(*)::int AS waiting, min(enqueued_at) AS oldest FROM worm_outbox`
           );
-          return res.rows.map((r) => (r as { entry_json: WORMEntry }).entry_json);
+          const row = res.rows[0] as { waiting: number; oldest: string | Date | null };
+          return {
+            waiting: row.waiting,
+            oldestAt: row.oldest ? new Date(row.oldest).toISOString() : null,
+          };
         },
-        catch: (cause) => new AuditError({ reason: "Postgres outboxList failed", cause }),
+        catch: (cause) => new AuditError({ reason: "Postgres outboxStats failed", cause }),
       });
     });
+  }
+
+  entriesFrom(chainIndex: number): Effect.Effect<WORMEntry[], AuditError> {
+    return this.entriesOf(
+      "entriesFrom",
+      `SELECT entry_json FROM worm_entries WHERE chain_index >= $1 ORDER BY chain_index`,
+      [chainIndex],
+      LOG_QUERY_TIMEOUT_MS
+    );
+  }
+
+  hasEncryptedEntriesFor(orgId: string): Effect.Effect<boolean, AuditError> {
+    return this.entriesOf(
+      "hasEncryptedEntriesFor",
+      `SELECT entry_json FROM worm_entries
+       WHERE entry_json->'metadata'->>'orgId' = $1
+         AND entry_json->'metadata'->>'cryptoVersion' = $2
+       LIMIT 1`,
+      [orgId, WORM_CRYPTO_VERSION]
+    ).pipe(Effect.map((entries) => entries.length > 0));
+  }
+
+  private entriesOf(
+    operation: string,
+    sql: string,
+    params: unknown[],
+    queryTimeoutMs?: number
+  ): Effect.Effect<WORMEntry[], AuditError> {
+    const pool = this.pool;
+    return this.ensureSchema().pipe(
+      Effect.andThen(
+        Effect.tryPromise({
+          try: async () =>
+            (
+              await pool.query({
+                text: sql,
+                values: params,
+                ...(queryTimeoutMs ? { query_timeout: queryTimeoutMs } : {}),
+              })
+            ).rows.map((row) => (row as { entry_json: WORMEntry }).entry_json),
+          catch: (cause) => new AuditError({ reason: `Postgres ${operation} failed`, cause }),
+        })
+      )
+    );
   }
 
   outboxDelete(id: string): Effect.Effect<void, AuditError> {
@@ -535,7 +666,11 @@ export class PostgresBackend implements LocalStorageBackend {
           } else if (filter.offset !== undefined) {
             sql += ` OFFSET ${Number(filter.offset)}`;
           }
-          const res = await pool.query(sql, params);
+          const res = await pool.query({
+            text: sql,
+            values: params,
+            query_timeout: LOG_QUERY_TIMEOUT_MS,
+          });
           return res.rows.map((r) => (r as { entry_json: WORMEntry }).entry_json);
         },
         catch: (cause) => new AuditError({ reason: "Postgres query failed", cause }),

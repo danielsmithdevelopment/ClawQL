@@ -37,6 +37,7 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       serviceAccountName: {{ include "clawql-mcp.serviceAccountName" . }}
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds | default 30 | int }}
       {{- if .Values.security.kata.enabled }}
       runtimeClassName: {{ .Values.security.kata.runtimeClassName | quote }}
       {{- end }}
@@ -158,6 +159,8 @@ spec:
             # Inside the pod bind all interfaces so probes/Services reach the process.
             - name: MCP_HOST
               value: {{ .Values.mcpHost | default "0.0.0.0" | quote }}
+            - name: CLAWQL_SHUTDOWN_GRACE_SECONDS
+              value: {{ .Values.terminationGracePeriodSeconds | default 30 | int | quote }}
             - name: CLAWQL_AUTH_MODE
               value: {{ .Values.gatewayAuth.mode | default "apiKey" | quote }}
             {{- if .Values.gatewayAuth.existingSecret }}

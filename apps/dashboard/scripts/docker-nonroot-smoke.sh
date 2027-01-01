@@ -129,6 +129,7 @@ done
 docker run -d --name "$NAME" -p "${HOST_PORT}:3040" \
   --add-host=host.docker.internal:host-gateway \
   -e HOSTNAME=0.0.0.0 \
+  -e CLAWQL_SHUTDOWN_GRACE_SECONDS=12 \
   -e CLAWQL_CONSOLE_SURFACE=managed \
   -e CLAWQL_MANAGED_MULTI_TENANT=1 \
   -e CLAWQL_CONSOLE_ORIGIN="http://127.0.0.1:${HOST_PORT}" \
@@ -326,3 +327,24 @@ if docker logs "$NAME" 2>&1 | grep -q "pdf_page_count_unavailable"; then
   exit 1
 fi
 echo "30-page PDF built-image smoke passed"
+
+# `docker stop` must end the container by itself, also with a request that never finishes.
+python3 - "$HOST_PORT" <<'PY' &
+import socket, sys, time
+s = socket.create_connection(("127.0.0.1", int(sys.argv[1])))
+s.sendall(b"POST /api/auth/password HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n{")
+time.sleep(60)
+PY
+OPEN_PID=$!
+sleep 2
+stop_started="$SECONDS"
+docker stop -t 40 "$NAME" >/dev/null
+stop_seconds=$((SECONDS - stop_started))
+kill "$OPEN_PID" 2>/dev/null || true
+exit_code="$(docker inspect -f '{{.State.ExitCode}}' "$NAME")"
+if [[ "$exit_code" != "0" || "$stop_seconds" -ge 20 ]]; then
+  echo "container stop took ${stop_seconds}s with exit code ${exit_code}, expected 0 in under 20s" >&2
+  docker logs "$NAME" 2>&1 | tail -20
+  exit 1
+fi
+echo "container stopped by itself in ${stop_seconds}s with an unfinished request"

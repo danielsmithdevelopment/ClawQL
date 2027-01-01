@@ -17,6 +17,8 @@ export type WebAuditEvent = {
   correlationId?: string;
   ok?: boolean;
   detail?: string;
+  orgId?: string;
+  actor?: string;
 };
 
 export type WebAuditSink = (event: WebAuditEvent) => void | Promise<void>;

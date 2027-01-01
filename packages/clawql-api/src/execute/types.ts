@@ -1,3 +1,6 @@
+import type { PendingRequester } from "../pending/pending-execution-types.js";
+import type { McpRequestContext } from "clawql-core";
+
 export type McpTextContent = { type: "text"; text: string };
 
 export type ExecuteClawqlOperationParams = {
@@ -26,6 +29,15 @@ export type ExecuteClawqlOperationParams = {
    * Never decoded from agent-supplied MCP `execute` arguments.
    */
   tenantId?: string;
+  /** Who asks, from the verified session, for a call that has to wait for approval. */
+  requester?: PendingRequester;
+  /**
+   * The verified context of the MCP request, read before the first async step. Never take it from
+   * the current AsyncLocalStorage inside an Effect: another request's can be current there.
+   */
+  requestContext?: McpRequestContext;
+  /** Host hook, awaited directly before the operation runs. If it rejects, nothing runs. */
+  beforeRun?: () => Promise<void>;
   /** Pending-execution home override (non-default CLAWQL_HOME stores). */
   home?: string;
 };

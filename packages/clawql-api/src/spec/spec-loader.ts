@@ -19,6 +19,7 @@
 
 import { readFile } from "node:fs/promises";
 import { resolve as resolvePath } from "node:path";
+import { onProcessStopOrSignal } from "clawql-core";
 import { Effect } from "effect";
 import fetch from "node-fetch";
 import { parse as parseYaml } from "yaml";
@@ -163,11 +164,15 @@ export function sanitizeSchemaNode(value: unknown, inPropertiesMap = false): unk
 }
 
 /** Full OpenAPI normalization pipeline (used by `loadSpec` / scripts). Exported for tests. */
-export function sanitizeOpenAPIDocument(doc: OpenAPIDoc): OpenAPIDoc {
+export function sanitizeOpenAPIDocument(
+  doc: OpenAPIDoc,
+  options: { readonly ownServersOnly?: boolean } = {}
+): OpenAPIDoc {
   const normalized = normalizeWildcardResponseKeysInDoc(sanitizeOpenAPIObject(doc)) as OpenAPIDoc;
   ensureReferencedSecuritySchemesExist(normalized);
   const components = normalized.components ?? { schemas: {} };
-  const serverOverride = process.env.CLAWQL_API_BASE_URL;
+  // An added source must not take over an address that was set for the providers.
+  const serverOverride = options.ownServersOnly ? undefined : process.env.CLAWQL_API_BASE_URL;
   const filteredServers = (normalized.servers ?? []).filter(
     (s) => typeof s?.url === "string" && s.url.trim().length > 0
   );
@@ -487,7 +492,10 @@ async function normalizeToOpenAPI(raw: unknown): Promise<unknown> {
   return raw;
 }
 
-async function buildLoadedSpec(raw: unknown): Promise<LoadedSpec> {
+async function buildLoadedSpec(
+  raw: unknown,
+  options: { readonly ownServersOnly?: boolean } = {}
+): Promise<LoadedSpec> {
   const doc = await normalizeToOpenAPI(raw);
 
   if (isDiscoveryDoc(doc)) {
@@ -507,7 +515,7 @@ async function buildLoadedSpec(raw: unknown): Promise<LoadedSpec> {
     );
   }
 
-  const openapi = sanitizeOpenAPIDocument(doc);
+  const openapi = sanitizeOpenAPIDocument(doc, options);
   const operations = operationsFromOpenAPI(openapi);
   return {
     operations,
@@ -532,6 +540,20 @@ export function loadOpenAPIFromAbsolutePathEffect(
     try: () => loadOpenAPIFromAbsolutePathImpl(absolutePath),
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   });
+}
+
+/**
+ * Load an added source's document. Its address comes only from the document's own "servers",
+ * read relative to where the document was downloaded from.
+ */
+export async function loadAddedSourceDocument(
+  absolutePath: string,
+  documentUrl: string | undefined
+): Promise<LoadedSpec> {
+  const text = await readFile(absolutePath, "utf-8");
+  const loaded = await buildLoadedSpec(parseSpecText(text), { ownServersOnly: true });
+  if (documentUrl) absolutizeRelativeOpenApiServers(loaded.openapi, documentUrl);
+  return loaded;
 }
 
 /** Promise façade — prefer {@link loadOpenAPIFromAbsolutePathEffect} for Effect callers. */
@@ -904,11 +926,7 @@ let specCacheShutdownHooksRegistered = false;
 export function registerSpecCacheShutdownHooks(): void {
   if (specCacheShutdownHooksRegistered) return;
   specCacheShutdownHooksRegistered = true;
-  const flush = (): void => {
-    resetSpecCache();
-  };
-  process.once("SIGINT", flush);
-  process.once("SIGTERM", flush);
+  onProcessStopOrSignal("close", "native API clients", resetSpecCache);
 }
 
 async function loadSpecUncached(): Promise<LoadedSpec> {
@@ -1140,11 +1158,49 @@ export function resolveBundledSelfHostedBaseUrl(specLabel?: string): string | un
  */
 export function resolveApiBaseUrlForOperation(
   openapi: OpenAPIDoc,
-  op: { specLabel?: string }
+  op: { specLabel?: string; customSource?: boolean }
 ): string {
+  if (op.customSource) return addedSourceBaseUrl(openapi, op.specLabel);
   const label =
     op.specLabel?.trim() || process.env.CLAWQL_PROVIDER?.trim().toLowerCase() || undefined;
   return resolveApiBaseUrl(openapi, label);
+}
+
+function addedSourceBaseUrl(openapi: OpenAPIDoc, id: string | undefined): string {
+  const declared = openapi.servers?.[0]?.url?.trim() ?? "";
+  if (/^https?:\/\/[^/{}]+/i.test(declared) && URL.canParse(declared)) {
+    return declared.replace(/\/$/, "");
+  }
+  throw new Error(
+    `The document of the added source "${id ?? "unknown"}" has no full server address` +
+      `${declared ? ` (it says "${declared}")` : ""}, so nothing was sent. ` +
+      `Put an http or https address in its "servers" list and add the source again.`
+  );
+}
+
+/**
+ * The document an operation belongs to, or the reason it is unclear. There is no default:
+ * another provider's document would send the request to that provider.
+ */
+export function openApiDocForOperation(
+  loaded: Pick<LoadedSpec, "openapi" | "openapis" | "multi">,
+  op: Pick<Operation, "id" | "specIndex" | "customSource">
+):
+  | { readonly ok: true; readonly openapi: OpenAPIDoc }
+  | { readonly ok: false; readonly reason: string } {
+  const { openapis } = loaded;
+  if (loaded.multi && openapis?.length) {
+    const own = op.specIndex === undefined ? undefined : openapis[op.specIndex];
+    if (own) return { ok: true, openapi: own };
+  } else if (!op.customSource) {
+    return { ok: true, openapi: loaded.openapi };
+  }
+  return {
+    ok: false,
+    reason:
+      `It is unclear which service "${op.id}" belongs to, so nothing was sent. ` +
+      `Restart with CLAWQL_CATALOG_SQLITE_REBUILD=1 to rebuild the catalog.`,
+  };
 }
 
 export function resolveApiBaseUrl(openapi: OpenAPIDoc, specLabel?: string): string {

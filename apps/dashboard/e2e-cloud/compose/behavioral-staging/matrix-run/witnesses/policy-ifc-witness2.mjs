@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { repoRoot, runtimeDir, evidenceDir, dashboardPackageJson, chromeExecutable } from "../paths.mjs";
-import { tool } from "../matrix-lib.mjs";
+import { issuedKeySecret, tool } from "../matrix-lib.mjs";
 /** Second pass: model id, taint recall, C19 edit, WORM. No API keys printed. */
 import { mkdirSync, writeFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -82,8 +82,7 @@ async function main() {
     body: JSON.stringify({ name: "policy-ifc-witness-2", scope: ["execute", "search", "memory"] }),
   });
   const issuedJson = await issued.json();
-  const key = issuedJson.secret || issuedJson.key;
-  if (!key) throw new Error("no key");
+  const key = issuedKeySecret("policy-ifc-witness-2", issued.status, issuedJson);
 
   async function chat(url, extraHeaders, messages, label) {
     const res = await fetch(url, {

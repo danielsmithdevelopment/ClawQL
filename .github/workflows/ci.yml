@@ -186,7 +186,7 @@ jobs:
           if match '^(apps/dashboard/|\.dockerignore$|scripts/kubernetes/provider-vault|src/provider-vault/)'; then dashboard=true; fi
           if match '^(docker/panguard-mcp-bridge/|packages/panguard-mcp-bridge/)'; then panguard=true; fi
           if match '^(docker/|Dockerfile|.*Dockerfile[^/]*$|\.dockerignore$|package\.json$|package-lock\.json$|packages/[^/]+/package\.json$|scripts/docker|scripts/dev/test-docker-mcp)'; then mcp_image=true; fi
-          if match '(^package\.json$|^package-lock\.json$|^packages/[^/]+/package\.json$|^packages/[^/]+/tsup\.config\.|tsconfig.*\.json$|^turbo\.json$|^tsup\.config\.|^scripts/dev/test-npm-pack|^scripts/release/|^bin/)'; then npm_pack=true; fi
+          if match '(^package\.json$|^package-lock\.json$|^packages/[^/]+/package\.json$|^packages/[^/]+/tsup\.config\.|tsconfig.*\.json$|^turbo\.json$|^tsup\.config\.|^scripts/dev/test-npm-pack|^scripts/ci/npm-install-check|^scripts/release/|^bin/)'; then npm_pack=true; fi
           if match '(^package\.json$|^package-lock\.json$|/package\.json$|/package-lock\.json$|yarn\.lock$|pnpm-lock\.yaml$|requirements.*\.txt$|go\.sum$|Cargo\.lock$|Dockerfile|^\.trivyignore$|^osv-scanner\.toml$|^scripts/ci/write-security-scan-run-record\.mjs$)'; then supply_chain=true; fi
           if match '^(packages/clawql-ontology/|packages/clawql-memory/|docs/examples/ontology/|scripts/.*ontology)'; then ontology=true; fi
           if match '^(packages/clawql-audit/|packages/clawql-merkle/)'; then audit_wedge=true; fi
@@ -980,6 +980,62 @@ jobs:
         env:
           NODE_OPTIONS: --max-old-space-size=8192
 
+  # Installs the packed release from a local registry, as `npm install clawql-mcp` would, and starts it.
+  # The two pack jobs above import packages but never start the server.
+  npm-install-and-start:
+    name: npm install and start
+    needs: [changes, build]
+    if: needs.changes.outputs.is_draft != 'true' && needs.changes.outputs.npm_pack == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: "25"
+          cache: npm
+
+      - name: Restore node_modules cache
+        id: nm-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            infra/pulumi/node_modules
+          key: node-modules-${{ runner.os }}-node-25-${{ hashFiles('package-lock.json') }}
+
+      - name: Install dependencies
+        if: steps.nm-cache.outputs.cache-hit != 'true'
+        run: npm ci
+
+      - name: Download built dist artifact
+        uses: actions/download-artifact@v7
+        with:
+          name: clawql-dist
+          path: ${{ runner.temp }}
+
+      - name: Extract built dist
+        run: tar -xzf "${{ runner.temp }}/clawql-dist.tar.gz"
+
+      - name: The check catches each way a release has broken
+        run: node --test scripts/ci/npm-install-check.test.mjs
+
+      - name: Pack every package, install and start clawql-mcp (Node 25)
+        env:
+          PACK_DIR: ${{ runner.temp }}/packed
+        run: bash scripts/dev/test-npm-pack-start.sh
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        if: ${{ !cancelled() }}
+        with:
+          node-version: "22"
+
+      - name: Install and start the same packages (Node 22)
+        if: ${{ !cancelled() }}
+        run: node scripts/ci/npm-install-check.mjs --packed "${{ runner.temp }}/packed"
+
   mcp-docker-workspace-smoke:
     name: MCP Docker workspace deps smoke
     needs: [changes, lint, workflow-scripts]
@@ -1218,6 +1274,7 @@ jobs:
         run: |
           npx vitest run \
             packages/clawql-api/src/pending/postgres-consume.integration.test.ts \
+            packages/clawql-api/src/pending/decide-once.test.ts \
             packages/clawql-api/src/pending/pending-store-backend.test.ts
 
   state-postgres-json:
@@ -1369,7 +1426,11 @@ jobs:
             src/composition/runtime-stores.postgres.integration.test.ts \
             src/http/two-gateway.postgres.integration.test.ts \
             src/http/mcp-shared-sessions.postgres.integration.test.ts \
+            src/http/failed-token-limit.postgres.integration.test.ts \
+            src/http/tool-call-audit.postgres.integration.test.ts \
+            src/http/lost-database-connection.postgres.integration.test.ts \
             packages/clawql-payments/src/provisioning/account-deletion-job-store.postgres.integration.test.ts \
+            packages/clawql-payments/src/audit/postgres-store.postgres.integration.test.ts \
             packages/clawql-payments/src/credits/ledger.postgres.integration.test.ts \
             packages/clawql-payments/src/credits/org-credits.postgres.integration.test.ts \
             packages/clawql-payments/src/stripe/t29-stores.postgres.integration.test.ts
@@ -1507,6 +1568,7 @@ jobs:
       - dashboard-docker-smoke
       - distribution-npm-pack-smoke
       - distribution-npm-pack-providers-api-mcp
+      - npm-install-and-start
       - mcp-docker-workspace-smoke
       - test
       - pending-postgres-consume

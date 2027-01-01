@@ -6,9 +6,9 @@ import { Effect } from "effect";
 import fetch from "node-fetch";
 import { isHostedGatewayMode } from "../config/hosted-gateway-mode.js";
 import { customSourceFetch } from "./rest-operation.js";
+import { operationAuthHeaders } from "../auth/operation-auth.js";
 import {
   connectionCredentialRefusal,
-  mergedAuthHeadersEffect,
   reportConnectionUpstreamStatus,
 } from "../auth/auth-headers.js";
 import { recordNativeGraphqlExecute } from "../spec/native-protocol-metrics.js";
@@ -33,14 +33,20 @@ async function executeNativeGraphQLImpl(
     return r;
   }
 
-  const refusal = connectionCredentialRefusal(meta.sourceLabel);
-  if (refusal) {
-    recordNativeGraphqlExecute(false, meta.sourceLabel);
-    return { ok: false, error: refusal };
+  if (!op.customSource) {
+    const refusal = connectionCredentialRefusal(meta.sourceLabel);
+    if (refusal) {
+      recordNativeGraphqlExecute(false, meta.sourceLabel);
+      return { ok: false, error: refusal };
+    }
   }
-
+  const auth = operationAuthHeaders(op, src.endpoint);
+  if (!auth.ok) {
+    recordNativeGraphqlExecute(false, meta.sourceLabel);
+    return { ok: false, error: auth.reason };
+  }
   const headers = {
-    ...Effect.runSync(mergedAuthHeadersEffect(meta.sourceLabel)),
+    ...auth.headers,
     ...src.headers,
   };
 
@@ -79,9 +85,27 @@ async function executeNativeGraphQLImpl(
       ...headers,
     },
     body: JSON.stringify(body),
+    // The headers can hold this source's secret, so the request stays where it was sent.
+    ...(op.customSource ? { redirect: "manual" as const } : {}),
   });
 
-  await reportConnectionUpstreamStatus(meta.sourceLabel, res.status);
+  if (op.customSource && res.status >= 300 && res.status < 400) {
+    recordNativeGraphqlExecute(false, meta.sourceLabel);
+    const answer = `The source answered with a redirect (HTTP ${res.status}), which is not followed`;
+    if (kind === "query") {
+      return { ok: false, error: `${answer}. Add the source again with its final address.` };
+    }
+    // As for REST: a failure would invite a second write, and the first may have been applied.
+    return {
+      ok: true,
+      data: {
+        outcome: "outcome_unknown",
+        status: res.status,
+        message: `${answer}. The write may have been applied (at-most-once).`,
+      },
+    };
+  }
+  if (!op.customSource) await reportConnectionUpstreamStatus(meta.sourceLabel, res.status);
 
   const json = (await res.json()) as {
     data?: unknown;

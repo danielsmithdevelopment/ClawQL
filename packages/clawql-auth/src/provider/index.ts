@@ -14,10 +14,13 @@ export {
   trimProviderCredentialEnv,
 } from "../connection-secrets-env-lookup.js";
 export {
+  addedSourceAuthHeaders,
+  headersWithoutGoogleLookalike,
   mergedAuthHeadersEffect,
   isGoogleDiscoverySpecLabelEffect,
   ProviderAuthHeadersService,
   ProviderAuthHeadersServiceLive,
+  type AddedSourceAuth,
 } from "../provider-auth-headers.js";
 export {
   AwsAuthError,

@@ -28,6 +28,15 @@ missing:
       those are set.
 
 not_needed:
+  - names: CLAWQL_AUTH_FAILURE_LIMIT_PER_MIN CLAWQL_AUTH_FAILURE_LIMIT_OVERALL_PER_MIN
+    pods: gateway
+    reason: >-
+      The defaults apply (120 failed tokens a minute per address, 3,000 over all).
+      extraEnv can change them.
+  - names: NEXT_MANUAL_SIG_HANDLE
+    pods: console
+    reason: >-
+      The console image sets it, together with the code that then handles the signals.
   - reason: >-
       Set when the matching chart option is on (backups, NATS token login, metrics,
       Supabase JWT secret, Docling, TLS for gRPC).
@@ -172,6 +181,10 @@ not_needed:
       CLAWQL_WORKFLOW_NOTIFY_ON_TERMINAL JWT_SIGNING_KEY LANGFUSE_PUBLIC_KEY
       LANGFUSE_SECRET_KEY TELEMETRY_JWT_SIGNING_KEY
   - reason: >-
+      Turns off the ChatGPT extensions. They are on by default, and hosted keeps them on.
+    names: >-
+      CLAWQL_ENABLE_CHATGPT_EXTENSIONS
+  - reason: >-
       Tuning, file locations or an optional second key. The code has a safe default.
     names: >-
       CLAWQL_API_KEY_GROUP CLAWQL_API_KEY_ID CLAWQL_API_KEY_INDEX_REBUILD_WAIT_MS
@@ -188,3 +201,8 @@ not_needed:
       CLAWQL_PLAIN_PROXY_KEY_GROUPS CLAWQL_SIGNUP_MAX_PER_EMAIL_PER_HOUR CLAWQL_WORM_API_KEY
       CLAWQL_WORM_TEE_PRIVATE_KEY_PEM CLAWQL_WORM_TEE_PRIVATE_KEY_PEM_PATH
       CLAWQL_WORM_TEE_PUBLIC_KEY_PEM CLAWQL_WORM_TEE_PUBLIC_KEY_PEM_PATH EXPO_ACCESS_TOKEN
+  - reason: >-
+      Hosted does not wait for the bucket copy: an entry is saved in Postgres first and
+      uploaded in the background. The regulated profile always waits, without this name.
+    names: >-
+      CLAWQL_WORM_REMOTE_WAIT

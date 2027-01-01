@@ -7,6 +7,10 @@ import type { Instrumentation } from "next";
 
 export async function register(): Promise<void> {
   if (process.env.NEXT_RUNTIME === "edge") return;
+  if (process.env.NEXT_RUNTIME === "nodejs") {
+    const { installConsoleStop } = await import("@/lib/managed/console-stop");
+    installConsoleStop();
+  }
   const { assertNoProdManagedHarnessFlagsSync } = await import("@/lib/managed/prod-harness-refuse");
   assertNoProdManagedHarnessFlagsSync();
   const { assertHostedConsoleStartup } = await import("@/lib/managed/hosted-startup");
@@ -16,6 +20,11 @@ export async function register(): Promise<void> {
     await maybeInitDashboardOtelTracing();
   } catch {
     // fail-open — tracing must never block boot
+  }
+  if (process.env.NEXT_RUNTIME === "nodejs") {
+    // Before the jobs below, which write payment audit entries.
+    const { startConsoleWorm } = await import("@/lib/managed/console-worm");
+    await startConsoleWorm();
   }
   try {
     const { startCancelledOrgRetentionDailyJob, startCreditsTransferRecoveryJob } = await import(
@@ -39,7 +48,8 @@ export async function register(): Promise<void> {
       console.error("[dashboard] document job startup recovery failed:", err);
     }
     try {
-      const { ensureOrgExportCleanupSweeperStarted } = await import("@/lib/managed/live/org-export");
+      const { ensureOrgExportCleanupSweeperStarted } =
+        await import("@/lib/managed/live/org-export");
       ensureOrgExportCleanupSweeperStarted();
     } catch (err) {
       console.error("[dashboard] org export cleanup sweeper failed to start:", err);

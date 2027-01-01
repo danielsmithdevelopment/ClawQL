@@ -14,6 +14,7 @@ import { WORM_DIALECT_FIXED } from "../repair-dialect.js";
 export const WORM_HTTP_APPEND_FORBIDDEN_TYPES: ReadonlySet<string> = new Set([
   "HUMAN_APPROVAL",
   "HUMAN_REJECTION",
+  "HUMAN_BLOCK_LIFTED",
   WORM_HASH_DIALECT_REPAIRED,
   WORM_DIALECT_FIXED,
 ]);

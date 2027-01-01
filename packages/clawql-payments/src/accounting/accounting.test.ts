@@ -3,7 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { resetDefaultAuditRingBufferForTests } from "clawql-core";
+import { Effect } from "effect";
 import {
+  buildCompensationCashoutCompletedEntry,
   buildCreditTopupSettledEntry,
   buildPayoutPaidEntry,
   buildStripeInvoicePaidEntry,
@@ -15,7 +17,12 @@ import { buildAccountingExport, buildAccountingExportRows, formatAccountingCsv }
 import { DEFAULT_ACCOUNTING_MAP, resolveAccountingMapPath } from "./map.js";
 import { buildTaxEvidencePack } from "./tax-evidence.js";
 import { setTaxProfile } from "./tax-profile.js";
-import { resetPaymentsEffectRuntimeForTests } from "../runtime/payments-effect-runtime.js";
+import { AgentCompensationService } from "../compensation/agent-compensation-service.js";
+import {
+  resetPaymentsEffectRuntimeForTests,
+  runPaymentsEffect,
+} from "../runtime/payments-effect-runtime.js";
+import { processStripeWebhookEvent } from "../stripe/webhook.js";
 
 describe("accounting export + tax evidence", () => {
   let tempHome: string;
@@ -145,6 +152,93 @@ describe("accounting export + tax evidence", () => {
     expect(pack.rows[0]?.taxProfileCollected).toBe(true);
     expect(pack.disclaimer).toMatch(/not an IRS/);
     expect(JSON.stringify(pack)).not.toMatch(/\d{3}-\d{2}-\d{4}/);
+  });
+
+  describe("tax evidence of an agent cash-out", () => {
+    const year = new Date().getUTCFullYear();
+    const cashout = (payoutId: string, amountUsd: number) =>
+      buildCompensationCashoutCompletedEntry({
+        tenantId: "acme",
+        actionId: `action-${payoutId}`,
+        agentId: "agent",
+        amountUsd,
+        payoutId,
+        destination: "bank",
+      });
+    /** What Stripe tells us, handled by the real webhook code. */
+    const stripeEvent = (type: string, object: { id: string } & Record<string, unknown>) =>
+      processStripeWebhookEvent(
+        { id: `evt_${type}_${object.id}`, type, created: 1, data: { object } } as never,
+        { env }
+      );
+    const transferCreated = (id: string, amount: number) =>
+      stripeEvent("transfer.created", {
+        id,
+        amount,
+        reversed: false,
+        metadata: { clawql_payout: "1", clawql_tenant: "acme" },
+      });
+    const evidence = async (taxYear = year) => {
+      const pack = await buildTaxEvidencePack({ taxYear, env });
+      return {
+        totals: [pack.rowCount, pack.totalUsd, pack.totalUsdc],
+        rows: pack.rows.map((row) => [row.eventKind, row.partyId, row.amount, row.resource]),
+      };
+    };
+
+    it("counts a real USDC cash-out once", async () => {
+      Object.assign(env, {
+        CLAWQL_COMPENSATION_ENABLED: "1",
+        CLAWQL_COMPENSATION_DIRECT: "1",
+        CLAWQL_PAYOUTS_ENABLED: "1",
+        CLAWQL_PAYOUTS_USDC_DRY_RUN: "1",
+      });
+      await runPaymentsEffect(
+        Effect.gen(function* () {
+          const service = yield* AgentCompensationService;
+          yield* service.depositDirect({ agentId: "agent", amountUsd: 50, asset: "credits" });
+          const staged = yield* service.stageCashout({
+            agentId: "agent",
+            amountUsd: 20,
+            destination: "usdc",
+            usdcWallet: `0x${"3".repeat(40)}`,
+          });
+          yield* service.confirm({ actionId: staged.actionId, code: staged.confirmationCode });
+        }),
+        env
+      );
+      expect((await evidence()).totals).toEqual([1, 20, 0]);
+    });
+
+    it("counts a bank cash-out once when Stripe confirms the transfer", async () => {
+      await appendPaymentWormEntry(cashout("tr_1", 20), env);
+      await transferCreated("tr_1", 2_000);
+      // The agent moves it from Stripe to a bank. That is not another payment to the agent.
+      await stripeEvent("payout.paid", { id: "po_1", amount: 2_000 });
+      expect(await evidence()).toEqual({
+        totals: [1, 20, 0],
+        rows: [["COMPENSATION_CASHOUT_COMPLETED", "agent", 20, "tr_1"]],
+      });
+    });
+
+    it("counts two cash-outs of the same amount, and a payout without a cash-out", async () => {
+      for (const id of ["tr_1", "tr_2"]) {
+        await appendPaymentWormEntry(cashout(id, 20), env);
+        await transferCreated(id, 2_000);
+      }
+      await transferCreated("tr_creator", 700);
+      expect((await evidence()).totals).toEqual([3, 47, 0]);
+    });
+
+    it("counts it in the year of the cash-out when Stripe confirms it in the next year", async () => {
+      await appendPaymentWormEntry(
+        { ...cashout("tr_1", 20), ts: `${year - 1}-12-31T23:59:00.000Z` },
+        env
+      );
+      await transferCreated("tr_1", 2_000);
+      expect((await evidence(year - 1)).totals).toEqual([1, 20, 0]);
+      expect((await evidence(year)).totals).toEqual([0, 0, 0]);
+    });
   });
 
   it("resolveEntryAccounting falls back for legacy entries without accounting", () => {

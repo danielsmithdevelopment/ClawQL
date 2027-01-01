@@ -1,3 +1,4 @@
+import { isWormRequired } from "clawql-audit/enabled";
 import { randomUUID } from "node:crypto";
 import { appendInferenceCallToWormEffect, appendInferenceResultToWormEffect } from "clawql-audit";
 import { Effect } from "effect";
@@ -39,12 +40,6 @@ function resolveBillableModelId(request: InferenceRequest, response?: InferenceR
   return resolveRequestModelId(request);
 }
 
-function wormAppendRequired(env: NodeJS.ProcessEnv): boolean {
-  if (env.CLAWQL_TIER?.trim().toLowerCase() === "regulated") return true;
-  const raw = env.CLAWQL_WORM_REQUIRED?.trim().toLowerCase();
-  return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
-}
-
 function appendInferenceCallWorm(
   request: InferenceRequest,
   modelId: string,
@@ -70,7 +65,7 @@ function appendInferenceCallWorm(
     Effect.asVoid
   );
   // Audit 6.05: gated — refuse when required; best-effort otherwise.
-  if (wormAppendRequired(env)) return write;
+  if (isWormRequired(env)) return write;
   return write.pipe(Effect.catch(() => Effect.void));
 }
 
@@ -108,7 +103,7 @@ export function appendInferenceResultWorm(
     Effect.mapError((err) => new Error(err.reason || "inference WORM result append failed")),
     Effect.asVoid
   );
-  if (wormAppendRequired(env)) return write;
+  if (isWormRequired(env)) return write;
   return write.pipe(Effect.catch(() => Effect.void));
 }
 

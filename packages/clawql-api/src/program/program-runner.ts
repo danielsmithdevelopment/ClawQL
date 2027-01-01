@@ -121,6 +121,10 @@ export type ExecuteProgramInput = {
   readonly source: string;
   readonly timeoutMs?: number;
   readonly sessionId?: string;
+  /** Read from the request when the program started. */
+  readonly orgId?: string;
+  /** The person on that same request, read before the first wait. */
+  readonly actor?: string;
 };
 
 export type ProgramCallRecord = {
@@ -201,6 +205,10 @@ export type ProgramPlanRunInput<E> = {
   readonly timeoutMs: number;
   readonly maxOutputBytes: number;
   readonly sessionId?: string;
+  /** The company of the request that started or resumed the program, read when it did. */
+  readonly orgId?: string;
+  /** The person on that same request, read before the first wait. */
+  readonly actor?: string;
   /** Start of the attempt for `elapsedMs` (defaults to when the plan starts running). */
   readonly startedAtMs?: number;
   /** Replaces the v0 honesty line in diagnostics. */
@@ -424,6 +432,8 @@ export function runProgramEffect(
         timeoutMs: yield* resolveProgramTimeoutMsEffect(input.timeoutMs, caps),
         maxOutputBytes: caps.maxOutputBytes,
         sessionId: input.sessionId,
+        orgId: input.orgId,
+        actor: input.actor,
         startedAtMs: started,
         env,
       },
@@ -447,7 +457,19 @@ export function runProgramPlanEffect<E = never>(
     const honesty = input.honesty ?? HONESTY;
     const env = input.env ?? process.env;
 
-    yield* appendProcessWormGatedEffect({
+    const auditProgram = (
+      entry: Parameters<typeof appendProcessWormGatedEffect>[0]
+    ): ReturnType<typeof appendProcessWormGatedEffect> =>
+      appendProcessWormGatedEffect({
+        ...entry,
+        metadata: {
+          ...entry.metadata,
+          ...(input.orgId ? { orgId: input.orgId } : {}),
+          ...(input.actor ? { actor: input.actor } : {}),
+        },
+      });
+
+    yield* auditProgram({
       type: "TOOL_CALL_ATTEMPT",
       timestamp: new Date().toISOString(),
       sessionId: input.sessionId ?? "",
@@ -469,7 +491,7 @@ export function runProgramPlanEffect<E = never>(
     ): Effect.Effect<ProgramCallOutcome, Error> =>
       Effect.gen(function* () {
         if (call.tool === "sleep") {
-          yield* appendProcessWormGatedEffect({
+          yield* auditProgram({
             type: "TOOL_CALL_ATTEMPT",
             timestamp: new Date().toISOString(),
             sessionId: input.sessionId ?? "",
@@ -492,7 +514,7 @@ export function runProgramPlanEffect<E = never>(
             status: "slept",
             resultPreview: previewText(JSON.stringify(value)),
           };
-          yield* appendProcessWormGatedEffect({
+          yield* auditProgram({
             type: "TOOL_CALL_RESULT",
             timestamp: new Date().toISOString(),
             sessionId: input.sessionId ?? "",
@@ -509,7 +531,7 @@ export function runProgramPlanEffect<E = never>(
         }
 
         if (call.tool === "await_approval") {
-          yield* appendProcessWormGatedEffect({
+          yield* auditProgram({
             type: "TOOL_CALL_ATTEMPT",
             timestamp: new Date().toISOString(),
             sessionId: input.sessionId ?? "",
@@ -583,7 +605,7 @@ export function runProgramPlanEffect<E = never>(
               : {}),
             resultPreview: previewText(JSON.stringify(value)),
           };
-          yield* appendProcessWormGatedEffect({
+          yield* auditProgram({
             type: "TOOL_CALL_RESULT",
             timestamp: new Date().toISOString(),
             sessionId: input.sessionId ?? "",
@@ -600,7 +622,7 @@ export function runProgramPlanEffect<E = never>(
         }
 
         if (call.tool === "model_call") {
-          yield* appendProcessWormGatedEffect({
+          yield* auditProgram({
             type: "TOOL_CALL_ATTEMPT",
             timestamp: new Date().toISOString(),
             sessionId: input.sessionId ?? "",
@@ -661,7 +683,7 @@ export function runProgramPlanEffect<E = never>(
             ...(err !== undefined ? { error: err } : {}),
             resultPreview: previewText(JSON.stringify(value)),
           };
-          yield* appendProcessWormGatedEffect({
+          yield* auditProgram({
             type: "TOOL_CALL_RESULT",
             timestamp: new Date().toISOString(),
             sessionId: input.sessionId ?? "",
@@ -678,7 +700,7 @@ export function runProgramPlanEffect<E = never>(
         }
 
         if (call.tool === "search") {
-          yield* appendProcessWormGatedEffect({
+          yield* auditProgram({
             type: "TOOL_CALL_ATTEMPT",
             timestamp: new Date().toISOString(),
             sessionId: input.sessionId ?? "",
@@ -715,7 +737,7 @@ export function runProgramPlanEffect<E = never>(
             status: look.status,
             resultPreview: previewText(out.formattedText),
           };
-          yield* appendProcessWormGatedEffect({
+          yield* auditProgram({
             type: "TOOL_CALL_RESULT",
             timestamp: new Date().toISOString(),
             sessionId: input.sessionId ?? "",
@@ -772,7 +794,7 @@ export function runProgramPlanEffect<E = never>(
             error: `Write rejected in program mode (risk policy: ${policyLabel})`,
             status: "program_write_rejected",
           };
-          yield* appendProcessWormGatedEffect({
+          yield* auditProgram({
             type: "TOOL_CALL_RESULT",
             timestamp: new Date().toISOString(),
             sessionId: input.sessionId ?? "",
@@ -800,7 +822,7 @@ export function runProgramPlanEffect<E = never>(
           };
         }
 
-        yield* appendProcessWormGatedEffect({
+        yield* auditProgram({
           type: "TOOL_CALL_ATTEMPT",
           timestamp: new Date().toISOString(),
           sessionId: input.sessionId ?? "",
@@ -851,7 +873,7 @@ export function runProgramPlanEffect<E = never>(
           status: look.status,
           resultPreview: previewText(text),
         };
-        yield* appendProcessWormGatedEffect({
+        yield* auditProgram({
           type: "TOOL_CALL_RESULT",
           timestamp: new Date().toISOString(),
           sessionId: input.sessionId ?? "",
@@ -980,7 +1002,7 @@ export function runProgramPlanEffect<E = never>(
     const result =
       proposals.length > 0 ? { ...(readResult as Record<string, unknown>), proposals } : readResult;
 
-    yield* appendProcessWormGatedEffect({
+    yield* auditProgram({
       type: "TOOL_CALL_RESULT",
       timestamp: new Date().toISOString(),
       sessionId: input.sessionId ?? "",

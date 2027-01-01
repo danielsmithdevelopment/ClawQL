@@ -53,7 +53,7 @@ export function loadManagedHome(): Promise<ManagedHomeBundle> {
     };
   return Promise.all([
     fetchManagedReview().catch(
-      orElse("Review", { items: [], policies: [], source: "live" as const })
+      orElse("Review", { items: [], blocks: [], policies: [], source: "live" as const })
     ),
     fetchManagedUsage().catch(orElse("Usage", null)),
     fetchManagedAudit().catch(

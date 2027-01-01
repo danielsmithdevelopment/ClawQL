@@ -1,4 +1,6 @@
+import type { McpRequestContext } from "clawql-core";
 import { Context, Effect, Layer } from "effect";
+import type { PendingRequester } from "./pending/pending-execution-types.js";
 import type { ExecuteInputDecoded } from "./schema/search-execute-schema.js";
 
 /** MCP `execute` pipeline input (from {@link ExecuteInputSchema}) plus host-only fields. */
@@ -17,6 +19,10 @@ export type ExecuteInput = ExecuteInputDecoded & {
    * Managed org / tenant from verified claims. Hosts inject; never from MCP args.
    */
   readonly tenantId?: string;
+  /** Who asks, from the verified session. Hosts inject; never from MCP args. */
+  readonly requester?: PendingRequester;
+  /** The verified context of the MCP request. Hosts inject; never from MCP args. */
+  readonly requestContext?: McpRequestContext;
 };
 
 export type ExecuteOutput = {

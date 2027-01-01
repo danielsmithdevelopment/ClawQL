@@ -23,7 +23,11 @@ function createMockPool(): pg.Pool {
     async query(sql: string, params: unknown[] = []) {
       const normalized = sql.replace(/\s+/g, " ").trim();
 
-      if (normalized === "BEGIN" || normalized === "COMMIT" || normalized === "ROLLBACK") {
+      if (/^(BEGIN\b|COMMIT$|ROLLBACK$|SAVEPOINT )/.test(normalized)) {
+        return { rows: [] };
+      }
+
+      if (/^SELECT (set_config|pg_advisory_xact_lock)\(/.test(normalized)) {
         return { rows: [] };
       }
 
@@ -83,6 +87,8 @@ function createMockPool(): pg.Pool {
 
       throw new Error(`Unhandled mock query: ${normalized}`);
     },
+    on() {},
+    off() {},
     release() {},
   };
 

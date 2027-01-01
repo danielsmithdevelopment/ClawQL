@@ -50,6 +50,32 @@ export type PendingExecutionRecord = {
    */
   readonly redriveClaimedAt: string | null;
   readonly redriveClaimedBy: string | null;
+  /** Who asked, from the verified session. Missing on calls that were held before this existed. */
+  readonly requester?: PendingRequester | null;
+  /** Set by "Deny and block": the same call from the same session is refused without a new item. */
+  readonly block?: PendingBlock | null;
+  /** When the agent was told how its request ended. After that, the same call is a new request. */
+  readonly reportedAt?: string | null;
+};
+
+export type PendingBlock = {
+  readonly at: string;
+  readonly by: string;
+  readonly liftedAt?: string;
+  readonly liftedBy?: string;
+};
+
+export type PendingRequester = {
+  /** Which calls count as the same session. See `agentSessionScope`. */
+  readonly scope: string;
+  readonly keyId?: string;
+  readonly sub?: string;
+  readonly ownerUserId?: string;
+  readonly sessionId?: string;
+  readonly tokenUse?: string;
+  readonly aiProvider?: string;
+  /** Permissions of the session when it asked. */
+  readonly permissions?: readonly string[];
 };
 
 /**
@@ -92,7 +118,51 @@ export type ParkExecuteResult = {
   readonly expiresAt: string;
 };
 
+/** What an agent hears when it repeats a call that a person has already denied. */
+export type DeniedExecuteResult = {
+  readonly ok: false;
+  readonly status: "declined" | "blocked";
+  readonly parked: false;
+  readonly denied: true;
+  readonly reason: string;
+  readonly operationId: string;
+  readonly executionId: string;
+  readonly argsHash: string;
+  readonly risk: OperationRisk;
+};
+
+export type HoldAnswer = ParkExecuteResult | DeniedExecuteResult;
+
 /** Downstream APIs that support idempotency should use this key (Stripe, etc.). */
 export function mandateIdempotencyKey(executionId: string): string {
   return `clawql-mandate:${executionId.trim()}`;
+}
+
+/** One change of a held call that only the first attempt can make. */
+export type ChangeOnceInput = {
+  readonly argsHash: string;
+  /** What the call must be at that moment. */
+  readonly from: {
+    readonly status: PendingExecutionStatus;
+    /** Compared with the store's clock. Left out when the expiry does not matter. */
+    readonly expired?: boolean;
+    /** The call must still block its session. */
+    readonly blocking?: true;
+  };
+  readonly patch: Partial<
+    Pick<
+      PendingExecutionRecord,
+      "approvedAt" | "completedAt" | "lastError" | "block" | "reportedAt"
+    >
+  > & { readonly status: PendingExecutionStatus };
+  /**
+   * Runs once this attempt has won, before the change is saved. If it rejects, nothing changes.
+   * Audit entries go here, so an attempt that is refused never writes one.
+   */
+  readonly beforeCommit?: () => Promise<void>;
+};
+
+/** A block holds until a person lifts it. */
+export function blocksSession(record: Pick<PendingExecutionRecord, "block">): boolean {
+  return Boolean(record.block && !record.block.liftedAt);
 }

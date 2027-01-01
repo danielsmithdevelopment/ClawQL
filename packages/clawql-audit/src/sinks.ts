@@ -24,6 +24,8 @@ export type MemoryWormEventLike = {
   correlationId?: string;
   wormRef?: string | null;
   detail?: Record<string, unknown>;
+  orgId?: string;
+  actor?: string;
 };
 
 function looksLikeVaultPath(value: string): boolean {
@@ -75,6 +77,8 @@ export type WebWormEventLike = {
   correlationId?: string;
   ok?: boolean;
   detail?: string;
+  orgId?: string;
+  actor?: string;
 };
 
 export type PaymentWormEventLike = {
@@ -84,6 +88,9 @@ export type PaymentWormEventLike = {
   summary: string;
   correlationId?: string;
   payload?: Record<string, unknown>;
+  /** The company the payment belongs to. */
+  orgId?: string;
+  actor?: string;
 };
 
 export type InferenceCallLike = {
@@ -133,11 +140,17 @@ export type InferenceAuditEntryLike = {
 export const wormInputFromAuthEvent = (event: AuthWormEvent): Effect.Effect<WORMAppendInput> =>
   Effect.sync(() => {
     const { type, timestamp, ...rest } = event;
+    const actor =
+      typeof rest.actor === "string" && rest.actor.trim()
+        ? rest.actor.trim()
+        : typeof rest.subjectId === "string" && rest.subjectId.trim()
+          ? rest.subjectId.trim()
+          : undefined;
     return {
       type: type as WORMEntryType,
       timestamp,
       sessionId: "",
-      metadata: { source: "auth", ...rest },
+      metadata: { source: "auth", ...rest, ...(actor ? { actor } : {}) },
     };
   });
 
@@ -168,6 +181,8 @@ export const wormInputFromMemoryEvent = (
         correlationId: event.correlationId,
         wormRef: event.wormRef ?? undefined,
         detail,
+        ...(event.orgId ? { orgId: event.orgId } : {}),
+        ...(event.actor ? { actor: event.actor } : {}),
       },
     } satisfies WORMAppendInput;
   });
@@ -187,6 +202,8 @@ export const wormInputFromWebEvent = (event: WebWormEventLike): Effect.Effect<WO
       correlationId: event.correlationId,
       ok: event.ok,
       detail: event.detail,
+      ...(event.orgId ? { orgId: event.orgId } : {}),
+      ...(event.actor ? { actor: event.actor } : {}),
     },
   }));
 
@@ -199,6 +216,8 @@ export const wormInputFromPaymentEvent = (
     sessionId: "",
     metadata: {
       source: "payments",
+      ...(entry.orgId ? { orgId: entry.orgId } : {}),
+      ...(entry.actor ? { actor: entry.actor } : {}),
       category: entry.category,
       summary: entry.summary,
       correlationId: entry.correlationId,
@@ -315,6 +334,8 @@ export const wormInputFromToolResult = (input: {
 export const wormInputFromPanguardDeny = (input: {
   toolName: string;
   reason?: string;
+  orgId?: string;
+  actor?: string;
 }): Effect.Effect<WORMAppendInput> =>
   Effect.sync(() => ({
     type: "PANGUARD_DENY",
@@ -324,11 +345,15 @@ export const wormInputFromPanguardDeny = (input: {
       source: "panguard",
       toolName: input.toolName,
       reason: input.reason ?? `Panguard policy blocked tool: ${input.toolName}`,
+      ...(input.orgId ? { orgId: input.orgId } : {}),
+      ...(input.actor ? { actor: input.actor } : {}),
     },
   }));
 
 export const wormInputFromPanguardAllow = (input: {
   toolName: string;
+  orgId?: string;
+  actor?: string;
 }): Effect.Effect<WORMAppendInput> =>
   Effect.sync(() => ({
     type: "PANGUARD_ALLOW",
@@ -337,6 +362,8 @@ export const wormInputFromPanguardAllow = (input: {
     metadata: {
       source: "panguard",
       toolName: input.toolName,
+      ...(input.orgId ? { orgId: input.orgId } : {}),
+      ...(input.actor ? { actor: input.actor } : {}),
     },
   }));
 

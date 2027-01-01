@@ -16,6 +16,8 @@ import { SignJWT, jwtVerify, type JWTPayload } from "jose";
 import {
   emitAuthEventEffect,
   noopAuthEventSink,
+  reportGenuineTokenEffect,
+  reportIfExpiredJwtEffect,
   type AuthEventSink,
 } from "../audit/auth-events.js";
 import type { AtrClaims } from "../gateway.js";
@@ -261,6 +263,7 @@ export type McpDeviceAuthorizationPending = {
 export class McpOAuthError extends Data.TaggedError("McpOAuthError")<{
   readonly error: string;
   readonly description?: string;
+  readonly cause?: unknown;
 }> {
   override get message(): string {
     return this.description ? `${this.error}: ${this.description}` : this.error;
@@ -1016,6 +1019,7 @@ export class MCPOAuthServer {
       if (!this.grantKeyStore || !virtualKeyId?.startsWith("mgr_")) return;
       const grant = yield* this.grantKeyStore.get(virtualKeyId);
       if (!grant || grant.revokedAtMs != null) {
+        yield* reportGenuineTokenEffect;
         yield* emitAuthEventEffect(this.eventSink, {
           type: "MCP_TOKEN_VALIDATION_FAILED",
           reason: "grant_revoked",
@@ -1067,8 +1071,10 @@ export class MCPOAuthServer {
           new McpOAuthError({
             error: "invalid_token",
             description: cause instanceof Error ? cause.message : "verify_failed",
+            cause,
           }),
       }).pipe(
+        Effect.tapError((err) => reportIfExpiredJwtEffect(err.cause)),
         Effect.tapError((err) =>
           emitAuthEventEffect(this.eventSink, {
             type: "MCP_TOKEN_VALIDATION_FAILED",
@@ -1081,6 +1087,7 @@ export class MCPOAuthServer {
       const accessHash = hashMcpAccessToken(bearerToken);
       const indexed = yield* this.accessTokenStore.get(accessHash);
       if (indexed?.revokedAtMs != null) {
+        yield* reportGenuineTokenEffect;
         yield* emitAuthEventEffect(this.eventSink, {
           type: "MCP_TOKEN_VALIDATION_FAILED",
           reason: "token_revoked",

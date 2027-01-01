@@ -1,4 +1,7 @@
-import { describe, expect, it, beforeEach } from "vitest";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { Effect } from "effect";
 import { attachChatgptExtensions, chatgptExtensionsDiscoverFragment } from "./attach.js";
@@ -45,11 +48,7 @@ import {
   mentionsSearchMeta,
   openFileToolMeta,
 } from "./meta.js";
-import {
-  resetSettingsStoreForTests,
-  settingsReadPayload,
-  updateUserSettings,
-} from "./settings-store.js";
+import { readUserSettings, settingsReadPayload, updateUserSettings } from "./settings-store.js";
 import { UI_RESOURCE_URIS, readUiResource } from "./ui-resources.js";
 
 describe("config", () => {
@@ -107,10 +106,21 @@ describe("meta conformance", () => {
 });
 
 describe("settings", () => {
-  beforeEach(() => resetSettingsStoreForTests());
+  const ana = { orgId: "org-a", personId: "ana" };
+  let home: string;
 
-  it("read returns a value for every schema property", () => {
-    const payload = settingsReadPayload("u1");
+  beforeEach(async () => {
+    home = await mkdtemp(join(tmpdir(), "chatgpt-settings-"));
+    vi.stubEnv("CLAWQL_HOME", home);
+    vi.stubEnv("CLAWQL_STATE_DATABASE_URL", "");
+  });
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await rm(home, { recursive: true, force: true });
+  });
+
+  it("read returns a value for every schema property", async () => {
+    const payload = await settingsReadPayload(ana);
     const props = Object.keys(
       (payload.schema as { properties: Record<string, unknown> }).properties
     );
@@ -119,10 +129,43 @@ describe("settings", () => {
     }
   });
 
-  it("update accepts only changed values", () => {
-    const next = updateUserSettings("u1", { evidenceDetail: "full" });
-    expect(next.evidenceDetail).toBe("full");
-    expect(next.showRedactedPlaceholders).toBe(true);
+  it("saves only changed values, for one person in one company", async () => {
+    await updateUserSettings(ana, { evidenceDetail: "full" });
+    const next = await updateUserSettings(ana, { approvalTimeoutMinutes: 20 });
+    expect(next).toEqual({
+      evidenceDetail: "full",
+      approvalTimeoutMinutes: 20,
+      showRedactedPlaceholders: true,
+    });
+
+    // Read from the file, as another process does.
+    const file = join(home, "orgs/org-a/Dashboard/chatgpt-settings.json");
+    expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ ana: next });
+    expect((await readUserSettings({ orgId: "org-a", personId: "bo" })).evidenceDetail).toBe(
+      "summary"
+    );
+    expect((await readUserSettings({ orgId: "org-b", personId: "ana" })).evidenceDetail).toBe(
+      "summary"
+    );
+  });
+
+  it("keeps both changes when two are made at once", async () => {
+    await Promise.all([
+      updateUserSettings(ana, { evidenceDetail: "full" }),
+      updateUserSettings(ana, { showRedactedPlaceholders: false }),
+    ]);
+    expect(await readUserSettings(ana)).toMatchObject({
+      evidenceDetail: "full",
+      showRedactedPlaceholders: false,
+    });
+  });
+
+  it("treats a person id as plain text", async () => {
+    const odd = { orgId: "org-a", personId: "__proto__" };
+    await updateUserSettings(odd, { evidenceDetail: "full" });
+    expect((await readUserSettings(odd)).evidenceDetail).toBe("full");
+    expect((await readUserSettings(ana)).evidenceDetail).toBe("summary");
+    await expect(readUserSettings({ orgId: "../x", personId: "ana" })).rejects.toThrow();
   });
 });
 

@@ -9,9 +9,9 @@ import { safeSourceFetch, type SafeSourceFetchInit } from "clawql-core";
 import baseFetch from "node-fetch";
 import { isHostedGatewayMode } from "../config/hosted-gateway-mode.js";
 import type { RequestInit as FetchRequestInit, Response } from "node-fetch";
+import { operationAuthHeaders } from "../auth/operation-auth.js";
 import {
   connectionCredentialRefusal,
-  mergedAuthHeadersEffect,
   reportConnectionUpstreamStatus,
 } from "../auth/auth-headers.js";
 import { isAwsSpecLabelEffect } from "../auth/aws-auth.js";
@@ -208,9 +208,12 @@ async function executeRestOperationImpl(
   openapi: OpenAPIDoc,
   options?: ExecuteRestOptions
 ): Promise<{ ok: true; data: unknown } | { ok: false; error: string }> {
-  const refusal = connectionCredentialRefusal(op.specLabel);
-  if (refusal) return { ok: false, error: refusal };
-
+  // An added source's name says nothing about which provider it is.
+  const providerLabel = op.customSource ? undefined : op.specLabel;
+  if (!op.customSource) {
+    const refusal = connectionCredentialRefusal(op.specLabel);
+    if (refusal) return { ok: false, error: refusal };
+  }
   let baseUrl: string;
   try {
     baseUrl = resolveApiBaseUrlForOperation(openapi, op);
@@ -234,7 +237,11 @@ async function executeRestOperationImpl(
     if (p?.location !== "query") continue;
     url.searchParams.append(k, String(v));
   }
-  Effect.runSync(normalizeAwsExecuteUrlEffect(url, pathTemplate, op.specLabel));
+  if (!op.customSource) {
+    Effect.runSync(normalizeAwsExecuteUrlEffect(url, pathTemplate, op.specLabel));
+  }
+  const auth = operationAuthHeaders(op, baseUrl);
+  if (!auth.ok) return { ok: false, error: auth.reason };
 
   const method = op.method.toUpperCase();
   const wantsBinary =
@@ -244,11 +251,13 @@ async function executeRestOperationImpl(
     op.requestBodyContentType === "application/x-www-form-urlencoded";
   const isTikaVersionGet =
     method === "GET" &&
-    op.specLabel === "tika" &&
+    providerLabel === "tika" &&
     (op.path === "/version" || op.flatPath === "/version");
   const isTikaPutParse =
-    op.specLabel === "tika" && method === "PUT" && (op.path === "/tika" || op.flatPath === "/tika");
-  const isNextcloudPropfind = method === "PROPFIND" && op.specLabel === "nextcloud";
+    providerLabel === "tika" &&
+    method === "PUT" &&
+    (op.path === "/tika" || op.flatPath === "/tika");
+  const isNextcloudPropfind = method === "PROPFIND" && providerLabel === "nextcloud";
   const headers: Record<string, string> = {
     Accept: isTikaVersionGet
       ? "text/plain"
@@ -259,7 +268,7 @@ async function executeRestOperationImpl(
           : wantsBinary
             ? "*/*"
             : "application/json",
-    ...Effect.runSync(mergedAuthHeadersEffect(op.specLabel)),
+    ...auth.headers,
   };
   const idempotencyKey = options?.idempotencyKey?.trim();
   if (idempotencyKey) {
@@ -323,28 +332,27 @@ async function executeRestOperationImpl(
   }
 
   try {
-    const awsSigned = await Effect.runPromise(
-      maybeSignAwsRequestEffect(
-        url,
-        pathTemplate,
-        {
-          method,
-          headers,
-          body:
-            init.body === undefined
-              ? undefined
-              : typeof init.body === "string"
+    const signAws = maybeSignAwsRequestEffect(
+      url,
+      pathTemplate,
+      {
+        method,
+        headers,
+        body:
+          init.body === undefined
+            ? undefined
+            : typeof init.body === "string"
+              ? init.body
+              : Buffer.isBuffer(init.body)
                 ? init.body
-                : Buffer.isBuffer(init.body)
-                  ? init.body
-                  : init.body instanceof Uint8Array
-                    ? Buffer.from(init.body)
-                    : undefined,
-        },
-        openapi,
-        op.specLabel
-      )
+                : init.body instanceof Uint8Array
+                  ? Buffer.from(init.body)
+                  : undefined,
+      },
+      openapi,
+      op.specLabel
     );
+    const awsSigned = op.customSource ? undefined : await Effect.runPromise(signAws);
     if (awsSigned) {
       Object.assign(headers, awsSigned.headers);
       init.headers = headers;
@@ -352,8 +360,11 @@ async function executeRestOperationImpl(
         init.body = awsSigned.body as never;
       }
     } else if (
-      Effect.runSync(isAwsSpecLabelEffect(op.specLabel ?? "")) ||
-      Effect.runSync(isAwsSpecLabelEffect(process.env.CLAWQL_PROVIDER?.trim().toLowerCase() ?? ""))
+      !op.customSource &&
+      (Effect.runSync(isAwsSpecLabelEffect(op.specLabel ?? "")) ||
+        Effect.runSync(
+          isAwsSpecLabelEffect(process.env.CLAWQL_PROVIDER?.trim().toLowerCase() ?? "")
+        ))
     ) {
       return {
         ok: false,
@@ -446,8 +457,8 @@ async function executeRestOperationImpl(
     if (res.status >= 300 && res.status < 400) {
       return { ok: false, error: `REST HTTP ${res.status}: redirect limit exceeded` };
     }
-    if (url.origin === requestOrigin) {
-      await reportConnectionUpstreamStatus(op.specLabel, res.status);
+    if (url.origin === requestOrigin && providerLabel) {
+      await reportConnectionUpstreamStatus(providerLabel, res.status);
     }
     // Optional chaining: unit-test fetch stubs often omit Headers.
     const contentType = res.headers?.get?.("content-type") ?? "";

@@ -1,6 +1,6 @@
 import { isBudgetExceeded } from "./budget-check.js";
 import { checkRateLimit } from "./rate-limit.js";
-import { findKeyBySecret, loadVirtualKeyStore } from "./store.js";
+import { findKeyBySecret, isRevokedSecret, loadVirtualKeyStoreForCheck } from "./store.js";
 import type { KeyValidationResult } from "./types.js";
 
 export type AuthHeaderSource = Record<string, string | string[] | undefined>;
@@ -33,7 +33,7 @@ export async function validateVirtualKey(
     };
   }
 
-  const store = await loadVirtualKeyStore(env);
+  const store = await loadVirtualKeyStoreForCheck(env);
   const key = findKeyBySecret(store, secret);
   if (!key) {
     return {
@@ -41,6 +41,7 @@ export async function validateVirtualKey(
       status: 401,
       message: "Invalid or missing API key",
       type: "authentication_error",
+      revoked: isRevokedSecret(store, secret),
     };
   }
 

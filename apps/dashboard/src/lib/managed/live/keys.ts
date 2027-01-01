@@ -44,6 +44,15 @@ const CONSOLE_KEY_SCOPES: ReadonlySet<string> = new Set([
   "events",
 ]);
 
+/** Permissions in a key request that the console cannot give. */
+export function refusedKeyPermissions(scope: readonly string[] | undefined): string[] {
+  return (scope ?? []).filter((permission) => !CONSOLE_KEY_SCOPES.has(permission));
+}
+
+export function refusedKeyPermissionsMessage(refused: readonly string[]): string {
+  return `The console cannot give a key this permission: ${refused.join(", ")}. Choose from ${[...CONSOLE_KEY_SCOPES].join(", ")}.`;
+}
+
 function scopeLabel(scope: readonly string[]): string {
   if (scope.length === 0) return "Nothing selected";
   const labels = scope.map((s) => {
@@ -120,10 +129,11 @@ export const issueManagedKeyEffect = (input: {
         reason: "Key issue disabled while CLAWQL_MANAGED_DATA_SOURCE=fixture",
       });
     }
-    if (input.scope?.some((scope) => !CONSOLE_KEY_SCOPES.has(scope))) {
+    const refused = refusedKeyPermissions(input.scope);
+    if (refused.length > 0) {
       return yield* Effect.fail({
         _tag: "ManagedKeysError" as const,
-        reason: "Unknown key permission",
+        reason: refusedKeyPermissionsMessage(refused),
       });
     }
     const orgId = (input.orgId ?? managedOrgId(env) ?? "").trim();

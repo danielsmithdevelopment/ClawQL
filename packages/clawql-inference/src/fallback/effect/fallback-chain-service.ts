@@ -1,3 +1,4 @@
+import { isWormRequired } from "clawql-audit/enabled";
 import { appendInferenceCallToWormEffect, appendInferenceResultToWormEffect } from "clawql-audit";
 import { Context, Effect, Result, Layer } from "effect";
 import type { InferenceRequest, InferenceResponse } from "../../gateway.js";
@@ -7,12 +8,6 @@ import { resolveFallbackChain } from "../resolve.js";
 import type { FallbackConfig } from "../types.js";
 import { FallbackExhaustedError } from "./fallback-errors.js";
 import { InferenceGatewayService } from "./inference-gateway-service.js";
-
-function wormAppendRequired(env: NodeJS.ProcessEnv): boolean {
-  if (env.CLAWQL_TIER?.trim().toLowerCase() === "regulated") return true;
-  const raw = env.CLAWQL_WORM_REQUIRED?.trim().toLowerCase();
-  return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
-}
 
 /** X6: record the hop attempt before the provider call leaves the machine. */
 function appendHopCallWorm(
@@ -29,6 +24,8 @@ function appendHopCallWorm(
     tier: request.routing?.tier,
     team: request.team,
     tenantId: request.tenantId,
+    orgId: request.orgId,
+    actor: request.userId,
     virtualKeyId: request.virtualKeyId,
     messageCount: request.messages.length,
     cacheIntent: request.cacheIntent,
@@ -36,7 +33,7 @@ function appendHopCallWorm(
     Effect.mapError((err) => new Error(err.reason || "fallback hop WORM call failed")),
     Effect.asVoid
   );
-  if (wormAppendRequired(env)) return write;
+  if (isWormRequired(env)) return write;
   return write.pipe(Effect.catch(() => Effect.void));
 }
 
@@ -53,6 +50,8 @@ function appendHopResultWorm(
     modelId,
     provider,
     tier: request.routing?.tier,
+    orgId: request.orgId,
+    actor: request.userId,
     virtualKeyId: request.virtualKeyId,
     ok,
     latencyMs: 0,
@@ -61,7 +60,7 @@ function appendHopResultWorm(
     Effect.mapError((err) => new Error(err.reason || "fallback hop WORM result failed")),
     Effect.asVoid
   );
-  if (wormAppendRequired(env)) return write;
+  if (isWormRequired(env)) return write;
   return write.pipe(Effect.catch(() => Effect.void));
 }
 

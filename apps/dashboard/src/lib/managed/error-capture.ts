@@ -270,11 +270,8 @@ export async function maybeInitDashboardOtelTracing(
     });
     provider.register();
 
-    const shutdown = (): void => {
-      void provider.shutdown().catch(() => {});
-    };
-    process.once("SIGTERM", shutdown);
-    process.once("SIGINT", shutdown);
+    const { onProcessStopOrSignal } = await import(/* webpackIgnore: true */ "clawql-core");
+    onProcessStopOrSignal("flush", "trace export", () => provider.shutdown());
 
     console.error(
       JSON.stringify({

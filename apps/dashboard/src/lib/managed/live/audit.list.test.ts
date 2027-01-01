@@ -74,6 +74,42 @@ describe("listManagedAuditEffect chain status", () => {
     expect(result.chain.entries).toBeGreaterThan(0);
   });
 
+  it("lists every other entry and only the newest tool calls, and checks all of them", async () => {
+    const home = mkdtempSync(join(tmpdir(), "clawql-audit-list-tools-"));
+    const env = {
+      CLAWQL_HOME: home,
+      CLAWQL_MANAGED_DATA_SOURCE: "live",
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+    };
+    const orgId = "org_busy";
+    const actions = ["settings.update", "tool.call", "tool.refused", "tool.held", "tool.call"];
+    for (const [i, action] of actions.entries()) {
+      await Effect.runPromise(
+        appendManagedAuditChainEntryEffect({
+          env,
+          entry: {
+            id: `aud_${i}`,
+            orgId,
+            time: "12:00:00",
+            actor: "dana",
+            action: action as "tool.call",
+            outcome: "x",
+            tone: "ok",
+          },
+        })
+      );
+    }
+    const list = (maxToolEntries?: number) =>
+      Effect.runPromise(listManagedAuditEffect({ orgId, env, maxToolEntries }));
+    const page = await list(2);
+    expect(page.entries.map((entry) => entry.id)).toEqual(["aud_4", "aud_3", "aud_0"]);
+    expect(page).toMatchObject({
+      olderToolEntries: 2,
+      chain: { status: "verified", entries: 5 },
+    });
+    expect(await list()).toMatchObject({ olderToolEntries: 0, entries: { length: 5 } });
+  });
+
   it("marks fixture fallback as unverified (no static green chain)", async () => {
     const home = mkdtempSync(join(tmpdir(), "clawql-audit-list-fixture-"));
     const env = {

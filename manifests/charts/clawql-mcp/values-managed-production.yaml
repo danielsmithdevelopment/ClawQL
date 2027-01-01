@@ -4,6 +4,7 @@
 # Do not use this file to deploy; T30b owns the deploy workflow.
 # State still lives in files, and running turns are held in memory.
 # Keep one console copy until T29b and T31. Two copies come with those tasks.
+terminationGracePeriodSeconds: 120
 dashboard:
   enabled: true
   allowSync: false

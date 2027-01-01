@@ -1,5 +1,8 @@
 /** Agent compensation + DAOS-aligned two-phase staging. */
 
+import { Effect } from "effect";
+import { isManagedHosting } from "../credits/config.js";
+
 function parseTruthy(value: string | undefined): boolean {
   if (value === undefined) return false;
   const n = value.trim().toLowerCase();
@@ -12,28 +15,20 @@ function parseFalsey(value: string | undefined): boolean {
   return n === "0" || n === "false" || n === "no" || n === "off";
 }
 
-function isManagedHosting(env: NodeJS.ProcessEnv): boolean {
-  return (
-    parseTruthy(env.CLAWQL_MANAGED_HOSTING) ||
-    parseTruthy(env.CLAWQL_HOSTED_MODE) ||
-    parseTruthy(env.CLAWQL_GATEWAY_MANAGED)
-  );
-}
-
 /**
  * Agent compensation deposit/cash-out. Default **off**.
  * Opt in on self-hosted: `CLAWQL_COMPENSATION_ENABLED=1`.
- * Always off on managed hosting (`CLAWQL_MANAGED_HOSTING=1`).
+ * Always off on managed hosting.
  */
 export function isCompensationEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  if (isManagedHosting(env)) return false;
+  if (Effect.runSync(isManagedHosting(env))) return false;
   if (parseFalsey(env.CLAWQL_COMPENSATION_ENABLED)) return false;
   return parseTruthy(env.CLAWQL_COMPENSATION_ENABLED);
 }
 
 export function assertCompensationEnabled(env: NodeJS.ProcessEnv = process.env): void {
   if (isCompensationEnabled(env)) return;
-  if (isManagedHosting(env)) {
+  if (Effect.runSync(isManagedHosting(env))) {
     throw new Error(
       "Agent compensation is not available on Ontologiql managed hosting. " +
         "Self-hosted operators with their own compliance framework may set CLAWQL_COMPENSATION_ENABLED=1."

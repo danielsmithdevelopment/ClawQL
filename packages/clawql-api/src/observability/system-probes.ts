@@ -12,7 +12,11 @@ import { connect as netConnect } from "node:net";
 import { join } from "node:path";
 import { Effect } from "effect";
 
+import { isWormEnabled } from "clawql-audit/enabled";
+import { loadClawqlAuditEffect } from "../audit/clawql-audit-lazy.js";
 import {
+  setAuditUploadMetrics,
+  setWormAppendFailuresMetric,
   setBackupAgeMetric,
   setDependencyHealthMetric,
   setDiskSpaceMetric,
@@ -296,6 +300,23 @@ export function resolveBackupStatusPath(env: NodeJS.ProcessEnv = process.env): s
   return join(home, "Ops", "last-backup-status.json");
 }
 
+/** Entries the WORM trail lost, and how far its remote copy is behind. Keeps the last values if it cannot be read. */
+export const collectAuditUploadMetricsEffect = (
+  env: NodeJS.ProcessEnv = process.env
+): Effect.Effect<void> =>
+  Effect.gen(function* () {
+    if (!isWormEnabled(env)) return;
+    const audit = yield* loadClawqlAuditEffect();
+    setWormAppendFailuresMetric(audit.getProcessWormAppendFailureCount());
+    const status = yield* audit.processWormUploadStatusEffect();
+    if (!status) return;
+    const oldestAt = status.oldestAt ? Date.parse(status.oldestAt) : Date.now();
+    setAuditUploadMetrics({
+      waiting: status.waiting,
+      oldestSeconds: (Date.now() - oldestAt) / 1000,
+    });
+  }).pipe(Effect.timeoutOption("2 seconds"), Effect.ignore);
+
 export function refreshOperationalMetricsFromEnvEffect(
   env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<void> {
@@ -322,6 +343,7 @@ export function refreshOperationalMetricsFromEnvEffect(
       collectTlsCertExpiryMetricsEffect(certTargets),
       collectBackupAgeMetricsEffect({ statusPath: backupStatusPath }).pipe(Effect.asVoid),
       collectDependencyHealthMetricsEffect({ env }),
+      collectAuditUploadMetricsEffect(env),
     ],
     { concurrency: 4 }
   ).pipe(Effect.asVoid);

@@ -1,14 +1,17 @@
 import { Effect } from "effect";
 import {
   accumulateNativeToolReadAfterSuccess,
+  auditToolCall,
   gateNativeToolBeforeInvoke,
   markPendingCompleted,
   NATIVE_TOOL_GOVERNANCE_MODULE_ID,
+  recordBeforeHandler,
   scrubTextWithEnvSecretsSync,
   scrubUnknownWithEnvSecretsSync,
+  setToolCallRefusalReason,
 } from "clawql-api";
+import { stateDatabaseUrl } from "clawql-core";
 import { runMcpProxyBeforeCallTool } from "../composition/clawql-api-adapters.js";
-import { processWormEnabledFromEnv } from "../composition/worm-enabled.js";
 import { recordMcpToolCallAudit, type McpToolAuditOutcome } from "./mcp-tool-audit.js";
 import { wrapMcpToolHandler } from "../observability/otel-tracing.js";
 import {
@@ -28,9 +31,6 @@ export {
   extractRecallIfcLabelsFromToolResult,
   NOTE_READ_IFC_LABEL_TOOLS,
 } from "./extract-recall-ifc-labels.js";
-
-/** Meta tools — ring buffer only; skip durable WORM to avoid noise/recursion. */
-export const WORM_AUDIT_SKIP_TOOLS = new Set(["audit", "cache"]);
 
 /** CI / audits: prove wrap imports the native governance choke point. */
 export const MCP_TOOL_WRAP_GOVERNANCE_ID = NATIVE_TOOL_GOVERNANCE_MODULE_ID;
@@ -106,11 +106,6 @@ function emitPanguardDenyTelemetryEffect(toolName: string, reason: string): Effe
   }).pipe(Effect.catch(() => Effect.void));
 }
 
-function argKeysFromToolArgs(args: unknown): string[] {
-  if (!args || typeof args !== "object" || Array.isArray(args)) return [];
-  return Object.keys(args as Record<string, unknown>);
-}
-
 function resultLooksError(result: unknown): boolean {
   return Boolean(result && typeof result === "object" && (result as { isError?: unknown }).isError);
 }
@@ -141,60 +136,6 @@ async function auditWrappedTool(
   await recordMcpToolCallAudit({ toolName, args, outcome, result, errorMessage });
 }
 
-function appendMcpToolAttemptEffect(toolName: string, args: unknown): Effect.Effect<void> {
-  if (
-    !processWormEnabledFromEnv() ||
-    WORM_AUDIT_SKIP_TOOLS.has(toolName) ||
-    toolName === "execute"
-  ) {
-    return Effect.void;
-  }
-  return Effect.gen(function* () {
-    const audit = yield* Effect.promise(() => import("clawql-audit"));
-    const input = yield* audit.wormInputFromToolAttempt({
-      toolName,
-      argKeys: argKeysFromToolArgs(args),
-      source: "mcp",
-    });
-    yield* audit.appendProcessWormEffect(input);
-  }).pipe(Effect.catch(() => Effect.void));
-}
-
-function appendMcpToolResultEffect(
-  toolName: string,
-  ok: boolean,
-  detail?: string
-): Effect.Effect<void> {
-  // The execute service records its own attempts and results.
-  if (toolName === "execute") return Effect.void;
-  return appendToolResultRecordEffect(toolName, ok, detail);
-}
-
-/** A call refused before its handler ran. No handler exists to record it, `execute` included. */
-function appendRefusedToolCallEffect(toolName: string, reason: string): Effect.Effect<void> {
-  return appendToolResultRecordEffect(toolName, false, reason);
-}
-
-function appendToolResultRecordEffect(
-  toolName: string,
-  ok: boolean,
-  detail?: string
-): Effect.Effect<void> {
-  if (!processWormEnabledFromEnv() || WORM_AUDIT_SKIP_TOOLS.has(toolName)) {
-    return Effect.void;
-  }
-  return Effect.gen(function* () {
-    const audit = yield* Effect.promise(() => import("clawql-audit"));
-    const input = yield* audit.wormInputFromToolResult({
-      toolName,
-      ok,
-      detail,
-      source: "mcp",
-    });
-    yield* audit.appendProcessWormEffect(input);
-  }).pipe(Effect.catch(() => Effect.void));
-}
-
 type PaymentToolResultErr = {
   toToolResult: () => unknown;
 };
@@ -209,7 +150,7 @@ function looksLikePaymentToolResultError(err: unknown): err is PaymentToolResult
 
 /**
  * Wrap MCP tool handlers with mcp-proxy pipeline hooks (Panguard, x402, …),
- * durable WORM audit (unless CLAWQL_WORM_ENABLED=0), ephemeral ring audit, and OTEL spans.
+ * the durable record of the call, ephemeral ring audit, and OTEL spans.
  *
  * Heavy packages (payments, observability, audit append) load only on the paths that need them
  * so equal-arm / Core-only compositions keep a smaller cold RSS (§11.1).
@@ -218,28 +159,27 @@ export function wrapRegisteredMcpToolHandler<TArgs extends unknown[], TResult>(
   toolName: string,
   handler: (...args: TArgs) => Promise<TResult>
 ): (...args: TArgs) => Promise<TResult> {
-  return wrapMcpToolHandler(toolName, async (...args: TArgs): Promise<TResult> => {
-    await Effect.runPromise(appendMcpToolAttemptEffect(toolName, args[0]));
-
+  const handle = async (...args: TArgs): Promise<TResult> => {
     const mcpCtxStart = getMcpRequestContext();
     const { sessionBlocksOutboundTools, toolMaySendDataOut, LOCAL_ONLY_OUTBOUND_ERROR } =
       await import("./local-only-outbound.js");
     if (toolMaySendDataOut(toolName) && (await sessionBlocksOutboundTools())) {
-      await Effect.runPromise(appendRefusedToolCallEffect(toolName, LOCAL_ONLY_OUTBOUND_ERROR));
-      return {
+      const result = {
         content: [{ type: "text" as const, text: LOCAL_ONLY_OUTBOUND_ERROR }],
         isError: true,
       } as TResult;
+      await auditWrappedTool(toolName, args[0], "blocked", result, LOCAL_ONLY_OUTBOUND_ERROR);
+      return result;
     }
     const scopeDecision = decideAtrToolScope(toolName, mcpCtxStart?.atrScopeTokens);
     if (!scopeDecision.allow) {
       const reason = scrubTextWithEnvSecretsSync(scopeDecision.reason);
-      await Effect.runPromise(appendRefusedToolCallEffect(toolName, reason));
-      await auditWrappedTool(toolName, args[0], "blocked", undefined, reason);
-      return {
+      const result = {
         content: [{ type: "text" as const, text: reason }],
         isError: true,
       } as TResult;
+      await auditWrappedTool(toolName, args[0], "blocked", result, reason);
+      return result;
     }
 
     try {
@@ -253,7 +193,6 @@ export function wrapRegisteredMcpToolHandler<TArgs extends unknown[], TResult>(
       const errDetail = scrubDetail(
         clawqlPolicyBlockMessage(err) ?? (err instanceof Error ? err.message : String(err))
       )!;
-      await Effect.runPromise(appendRefusedToolCallEffect(toolName, errDetail));
 
       if (looksLikePaymentToolResultError(err)) {
         const [{ isMppMcpJsonRpcPaymentError }, { isX402McpPaymentError }] = await Promise.all([
@@ -261,11 +200,13 @@ export function wrapRegisteredMcpToolHandler<TArgs extends unknown[], TResult>(
           import("clawql-payments/x402"),
         ]);
         if (isMppMcpJsonRpcPaymentError(err)) {
+          setToolCallRefusalReason("Payment is required before this call can run");
           const result = scrubToolResult(err.toToolResult() as TResult);
           await auditWrappedTool(toolName, args[0], "payment_required", result);
           return result;
         }
         if (isX402McpPaymentError(err)) {
+          setToolCallRefusalReason("Payment is required before this call can run");
           const result = scrubToolResult(err.toToolResult() as TResult);
           await auditWrappedTool(toolName, args[0], "payment_required", result);
           return result;
@@ -312,25 +253,23 @@ export function wrapRegisteredMcpToolHandler<TArgs extends unknown[], TResult>(
       if (decision.blocked) {
         const nativeBlock = scrubToolResult(decision.errorResult);
         const detail = scrubDetailJsonSlice(nativeBlock);
-        await Effect.runPromise(appendRefusedToolCallEffect(toolName, detail));
         await auditWrappedTool(toolName, args[0], "blocked", nativeBlock as TResult, detail);
-        const { appendPolicyDenyAuditSafe } = await import("./policy-deny-audit.js");
-        await appendPolicyDenyAuditSafe({
-          orgId: mcpCtxGate?.tenantId,
-          toolName,
-          detail,
-        });
+        // With the company chain in Postgres, the record of this call says it already.
+        if (!stateDatabaseUrl()) {
+          const { appendPolicyDenyAuditSafe } = await import("./policy-deny-audit.js");
+          await appendPolicyDenyAuditSafe({ orgId: mcpCtxGate?.tenantId, toolName, detail });
+        }
         return nativeBlock as TResult;
       }
       consumedExecutionId = decision.consumedExecutionId;
     } catch (err: unknown) {
       const errDetail = scrubDetail(err instanceof Error ? err.message : String(err))!;
-      await Effect.runPromise(appendMcpToolResultEffect(toolName, false, errDetail));
       await auditWrappedTool(toolName, args[0], "thrown", undefined, errDetail);
       throw err;
     }
 
     try {
+      await recordBeforeHandler(toolName, args[0]);
       // Re-enter the HTTP ALS so Effect.run / REST execute still see tenantId
       // for org connection secrets (VLT-04). Some runtimes drop the store
       // across the wrap await boundary.
@@ -357,9 +296,6 @@ export function wrapRegisteredMcpToolHandler<TArgs extends unknown[], TResult>(
           ...(extraLabels && extraLabels.length > 0 ? { extraLabels } : {}),
         });
       }
-      await Effect.runPromise(
-        appendMcpToolResultEffect(toolName, ok, ok ? undefined : scrubDetailJsonSlice(result))
-      );
       await auditWrappedTool(toolName, args[0], resultLooksError(result) ? "error" : "ok", result);
       return ok ? stampSuccessfulClawqlToolReceipt(toolName, result) : result;
     } catch (err: unknown) {
@@ -367,9 +303,11 @@ export function wrapRegisteredMcpToolHandler<TArgs extends unknown[], TResult>(
       if (consumedExecutionId) {
         await markPendingCompleted(consumedExecutionId, { ok: false, error: errDetail });
       }
-      await Effect.runPromise(appendMcpToolResultEffect(toolName, false, errDetail));
       await auditWrappedTool(toolName, args[0], "thrown", undefined, errDetail);
       throw err;
     }
-  });
+  };
+  return wrapMcpToolHandler(toolName, (...args: TArgs) =>
+    auditToolCall(toolName, args[0], () => handle(...args))
+  );
 }

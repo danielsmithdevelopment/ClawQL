@@ -317,7 +317,10 @@ export function isReadOnlyWriteAllowed(input: ReadOnlyWriteCheck): boolean {
   ) {
     return true;
   }
-  if (path === "/api/managed/review" && (action === "decline" || decision === "decline")) {
+  if (
+    path === "/api/managed/review" &&
+    (action === "decline" || decision === "decline" || decision === "decline_block")
+  ) {
     return true;
   }
   return false;

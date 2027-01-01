@@ -6,13 +6,20 @@
 
 Every registered tool must pass through:
 
-1. **Proxy hooks** (`wrapRegisteredMcpToolHandler` → Panguard / capability / x402)
-2. **Native gate** (`gateNativeToolBeforeInvoke`) — session IFC + park destructive natives, and write natives with `requireMandatePark` (CC1 / C19), under risk enforce
-3. **Read accumulation** (`accumulateNativeToolReadAfterSuccess`) after successful reads
+1. **Key permission check** (`decideAtrToolScope`) — a key without the tool's permission is refused before anything is parked or run
+2. **Proxy hooks** (`wrapRegisteredMcpToolHandler` → Panguard / capability / x402)
+3. **Native gate** (`gateNativeToolBeforeInvoke`) — session IFC + park destructive natives, and write natives with `requireMandatePark` (CC1 / C19), under risk enforce
+4. **Read accumulation** (`accumulateNativeToolReadAfterSuccess`) after successful reads
 
 Catalog `execute` / `proxy_call` / `submit_program_proposals` / `resume` keep their gates inside execute-core (listed in `EXECUTE_PATH_TOOL_NAMES`).
 
-ChatGPT extension tools use `governNativeHandler` from `clawql-api` (same gate; they previously bypassed wrap entirely).
+ChatGPT extension tools use `governNativeHandler` from `clawql-api`: the same permission check and gate, without the proxy hooks. Their permissions:
+
+| Tool                                         | Permission |
+| -------------------------------------------- | ---------- |
+| `clawql_settings_update`, `clawql_evidence`  | `execute`  |
+| `clawql_mentions_search`, `clawql_open_file` | `memory`   |
+| `clawql_settings_read`, `clawql_console`     | any        |
 
 ## CI
 
@@ -21,6 +28,8 @@ ChatGPT extension tools use `governNativeHandler` from `clawql-api` (same gate; 
 - Wrap is bound to `NATIVE_TOOL_GOVERNANCE_MODULE_ID`
 - Policy table covers memory, automation, and ChatGPT tools
 - Unknown tools fail closed as **destructive**
+
+`src/mcp/tool-permission-check.test.ts` fails if any registered tool skips the key permission check.
 
 ## Audit inventory
 

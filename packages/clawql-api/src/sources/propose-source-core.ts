@@ -64,6 +64,10 @@ export type ProposeSourceParams = {
   readonly sampleLimit?: number;
   /** Required when parking (`dryRun: false`). MCP uses `agent:`; CLI uses `operator:`. */
   readonly proposedBy?: SourceProposalPrincipal;
+  /** Read from the request when the proposal started. */
+  readonly orgId?: string;
+  /** The person on that same request, read before the first wait. */
+  readonly actor?: string;
 };
 
 export type ApproveSourceParams = {
@@ -73,6 +77,10 @@ export type ApproveSourceParams = {
   readonly resetSpecCache?: () => void;
   /** Operator principal. Agent principals are rejected. */
   readonly approvedBy: SourceProposalPrincipal;
+  /** The company this decision belongs to, read when the decision started. */
+  readonly orgId?: string;
+  /** The person on that same request, read before the first wait. */
+  readonly actor?: string;
 };
 
 function summarizeRisk(ops: readonly Operation[]): SourceRiskSummary {
@@ -241,6 +249,8 @@ export function proposeSourceEffect(
       timestamp: createdAt,
       sessionId: sessionId(),
       metadata: {
+        ...(params.orgId ? { orgId: params.orgId } : {}),
+        ...(params.actor ? { actor: params.actor } : {}),
         kind: "sources_propose",
         proposalId,
         sourceId: entry.id,
@@ -289,6 +299,8 @@ type CommitApprovedSourceCtx = {
   readonly approvedByFormatted: string;
   readonly decidedAt: string;
   readonly resetSpecCache?: () => void;
+  readonly orgId?: string;
+  readonly actor?: string;
 };
 
 /**
@@ -325,6 +337,8 @@ export function commitApprovedSourceEffect<A, P>(
         timestamp: ctx.decidedAt,
         sessionId: sessionId(),
         metadata: {
+          ...(ctx.orgId ? { orgId: ctx.orgId } : {}),
+          ...(ctx.actor ? { actor: ctx.actor } : {}),
           kind: "sources_propose",
           proposalId: existing.proposalId,
           sourceId: existing.entry.id,
@@ -359,6 +373,8 @@ export function commitApprovedSourceEffect<A, P>(
       timestamp: ctx.decidedAt,
       sessionId: sessionId(),
       metadata: {
+        ...(ctx.orgId ? { orgId: ctx.orgId } : {}),
+        ...(ctx.actor ? { actor: ctx.actor } : {}),
         kind: "sources_propose",
         proposalId: existing.proposalId,
         sourceId: existing.entry.id,
@@ -449,6 +465,8 @@ export function approveSourceEffect(
             approvedByFormatted,
             decidedAt,
             resetSpecCache: params.resetSpecCache,
+            orgId: params.orgId,
+            actor: params.actor,
           });
         })
     );

@@ -12,6 +12,8 @@ import {
   resetPaymentsEffectRuntimeForTests,
   runPaymentsEffect,
 } from "../runtime/payments-effect-runtime.js";
+import { IssuedApiKeyStoreService } from "clawql-auth";
+import { newFormId } from "./one-time-form.js";
 import { ProvisionOrgService } from "./provision-org-service.js";
 import { attachCpcDashboardRoutes } from "./dashboard-http.js";
 import { renderCpcDashboardHtml } from "./dashboard-html.js";
@@ -244,6 +246,76 @@ describe("CPC dashboard", () => {
       expect(html).toContain("gateway registry");
       expect(html).not.toContain("compensation agents");
       expect(html).not.toContain("coming soon");
+    });
+  });
+
+  it("shows a new API key once, in the reply, and never in an address", async () => {
+    const { ownerMemberTenantId: owner } = await runPaymentsEffect(
+      Effect.gen(function* () {
+        const service = yield* ProvisionOrgService;
+        return yield* service.provisionOrg({
+          orgName: "Key Co",
+          orgId: "keyco",
+          ownerEmail: "owner@key.co",
+          planId: "internal",
+          createdVia: "enterprise_sales",
+          billingMode: "stripe_invoice",
+        });
+      })
+    );
+    const activeKeys = () =>
+      runPaymentsEffect(
+        Effect.gen(function* () {
+          const store = yield* IssuedApiKeyStoreService;
+          return yield* store.listActive({ orgId: "keyco" });
+        })
+      );
+
+    await withApp(process.env, async (base) => {
+      const dashboard = `${base}/credits/org?orgId=keyco&tenant=${encodeURIComponent(owner)}`;
+      const formId = async (action: string) => {
+        const html = await (await fetch(dashboard)).text();
+        const form = html.split(`action="/credits/org/keys/${action}"`)[1]!;
+        return /name="formId" value="([^"]+)"/.exec(form)![1]!;
+      };
+      const send = async (action: string, fields: Record<string, string>) => {
+        const res = await fetch(`${base}/credits/org/keys/${action}`, {
+          method: "POST",
+          redirect: "manual",
+          body: new URLSearchParams({ orgId: "keyco", actorTenantId: owner, ...fields }),
+        });
+        const html = await res.text();
+        return { res, html, secret: /<code>(cqk_[^<]+)<\/code>/.exec(html)?.[1] };
+      };
+      const before = (await activeKeys()).length;
+
+      const form = await formId("issue");
+      const all = await Promise.all([1, 2, 3, 4].map(() => send("issue", { formId: form })));
+      const shown = all.filter(({ secret }) => secret);
+      expect(shown).toHaveLength(1);
+      expect(shown[0]!.res.status).toBe(200);
+      expect(shown[0]!.res.headers.get("location")).toBeNull();
+      expect(shown[0]!.res.headers.get("cache-control")).toBe("no-store");
+      const refresh = await send("issue", { formId: form });
+      expect(refresh.res.status).toBe(409);
+      expect(refresh.html).toContain("already used");
+      expect(await activeKeys()).toHaveLength(before + 1);
+
+      const old = await send("issue", { formId: newFormId(Date.now() - 25 * 60 * 60 * 1000) });
+      expect([old.res.status, old.secret]).toEqual([409, undefined]);
+
+      const keyId = (await activeKeys())[0]!.id;
+      const rotate = await formId("rotate");
+      expect((await send("rotate", { keyId, formId: rotate })).secret).toBeDefined();
+      expect((await send("rotate", { keyId, formId: rotate })).res.status).toBe(409);
+      // A program without the page can still use these, but not rotate a key twice.
+      expect((await send("rotate", { keyId })).res.status).toBe(404);
+      expect(await activeKeys()).toHaveLength(before + 1);
+      expect((await send("issue", {})).secret).toBeDefined();
+
+      const forged = await (await fetch(`${dashboard}&key=cqk_forged&flash=Use+this+key`)).text();
+      expect(forged).not.toContain("cqk_forged");
+      expect(forged).not.toContain("Use this key");
     });
   });
 

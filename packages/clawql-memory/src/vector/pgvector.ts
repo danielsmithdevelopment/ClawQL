@@ -5,7 +5,9 @@
  * Domain APIs are Effect-primary; thin Promise façades remain for erase/recall edges.
  */
 
+import { surviveLostPgConnections } from "clawql-core";
 import pg from "pg";
+import { onProcessStopOrSignal } from "clawql-core";
 import { Effect } from "effect";
 import { runPostgresHybridMemoryMigrationsEffect } from "../db/postgres-migrations.js";
 import {
@@ -25,7 +27,10 @@ export function getPostgresVectorPool(env: NodeJS.ProcessEnv = process.env): pg.
   const url = env.CLAWQL_VECTOR_DATABASE_URL?.trim() || env.CLAWQL_MEMORY_PG_URL?.trim();
   if (!url) return null;
   if (!pool) {
-    pool = new pg.Pool({ connectionString: url, max: 8 });
+    pool = surviveLostPgConnections(
+      new pg.Pool({ connectionString: url, max: 8 }),
+      "memory vector"
+    );
   }
   return pool;
 }
@@ -45,15 +50,11 @@ export async function closePostgresVectorPool(): Promise<void> {
   return Effect.runPromise(closePostgresVectorPoolEffect());
 }
 
-/** Register once — closes the pg pool on SIGINT/SIGTERM so serverless/containers drain cleanly. */
+/** Register once — closes the pg pool when the process stops. */
 export function registerPostgresPoolShutdownHooks(): void {
   if (shutdownHooksRegistered) return;
   shutdownHooksRegistered = true;
-  const onSignal = (): void => {
-    void closePostgresVectorPool().catch(() => {});
-  };
-  process.once("SIGINT", onSignal);
-  process.once("SIGTERM", onSignal);
+  onProcessStopOrSignal("close", "vector database", closePostgresVectorPool);
 }
 
 export { embeddingVectorDimension } from "../embedding/embedding.js";

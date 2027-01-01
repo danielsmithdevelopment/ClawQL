@@ -1,0 +1,37 @@
+# Install clawql-mcp@latest from npm every night, start it, and use it.
+#
+# 7.1.0 and 7.2.0 were broken on npm for months and nothing told us. Pull requests test the packages
+# we are about to publish (ci.yml, "npm install and start"); this tests what users get today.
+# A failed night opens an issue through nightly-failure-issue.yml.
+name: npm latest check
+
+on:
+  schedule:
+    - cron: "20 11 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: npm-latest-check
+  cancel-in-progress: true
+
+jobs:
+  latest:
+    name: npm latest installs and starts (Node ${{ matrix.node-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: ["22", "25"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      - name: Install clawql-mcp@latest from npm and use it
+        run: node scripts/ci/npm-install-check.mjs clawql-mcp@latest

@@ -14,8 +14,40 @@ ClawQL is **not** a human password identity provider for the managed console. Lo
 | Enterprise SSO (Okta / Entra / Keycloak)                                        | **Customer identity provider** policies                                                   | Org SSO domain + SCIM offboard → key revoke                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | Managed console sensitive routes (export / delete / passkeys / team / keys / …) | **ClawQL**                                                                                | In-process token bucket per user + IP — `apps/dashboard/src/lib/managed/rate-limit.ts` (HTTP 429 `code: rate_limited`). Client IP only from explicit `CLAWQL_CLIENT_IP_SOURCE` (`none` \| `cloudflare` \| `vercel` \| `xff:<N>` \| `real-ip`; default **`none`** → IP limit skipped, per-user only). Production console behind Cloudflare: **`CLAWQL_CLIENT_IP_SOURCE=cloudflare`**. Bucket map LRU-capped by `CLAWQL_CONSOLE_RATE_LIMIT_MAX_BUCKETS` (default **10_000**). |
 | MCP OAuth authorize / token                                                     | **ClawQL**                                                                                | `CLAWQL_MCP_OAUTH_RATE_LIMIT_PER_MIN` (default 120) in `packages/clawql-auth/src/inbound/oauth-rate-limit.ts`                                                                                                                                                                                                                                                                                                                                                               |
+| Failed API keys and tokens on the gateway (`/mcp`)                              | **ClawQL**                                                                                | See [Failed tokens on the gateway](#failed-tokens-on-the-gateway)                                                                                                                                                                                                                                                                                                                                                                                                           |
 | Stripe / webhook ingress                                                        | **ClawQL**                                                                                | Per-route limiters on MCP HTTP                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | PhoneApprove mobile sign-in                                                     | Same as console identity provider                                                         | Mobile does not implement a parallel password store                                                                                                                                                                                                                                                                                                                                                                                                                         |
+
+## Failed tokens on the gateway
+
+The gateway checks every token, and answers **429** with `Retry-After` instead of 401 when too many have failed:
+
+| Setting                                     | Default | Counts                                                                                      |
+| ------------------------------------------- | ------- | ------------------------------------------------------------------------------------------- |
+| `CLAWQL_AUTH_FAILURE_LIMIT_PER_MIN`         | 120     | failed tokens per client address                                                            |
+| `CLAWQL_AUTH_FAILURE_LIMIT_OVERALL_PER_MIN` | 3000    | failed tokens over all addresses. One address stops at its own limit and cannot use this up |
+
+- A valid token is never refused by these limits, also not from an address that is over its limit. Many customers can share one address.
+- A token that was genuine until it expired or was revoked gets **401** and does not count, also while its address is over the limit. Clients sign in again on 401. This is known only after the signature, or the secret of the key, was checked. When keys are kept per company, a revoked API key is no longer in the index and counts as a failed one.
+- Requests without any token always get 401, so OAuth clients still find the sign-in information.
+- With `CLAWQL_STATE_DATABASE_URL`, `CLAWQL_STATE_SYSTEM_DATABASE_URL` and `CLAWQL_RATE_LIMIT_HMAC_SECRET`, all gateways count together. They exchange counts once per second, so together they can let through a little more than the limit. Without these settings, each gateway counts alone.
+- `clawql_auth_failures_limited_total{limit="client"|"overall"}` counts the 429 answers. In the sign-in audit log, one `AUTH_FAILURES_LIMITED` entry per minute has their number and the number of addresses, and never an address. `genuine` in that entry counts expired and revoked tokens above the same numbers. They were answered with 401, only without an entry of their own.
+- gRPC calls are not limited here.
+
+### Which address is counted
+
+| Setup                                          | `CLAWQL_CLIENT_IP_SOURCE`       | Counted address                                             |
+| ---------------------------------------------- | ------------------------------- | ----------------------------------------------------------- |
+| Hosted chart, behind Cloudflare and an ingress | `cloudflare` (set by the chart) | the visitor, from `CF-Connecting-IP`, which Cloudflare sets |
+| Self-hosted chart with an ingress              | not set                         | **the ingress. All clients share one limit**                |
+| Self-hosted chart with an ingress              | `xff:1` (set it in `extraEnv`)  | the client that connected to the ingress                    |
+| No proxy in front                              | not set                         | the connecting client                                       |
+
+All other address headers are ignored, whatever a client writes into them.
+
+**The ingress must accept connections only from Cloudflare when the setting is `cloudflare`.** The gateway cannot see whether a request really came through Cloudflare. Whoever reaches the ingress directly can write any `CF-Connecting-IP`, and so get around the limit per address or use up that of somebody else. This is true for every limit that uses this setting. Use [Authenticated Origin Pulls](https://developers.cloudflare.com/ssl/origin-configuration/authenticated-origin-pull/) or a Cloudflare Tunnel. The chart does not set this up.
+
+If a Cloudflare Worker in another zone forwards requests to the gateway, Cloudflare sends the same `CF-Connecting-IP` for all of them.
 
 ## Operator checklist (before production)
 

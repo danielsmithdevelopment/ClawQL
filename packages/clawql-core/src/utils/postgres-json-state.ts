@@ -9,6 +9,7 @@
  * system role. A query made for an org never returns those rows.
  */
 
+import { surviveLostPgConnection, surviveLostPgConnections } from "./pg-pool-errors.js";
 import { createHmac, randomBytes } from "node:crypto";
 import { access } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -18,6 +19,7 @@ import { Context, Data, Effect, Layer } from "effect";
 import pg from "pg";
 
 import { HASH_CHAIN_GENESIS } from "../hash-chain/index.js";
+import { onProcessStop } from "./process-stop.js";
 
 const { Pool } = pg;
 
@@ -57,6 +59,7 @@ let systemPool: PgPool | null = null;
 let systemPoolUrl: string | null = null;
 let schemaReady = false;
 let schemaApply: Promise<void> | null = null;
+let removeStopTask: (() => void) | undefined;
 
 /** Session lock so two processes cannot run schema DDL at the same time. */
 const SCHEMA_LOCK_KEY = 8729142901;
@@ -191,6 +194,7 @@ const POSTGRES_STATE_FILES = new Set([
   "Payments/outbound-pending-quotes.json",
   "Payments/cloudflare-virtual-wallets.json",
   "Payments/p4-fake-stripe-creates.json",
+  "Payments/used-forms.json",
   "Inference/pipeline.json",
   "Inference/fallback-chains.json",
   "Inference/tier-map.json",
@@ -217,6 +221,7 @@ const POSTGRES_STATE_FILES = new Set([
   "Dashboard/managed-audit-runtime.json",
   "Dashboard/local-inference.json",
   "Dashboard/onboarding-dismissed.json",
+  "Dashboard/chatgpt-settings.json",
   "Dashboard/passkey-recovery.json",
   "Dashboard/webauthn-credentials.json",
   "Connections/accounts.json",
@@ -401,14 +406,15 @@ function resolveStatePoolMax(env: NodeJS.ProcessEnv = process.env): number {
 }
 
 function makePool(url: string, env: NodeJS.ProcessEnv = process.env): PgPool {
-  const next = new Pool({
-    connectionString: url,
-    max: resolveStatePoolMax(env),
-    connectionTimeoutMillis: STATE_CONNECTION_TIMEOUT_MS,
-  });
-  next.on("error", () => {
-    /* idle client errors surface on the next query */
-  });
+  const next = surviveLostPgConnections(
+    new Pool({
+      connectionString: url,
+      max: resolveStatePoolMax(env),
+      connectionTimeoutMillis: STATE_CONNECTION_TIMEOUT_MS,
+    }),
+    "state"
+  );
+  removeStopTask ??= onProcessStop("close", "state database", closeStatePostgresPools);
   return next;
 }
 
@@ -1448,6 +1454,39 @@ export async function readPostgresJsonObject(
   });
 }
 
+export type PostgresJsonSnapshot = {
+  /** Changes with every write of the row. */
+  readonly stamp: string;
+  readonly body: Record<string, unknown>;
+};
+
+/** Read one row. When it is still the `known` one, Postgres does not send the body again. */
+export async function readPostgresJsonObjectIfChanged(
+  path: string,
+  known: PostgresJsonSnapshot | undefined,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<PostgresJsonSnapshot | null> {
+  return runStatePromise(async () => {
+    const home = resolveStateHome(env);
+    const homeKey = resolveStateNamespace(env);
+    const key = canonicalStatePath(path, home);
+    return withRoleTransaction(env, orgIdFromStatePath(path, home), async (client) => {
+      const result = await client.query<{ stamp: string; body: unknown }>(
+        `SELECT stamp, CASE WHEN stamp = $3 THEN NULL ELSE body END AS body
+         FROM (
+           SELECT version || '/' || extract(epoch FROM updated_at) AS stamp, body
+           FROM ${CLAWQL_STATE_TABLE} WHERE home = $1 AND path = $2
+         ) AS row`,
+        [homeKey, key, known?.stamp ?? ""]
+      );
+      const row = result.rows[0];
+      if (!row) return null;
+      if (known && row.stamp === known.stamp) return known;
+      return { stamp: row.stamp, body: parseBody(path, row.body) };
+    });
+  });
+}
+
 export async function deletePostgresJsonObject(
   path: string,
   env: NodeJS.ProcessEnv = process.env
@@ -1931,7 +1970,9 @@ export async function queryStateAsRoleForTests(input: {
   }
 }
 
-export async function resetStatePostgresPoolForTests(): Promise<void> {
+export async function closeStatePostgresPools(): Promise<void> {
+  removeStopTask?.();
+  removeStopTask = undefined;
   verifiedLoginRoles.clear();
   if (pool) {
     await pool.end().catch(() => undefined);
@@ -1946,6 +1987,8 @@ export async function resetStatePostgresPoolForTests(): Promise<void> {
     systemPoolUrl = null;
   }
 }
+
+export const resetStatePostgresPoolForTests = closeStatePostgresPools;
 
 async function withAdminLock<T>(
   env: NodeJS.ProcessEnv,
@@ -1979,7 +2022,7 @@ export async function acquireStatePostgresTestLock(
       reason: "CLAWQL_STATE_DATABASE_ADMIN_URL is required for schema admin",
     });
   }
-  const client = new pg.Client({ connectionString: url });
+  const client = surviveLostPgConnection(new pg.Client({ connectionString: url }), "state");
   await client.connect();
   try {
     await client.query("SELECT pg_advisory_lock($1::bigint)", [TEST_SUITE_LOCK_KEY]);
@@ -2147,9 +2190,79 @@ export async function appendPostgresAuditChainRecord<
   });
 }
 
+/**
+ * Append several records for one company in one transaction, in the given order. A record
+ * whose id is already saved is left as it is, so the same batch can be sent again.
+ */
+export async function appendPostgresAuditChainRecords(input: {
+  readonly orgId: string;
+  readonly records: readonly {
+    readonly recordId: string;
+    readonly seal: (prev: PostgresAuditChainTip) => PostgresAuditChainSealedRecord;
+  }[];
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<void> {
+  if (input.records.length === 0) return;
+  return runStatePromise(async () => {
+    const env = input.env ?? process.env;
+    const orgId = requireValidAuditOrgId(input.orgId);
+    const homeKey = resolveStateNamespace(env);
+    return withRoleTransaction(env, orgId, async (client) => {
+      await client.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [
+        `clawql_audit_chain:${JSON.stringify([homeKey, orgId])}`,
+      ]);
+      const saved = await client.query<{ record_id: string }>(
+        `SELECT record_id FROM ${CLAWQL_AUDIT_CHAIN_TABLE}
+         WHERE home = $1 AND org_id = $2 AND record_id = ANY($3::text[])`,
+        [homeKey, orgId, input.records.map((r) => r.recordId)]
+      );
+      const known = new Set(saved.rows.map((row) => row.record_id));
+      const tipResult = await client.query<{ seq: string; hash: string }>(
+        `SELECT seq, hash FROM ${CLAWQL_AUDIT_CHAIN_TABLE}
+         WHERE home = $1 AND org_id = $2
+         ORDER BY seq DESC LIMIT 1`,
+        [homeKey, orgId]
+      );
+      const tipRow = tipResult.rows[0];
+      let tip: PostgresAuditChainTip = tipRow
+        ? { seq: Number(tipRow.seq), hash: tipRow.hash }
+        : { seq: 0, hash: HASH_CHAIN_GENESIS };
+      const sealed: PostgresAuditChainSealedRecord[] = [];
+      for (const { recordId, seal } of input.records) {
+        if (known.has(recordId)) continue;
+        const next = seal(tip);
+        sealed.push(next);
+        tip = { seq: next.seq, hash: next.hash };
+      }
+      if (sealed.length === 0) return;
+      await client.query(
+        `INSERT INTO ${CLAWQL_AUDIT_CHAIN_TABLE}
+           (home, org_id, seq, record_id, prev_hash, hash, record, written_at)
+         SELECT $1, $2, r.seq, r.record_id, r.prev_hash, r.hash, r.record::jsonb, r.written_at
+         FROM unnest($3::bigint[], $4::text[], $5::text[], $6::text[], $7::text[], $8::timestamptz[])
+           AS r(seq, record_id, prev_hash, hash, record, written_at)
+         ORDER BY r.seq`,
+        [
+          homeKey,
+          orgId,
+          sealed.map((r) => r.seq),
+          sealed.map((r) => r.id),
+          sealed.map((r) => r.prev_hash),
+          sealed.map((r) => r.hash),
+          sealed.map((r) => JSON.stringify(r)),
+          sealed.map((r) => r.writtenAt),
+        ]
+      );
+    });
+  });
+}
+
 export async function loadPostgresAuditChainRecords(input: {
   readonly orgId: string;
   readonly env?: NodeJS.ProcessEnv;
+  /** Only entries after this one. */
+  readonly afterSeq?: number;
+  readonly limit?: number;
 }): Promise<Record<string, unknown>[]> {
   return runStatePromise(async () => {
     const env = input.env ?? process.env;
@@ -2158,9 +2271,9 @@ export async function loadPostgresAuditChainRecords(input: {
     return withRoleTransaction(env, orgId, async (client) => {
       const result = await client.query<{ record: unknown }>(
         `SELECT record FROM ${CLAWQL_AUDIT_CHAIN_TABLE}
-         WHERE home = $1 AND org_id = $2
-         ORDER BY seq ASC`,
-        [homeKey, orgId]
+         WHERE home = $1 AND org_id = $2 AND seq > $3
+         ORDER BY seq ASC LIMIT $4`,
+        [homeKey, orgId, input.afterSeq ?? 0, input.limit ?? null]
       );
       return result.rows.map((row, idx) =>
         parseAuditChainRecord(row.record, `${orgId}#${idx + 1}`)
@@ -2809,6 +2922,8 @@ export function appendPostgresAuditChainRecordEffect<
 export function loadPostgresAuditChainRecordsEffect(input: {
   readonly orgId: string;
   readonly env?: NodeJS.ProcessEnv;
+  readonly afterSeq?: number;
+  readonly limit?: number;
 }): Effect.Effect<readonly Record<string, unknown>[], StateDatabaseError> {
   return Effect.tryPromise({
     try: () => loadPostgresAuditChainRecords(input),
@@ -2833,6 +2948,8 @@ export type PostgresRateLimitConsumeInput = {
   readonly bucketKey: string;
   readonly windowMs: number;
   readonly limit: number;
+  /** How much to add to the bucket. Default 1. */
+  readonly amount?: number;
   readonly nowMs?: number;
   readonly pruneExpired?: boolean;
   readonly env?: NodeJS.ProcessEnv;
@@ -2948,6 +3065,7 @@ export async function consumePostgresRateLimit(
     }
     const windowMs = Math.max(1, Math.floor(input.windowMs));
     const limit = Math.max(1, Math.floor(input.limit));
+    const amount = Math.max(1, Math.floor(input.amount ?? 1));
     const nowMs = Math.floor(input.nowMs ?? Date.now());
     const nextExpiresAtMs = nowMs + windowMs;
     rateLimitConsumeCount += 1;
@@ -2963,22 +3081,22 @@ export async function consumePostgresRateLimit(
       }>(
         `INSERT INTO ${CLAWQL_RATE_LIMITS_TABLE}
            (home, scope, bucket_key, window_start_ms, count, expires_at_ms)
-         VALUES ($1, $2, $3, $4::bigint, 1, $5::bigint)
+         VALUES ($1, $2, $3, $4::bigint, $6::integer, $5::bigint)
          ON CONFLICT (home, scope, bucket_key) DO UPDATE SET
            window_start_ms = CASE
              WHEN ${CLAWQL_RATE_LIMITS_TABLE}.expires_at_ms <= $4::bigint THEN $4::bigint
              ELSE ${CLAWQL_RATE_LIMITS_TABLE}.window_start_ms
            END,
            count = CASE
-             WHEN ${CLAWQL_RATE_LIMITS_TABLE}.expires_at_ms <= $4::bigint THEN 1
-             ELSE ${CLAWQL_RATE_LIMITS_TABLE}.count + 1
+             WHEN ${CLAWQL_RATE_LIMITS_TABLE}.expires_at_ms <= $4::bigint THEN $6::integer
+             ELSE ${CLAWQL_RATE_LIMITS_TABLE}.count + $6::integer
            END,
            expires_at_ms = CASE
              WHEN ${CLAWQL_RATE_LIMITS_TABLE}.expires_at_ms <= $4::bigint THEN $5::bigint
              ELSE ${CLAWQL_RATE_LIMITS_TABLE}.expires_at_ms
            END
          RETURNING count, window_start_ms, expires_at_ms`,
-        [homeKey, scope, bucketKey, String(nowMs), String(nextExpiresAtMs)]
+        [homeKey, scope, bucketKey, String(nowMs), String(nextExpiresAtMs), amount]
       );
       if (shouldPrune) {
         await client.query(
@@ -3426,7 +3544,7 @@ export async function deletePendingExecutionsForOrg(input: {
     )
   );
   for (const url of pgUrls) {
-    const tempPool = new Pool({ connectionString: url, max: 2 });
+    const tempPool = surviveLostPgConnections(new Pool({ connectionString: url, max: 2 }), "state");
     try {
       const existsRes = await tempPool.query<{ exists: boolean }>(
         `SELECT to_regclass('public.pending_executions') IS NOT NULL AS exists`

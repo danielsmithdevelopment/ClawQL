@@ -1,4 +1,16 @@
 export * from "./sha256.js";
+export { readJsonObjectFileShared } from "./shared-json-read.js";
+export {
+  finishBeforeProcessStop,
+  onProcessStop,
+  onProcessStopOrSignal,
+  processStopLimits,
+  resetProcessStopForTests,
+  runProcessStopPhaseEffect,
+  takeOverProcessStop,
+  type ProcessStopLimits,
+  type ProcessStopPhase,
+} from "./process-stop.js";
 export {
   deleteJsonObjectFile,
   jsonObjectFileReadCountForTests,
@@ -28,6 +40,7 @@ export {
   acquireStatePostgresTestLock,
   appendPostgresAuditChainRecord,
   appendPostgresAuditChainRecordEffect,
+  appendPostgresAuditChainRecords,
   bootstrapStateSchemaAsAdmin,
   claimNextFairPostgresDocumentJob,
   consumePostgresRateLimit,
@@ -317,3 +330,5 @@ export {
   type SealedEncryptedAuditRecord,
 } from "./audit-crypto.js";
 export { trustedClientIpFromHeaders } from "./trusted-client-ip.js";
+
+export { surviveLostPgConnection, surviveLostPgConnections } from "./pg-pool-errors.js";

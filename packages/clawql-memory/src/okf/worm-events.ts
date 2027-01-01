@@ -11,6 +11,7 @@
  * The audit sink additionally refuses path-without-pathId.
  */
 
+import { getMcpRequestContext } from "clawql-core";
 import { Effect, Exit } from "effect";
 import {
   keyedWormHashRef,
@@ -46,7 +47,19 @@ export type MemoryWormEvent = {
   correlationId?: string;
   wormRef?: string | null;
   detail?: Record<string, unknown>;
+  /** Company of the request that started the memory work, read before its first wait. */
+  orgId?: string;
+  /** Person on that same request. */
+  actor?: string;
 };
+
+/** Read once, before the memory work waits. A later read can be another company's request. */
+export function memoryWormCompany(): { orgId?: string; actor?: string } {
+  const ctx = getMcpRequestContext();
+  const orgId = ctx?.orgId?.trim() || ctx?.tenantId?.trim() || undefined;
+  const actor = ctx?.sub?.trim() || undefined;
+  return { ...(orgId ? { orgId } : {}), ...(actor ? { actor } : {}) };
+}
 
 export type EmitMemoryWormOptions = {
   /**
@@ -165,6 +178,8 @@ export function sanitizeMemoryWormEventEffect(
       correlationId: event.correlationId,
       wormRef: event.wormRef,
       detail,
+      ...(event.orgId ? { orgId: event.orgId } : {}),
+      ...(event.actor ? { actor: event.actor } : {}),
     };
     return out;
   });

@@ -72,6 +72,10 @@ export type SubmitProgramProposalsInput = {
   /** `result.proposals` from `execute_program`; optional while this process holds the record. */
   readonly proposals?: unknown;
   readonly sessionId?: string;
+  /** Read from the request when the proposals were submitted. */
+  readonly orgId?: string;
+  /** The person on that same request, read before the first wait. */
+  readonly actor?: string;
 };
 
 export type SubmittedLeaf = Omit<ProposalLeaf, "result"> & {
@@ -680,6 +684,8 @@ export function submitProgramProposalsEffect(
           timestamp: new Date().toISOString(),
           sessionId: input.sessionId ?? "",
           metadata: {
+            ...(input.orgId ? { orgId: input.orgId } : {}),
+            ...(input.actor ? { actor: input.actor } : {}),
             source: "submit_program_proposals",
             programId,
             ok: result.ok,

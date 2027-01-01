@@ -6,7 +6,9 @@
  * internal façades consumed by {@link PaymentAuditService} via the store factory, not a
  * public Effect surface.
  */
+import { surviveLostPgConnections } from "clawql-core";
 import pg from "pg";
+import { onProcessStopOrSignal } from "clawql-core";
 import { runPaymentsAuditPostgresMigrations } from "./postgres-migrations.js";
 import { Effect } from "effect";
 
@@ -57,10 +59,12 @@ export function getPaymentsAuditPgPool(env: NodeJS.ProcessEnv = process.env): pg
 
   const key = poolConfigKey(config);
   if (!pool || poolKey !== key) {
-    pool =
+    pool = surviveLostPgConnections(
       typeof config === "string"
         ? new pg.Pool({ connectionString: config, max: 4 })
-        : new pg.Pool(config);
+        : new pg.Pool(config),
+      "payments audit"
+    );
     poolKey = key;
     migrationsDone = false;
   }
@@ -119,11 +123,7 @@ export async function closePaymentsAuditPgPool(): Promise<void> {
 export function registerPaymentsAuditPoolShutdownHooks(): void {
   if (shutdownHooksRegistered) return;
   shutdownHooksRegistered = true;
-  const onSignal = (): void => {
-    void closePaymentsAuditPgPool().catch(() => {});
-  };
-  process.once("SIGINT", onSignal);
-  process.once("SIGTERM", onSignal);
+  onProcessStopOrSignal("close", "payments audit database", closePaymentsAuditPgPool);
 }
 
 export const __testUtils = {
