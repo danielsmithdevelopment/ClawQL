@@ -160,8 +160,13 @@ export function setProcessWormCallerResolver(
  * Such an entry is saved without those fields, and marked.
  */
 function withCompany(metadata: WORMAppendInput["metadata"]): WORMAppendInput["metadata"] {
-  if (typeof metadata?.orgId === "string" && metadata.orgId) return metadata;
   const caller = resolveCaller?.();
+  // The company already on the entry stays. The actor is filled only for that same company,
+  // so a later request cannot put its person on an entry that waited.
+  if (typeof metadata?.orgId === "string" && metadata.orgId) {
+    if (metadata.actor || !caller?.actor || caller.orgId !== metadata.orgId) return metadata;
+    return { ...metadata, actor: caller.actor };
+  }
   const named =
     caller?.orgId || caller?.actor
       ? {

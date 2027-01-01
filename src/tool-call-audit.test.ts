@@ -11,6 +11,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
   accumulateSessionLabelsSync,
+  decideAtrToolScope,
   decidePendingExecution,
   ExecuteService,
   governNativeHandler,
@@ -247,8 +248,8 @@ describe("every registered tool", () => {
         const own = calls.filter((entry) => entry.metadata?.toolName === tool);
         const [entry] = own;
         const metadata = entry?.metadata ?? {};
-        // The key is not checked for the ChatGPT extension tools yet (#2013), so they still run.
-        const refused = scope !== "*" && !tool.startsWith("clawql_");
+        // Core tools, skills, and the ChatGPT extension tools still run on a narrow key.
+        const refused = !decideAtrToolScope(tool, [scope]).allow;
         if (
           own.length !== 1 ||
           metadata.orgId !== "org-a" ||

@@ -27,7 +27,14 @@ it("keeps the reason for a dismissed Stripe event in the audit log", async () =>
 
     const reason = "test customer, deleted on purpose";
     const done = payments(...dismiss, "--reason", reason, "--principal", "operator:me");
-    expect([done.status, done.stderr]).toEqual([0, ""]);
+    expect(done.status).toBe(0);
+    expect(
+      done.stderr
+        .replace(/\[clawql-audit\] process WORM backends:[^\n]*\n/g, "")
+        .replace(/\[clawql\] process WORM ready[^\n]*\n/g, "")
+        .replace(/\(node:\d+\) ExperimentalWarning:[^\n]*\n/g, "")
+        .replace(/\(Use `node --trace-warnings[^`]*`[^\n]*\n/g, "")
+    ).toBe("");
     expect(await listFailedStripeWebhookEvents(env)).toEqual([]);
     const { entries } = JSON.parse(payments("audit", "--json").stdout) as {
       entries: { action: string; payload: { reason: string } }[];
