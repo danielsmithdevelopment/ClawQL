@@ -92,6 +92,22 @@ function partialTurnStopAgent(finish: "hang" | "cancelled"): string {
     }`);
 }
 
+async function waitForPartialReply(seen: SessionEnvelope[]): Promise<void> {
+  const started = Date.now();
+  const arrived = () =>
+    seen.some(
+      (row) =>
+        (row.event.type === "message.delta" && row.event.textDelta.includes("partial-reply")) ||
+        (row.event.type === "message.append" &&
+          row.event.role === "agent" &&
+          row.event.text === "partial-reply")
+    );
+  while (!arrived() && Date.now() - started < 5_000) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  expect(arrived()).toBe(true);
+}
+
 function expectStoppedTurnArtifacts(input: {
   readonly seen: SessionEnvelope[];
   readonly sessionId: string;
@@ -690,7 +706,7 @@ describe("console runner session core", () => {
       envelope(sessionId, 2, { type: "session.prompt", text: promptText }),
       "org_live"
     );
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await waitForPartialReply(seen);
     await core.handle(envelope(sessionId, 3, { type: "session.cancel" }), "org_live");
     await prompt;
     expectStoppedTurnArtifacts({ seen, sessionId, env, promptText });
@@ -723,7 +739,7 @@ describe("console runner session core", () => {
         envelope(sessionId, 2, { type: "session.prompt", text: promptText }),
         "org_live"
       );
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await waitForPartialReply(seen);
       await core.handle(envelope(sessionId, 3, { type: "session.cancel" }), "org_live");
       await new Promise((resolve) => setTimeout(resolve, RUNNER_CANCEL_FORCE_MS + 800));
       await prompt;
