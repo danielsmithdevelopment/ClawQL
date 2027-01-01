@@ -318,8 +318,8 @@ jobs:
   #
   # Pushes with the default GITHUB_TOKEN do not trigger new workflow runs (GitHub suppresses recursive CI).
   # Optional repo secret PRETTIER_AUTOFIX_TOKEN: fine-grained PAT with Contents: Read and write on this
-  # repo — use it for checkout/push so the post-autofix commit runs CI. Without it, re-run jobs manually
-  # or push an empty commit on the PR branch.
+  # repo — use it for checkout/push so the post-autofix commit runs CI. Without it, this job does not
+  # push. It fails and prints "run npm run format".
   prettier-autofix:
     name: Prettier autofix (PR, same-repo)
     needs: lint
@@ -381,7 +381,7 @@ jobs:
       - name: Commit and push if there are changes
         if: steps.guard.outputs.stop != '1'
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PRETTIER_AUTOFIX_TOKEN: ${{ secrets.PRETTIER_AUTOFIX_TOKEN }}
           HEAD_REF: ${{ github.head_ref }}
         run: |
           git config user.name "github-actions[bot]"
@@ -389,6 +389,11 @@ jobs:
           if git diff --quiet && git diff --cached --quiet; then
             echo "No formatting changes; exiting without commit."
             exit 0
+          fi
+          if [ -z "${PRETTIER_AUTOFIX_TOKEN}" ]; then
+            echo "PRETTIER_AUTOFIX_TOKEN is not set, so this job will not push."
+            echo "run npm run format"
+            exit 1
           fi
           git add -A
           git commit -m "style: apply Prettier [prettier-autofix]"
