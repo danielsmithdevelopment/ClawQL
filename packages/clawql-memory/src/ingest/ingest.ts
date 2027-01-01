@@ -399,7 +399,8 @@ async function writeMemoryIngestPageImpl(
         append,
         hash,
         when,
-        fileProvenance
+        fileProvenance,
+        company
       );
     } catch (e) {
       if (e instanceof PolicyVaultWriteRefusedError) {
@@ -460,7 +461,8 @@ async function writeMemoryIngestPageUnderLock(
   append: boolean,
   hash: string,
   when: string,
-  fileProvenance?: string
+  fileProvenance: string | undefined,
+  company: { orgId?: string; actor?: string }
 ): Promise<MemoryIngestResult> {
   let existing = "";
   try {
