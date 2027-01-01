@@ -15,7 +15,7 @@ export const Progress = forwardRef<
     {...props}
   >
     <ProgressPrimitive.Indicator
-      className="h-full rounded-full bg-orange-500 transition-[width] duration-500"
+      className="h-full rounded-full bg-copper-500 transition-[width] duration-500"
       style={{ width: `${Math.min(100, Math.max(0, value ?? 0))}%` }}
     />
   </ProgressPrimitive.Root>

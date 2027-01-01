@@ -1,12 +1,12 @@
 /**
  * PhoneApprove theme — Material Design 3 **light** scheme.
  *
- * Visual reference: ClawQL Cloud console + brand mark
- * (navy chrome, orange Q for actions — not orange everywhere).
+ * Visual reference: Ontologiql console + brand mark
+ * (ink chrome, copper mark for actions — not copper everywhere).
  *
- * - Primary / surfaces / secondary: MCU `themeFromSourceColor(#12182b)`
- *   (same algorithm as Material Theme Builder — https://m3.material.io/)
- * - Accent (filled CTAs only): tonal roles from brand orange `#FF5636`
+ * - Primary / surfaces: brand ink `#131719` and paper. The ink seed is
+ *   near-neutral, so chrome uses that swatch directly instead of an MCU hue.
+ * - Accent (filled CTAs only): tonal roles from brand copper `#CC8955`
  *
  * Regenerate: `node scripts/generate-m3-theme.mjs`
  * Rules: `DESIGN.md`
@@ -15,11 +15,11 @@
 /** Brand + console reference swatches. */
 export const brandSwatches = {
   /** Managed cloud console `--primary` / sidebar */
-  navy: "#12182b",
+  navy: "#131719",
   /** Marketing splash / logo field */
-  navyDeep: "#081133",
-  /** Logo Q — action accent only */
-  orange: "#FF5636",
+  navyDeep: "#131719",
+  /** Copper mark — action accent only */
+  orange: "#CC8955",
 } as const;
 
 /**
@@ -28,50 +28,50 @@ export const brandSwatches = {
  * accent↔onAccent (product action accent, not MCU primary).
  */
 export const color = {
-  // Primary — MCU light from console navy #12182b
-  primary: "#3f5aa9",
-  onPrimary: "#ffffff",
-  primaryContainer: "#dbe1ff",
-  onPrimaryContainer: "#00174c",
+  // Primary — brand ink. Near-neutral seed, so this stays the ink swatch.
+  primary: "#131719",
+  onPrimary: "#f3f3f1",
+  primaryContainer: "#e1e3e4",
+  onPrimaryContainer: "#131719",
 
-  secondary: "#595e72",
+  secondary: "#4b5560",
   onSecondary: "#ffffff",
-  secondaryContainer: "#dde1f9",
-  onSecondaryContainer: "#161b2c",
+  secondaryContainer: "#e8e9e6",
+  onSecondaryContainer: "#1a1d1f",
 
-  // MCU tertiary from blue seed (soft mauve) — rare decorative use
-  tertiary: "#745470",
+  // Neutral tertiary — rare decorative use
+  tertiary: "#5c5b7d",
   onTertiary: "#ffffff",
-  tertiaryContainer: "#ffd6f7",
-  onTertiaryContainer: "#2b122a",
+  tertiaryContainer: "#e2dfff",
+  onTertiaryContainer: "#181837",
 
   error: "#ba1a1a",
   onError: "#ffffff",
   errorContainer: "#ffdad6",
   onErrorContainer: "#410002",
 
-  // Action accent — brand orange (filled CTAs; not chrome)
-  accent: "#b72205",
+  // Action accent — brand copper (filled CTAs; not chrome)
+  accent: "#895122",
   onAccent: "#ffffff",
-  accentContainer: "#ffdad3",
-  onAccentContainer: "#3e0400",
+  accentContainer: "#ffdcc4",
+  onAccentContainer: "#2f1400",
 
-  // Surfaces — cool neutrals from blue seed
-  surface: "#fbf8fd",
-  onSurface: "#1b1b1f",
-  onSurfaceVariant: "#45464f",
+  // Surfaces — paper and neutral containers
+  surface: "#f3f3f1",
+  onSurface: "#191c1e",
+  onSurfaceVariant: "#40484c",
   surfaceContainerLowest: "#ffffff",
-  surfaceContainerLow: "#f5f3f7",
-  surfaceContainer: "#efedf1",
-  surfaceContainerHigh: "#eae7ec",
-  surfaceContainerHighest: "#e4e2e6",
+  surfaceContainerLow: "#f2f4f5",
+  surfaceContainer: "#edeef0",
+  surfaceContainerHigh: "#e7e8ea",
+  surfaceContainerHighest: "#e1e3e4",
 
-  outline: "#757680",
-  outlineVariant: "#c6c6d0",
+  outline: "#70787d",
+  outlineVariant: "#c0c8cc",
 
-  inverseSurface: "#303034",
-  inverseOnSurface: "#f2f0f4",
-  inversePrimary: "#b4c5ff",
+  inverseSurface: "#2e3132",
+  inverseOnSurface: "#eff1f3",
+  inversePrimary: "#c3cbcf",
 
   // Product extensions
   ok: "#146c2e",
@@ -84,7 +84,7 @@ export const color = {
   warnContainer: "#ffefc2",
   onWarnContainer: "#261a00",
 
-  /** Host.seedColor — blue so native M3/SwiftUI tint matches chrome */
+  /** Host.seedColor — ink so native chrome matches the console */
   seed: brandSwatches.navy,
   orange: brandSwatches.orange,
   splash: brandSwatches.navyDeep,

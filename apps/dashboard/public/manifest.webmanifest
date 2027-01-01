@@ -5,8 +5,8 @@
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#eef0f4",
-  "theme_color": "#12182b",
+  "background_color": "#f3f3f1",
+  "theme_color": "#131719",
   "icons": [
     {
       "src": "/brand/clawql-mark-192.png",

@@ -195,7 +195,7 @@ export function AgentChatPanel({
   }, [input, sending, threadTitle, threadId, messages, touchThread, streamEnabled])
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-zinc-950">
+    <div className="flex h-full min-h-0 flex-col bg-claw-bg">
       <div className="flex shrink-0 flex-wrap items-start justify-between gap-3 border-b border-white/10 px-4 py-4 sm:px-6">
         <div>
           <h1 className="text-lg font-semibold tracking-tight text-white sm:text-xl">{threadTitle}</h1>

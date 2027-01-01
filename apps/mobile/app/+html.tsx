@@ -49,7 +49,7 @@ body {
   top: 0;
   z-index: 9999;
   padding: 8px 12px;
-  background: #3f5aa9;
+  background: #131719;
   color: #ffffff;
   font: 600 14px/1.2 system-ui, sans-serif;
   text-decoration: none;

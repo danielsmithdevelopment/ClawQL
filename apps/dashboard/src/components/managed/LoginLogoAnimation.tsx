@@ -53,7 +53,7 @@ export function LoginLogoAnimation({ onDone }: { onDone: () => void }) {
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-[#03091f]"
+      className="fixed inset-0 z-50 bg-[#131719]"
       data-testid="login-transition"
       role="status"
       aria-label="Opening Ontologiql Cloud"
