@@ -8,7 +8,11 @@ import {
   decidePendingExecution,
   executeClawqlOperation,
   loadPendingExecution,
+  parkMandateExecute,
+  redriveOutcomeUnknownWithKey,
   resetSpecCache,
+  resumeClawqlExecution,
+  tryConsumeApprovedMandate,
 } from "clawql-api";
 import { getProcessWormService } from "clawql-audit";
 import { runWithMcpRequestContext } from "clawql-core";
@@ -28,6 +32,7 @@ const COMPANY_B = "org_hold_b";
 let home: string;
 let service: Server;
 let received: string[];
+let writes: { key: string | undefined; name: string }[];
 
 type Answer = { status?: string; executionId?: string; ok?: boolean; name?: string };
 
@@ -35,7 +40,11 @@ const answer = (content: readonly { readonly text: string }[]) =>
   JSON.parse(content[0]!.text) as Answer;
 
 /** What an agent sends, in the session of `company`. */
-const agentWrites = (company: string | undefined, extra: Record<string, unknown> = {}) =>
+const agentWrites = (
+  company: string | undefined,
+  extra: Record<string, unknown> = {},
+  name = "first"
+) =>
   runWithMcpRequestContext(
     { sessionId: "session-1", ...(company ? { tenantId: company, orgId: company } : {}) },
     async () =>
@@ -43,12 +52,15 @@ const agentWrites = (company: string | undefined, extra: Record<string, unknown>
         (
           await handleClawqlExecuteToolInput({
             operationId: "createItem",
-            args: { name: "first" },
+            args: { name },
             ...extra,
           })
         ).content
       )
   );
+
+const asCompany = <T>(company: string, run: () => Promise<T>): Promise<T> =>
+  runWithMcpRequestContext({ sessionId: "session-1", tenantId: company, orgId: company }, run);
 
 /** The same call as it looks on a busy gateway, where the request context is lost on the way. */
 const executeWithoutContext = async (company: string, approvedExecutionId?: string) =>
@@ -79,13 +91,22 @@ const held = (id: string, company: string) => loadPendingExecution(id, undefined
 
 beforeEach(async () => {
   received = [];
+  writes = [];
   service = createServer((req, res) => {
     let body = "";
     req.on("data", (chunk) => (body += chunk));
     req.on("end", () => {
       received.push(`${req.method} ${req.url} ${body}`);
+      const parsed = JSON.parse(body || "{}") as { name?: string };
+      writes.push({
+        key:
+          typeof req.headers["idempotency-key"] === "string"
+            ? req.headers["idempotency-key"]
+            : undefined,
+        name: String(parsed.name ?? ""),
+      });
       res.setHeader("content-type", "application/json");
-      res.end(JSON.stringify({ ok: true, name: "first" }));
+      res.end(JSON.stringify({ ok: true, name: parsed.name ?? "first" }));
     });
   });
   await new Promise<void>((resolve) => service.listen(0, "127.0.0.1", resolve));
@@ -234,6 +255,102 @@ describe("an outside write on the hosted gateway", () => {
     for (const [i, id] of ids.entries()) {
       expect((await held(id, calls[i]!))?.status).toBe("completed");
     }
+  });
+
+  it("approves each company's held write with that company's key while the audit log is slow", async () => {
+    const companies = [COMPANY_A, COMPANY_B];
+    const ids: string[] = [];
+    for (const company of companies) {
+      const heldWrite = await agentWrites(company, {}, company);
+      expect(heldWrite.status).toBe("mandate_required");
+      ids.push(heldWrite.executionId!);
+    }
+    writes = [];
+    auditLogWithWaiting();
+
+    const answers = await Promise.all(
+      companies.map((company, i) =>
+        asCompany(company, () =>
+          resumeClawqlExecution({
+            executionId: ids[i]!,
+            decision: "approve",
+            channel: "console",
+            approvedBy: { kind: "operator", id: "approver" },
+          })
+        ).then((content) => answer(content))
+      )
+    );
+
+    expect(answers.filter((item) => item.ok === false)).toEqual([]);
+    expect(writes).toHaveLength(2);
+    expect(writes.map((write) => write.name).sort()).toEqual([...companies].sort());
+    for (const [i, company] of companies.entries()) {
+      const write = writes.find((item) => item.name === company);
+      expect(write?.key).toBe(`clawql-mandate:${ids[i]}`);
+    }
+  });
+
+  it("retries each company's unknown write with that company's key while the audit log is slow", async () => {
+    const companies = [COMPANY_A, COMPANY_B];
+    const ids: string[] = [];
+    for (const company of companies) {
+      const parked = await asCompany(company, () =>
+        parkMandateExecute({
+          operationId: "createItem",
+          args: { name: company },
+          risk: { level: "MEDIUM", policy: "mandate", source: "spec-default", reason: "HTTP POST" },
+          orgId: company,
+          idempotencyCapable: true,
+        })
+      );
+      await decidePendingExecution(parked.executionId, "approve", {
+        orgId: company,
+        approvedBy: { kind: "operator", id: "approver" },
+      });
+      const consumed = await tryConsumeApprovedMandate({
+        executionId: parked.executionId,
+        argsHash: parked.argsHash,
+        orgId: company,
+      });
+      expect(consumed?.status).toBe("outcome_unknown");
+      ids.push(parked.executionId);
+    }
+    writes = [];
+    auditLogWithWaiting();
+
+    const results = await Promise.all(
+      companies.map((company, i) =>
+        asCompany(company, () => redriveOutcomeUnknownWithKey(ids[i]!)).then(
+          (record) => record.status,
+          (error: Error) => error.message
+        )
+      )
+    );
+
+    expect(results.filter((status) => status !== "completed")).toEqual([]);
+    expect(writes).toHaveLength(2);
+    expect(writes.map((write) => write.name).sort()).toEqual([...companies].sort());
+    for (const [i, company] of companies.entries()) {
+      const write = writes.find((item) => item.name === company);
+      expect(write?.key).toBe(`clawql-mandate:${ids[i]}`);
+    }
+  });
+
+  it("refuses a tenantId that is not this request's company", async () => {
+    await expect(
+      runWithMcpRequestContext({ tenantId: COMPANY_A, orgId: COMPANY_A }, () =>
+        executeClawqlOperation({
+          operationId: "createItem",
+          args: { name: "first" },
+          tenantId: COMPANY_B,
+        })
+      )
+    ).resolves.toEqual([
+      expect.objectContaining({
+        text: expect.stringContaining("does not match this request"),
+      }),
+    ]);
+    expect(received).toEqual([]);
   });
 
   it("does not name either company when they do not match", async () => {

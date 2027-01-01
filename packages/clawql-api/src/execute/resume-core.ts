@@ -7,6 +7,8 @@
  */
 
 import { Effect } from "effect";
+import { getMcpRequestContext, runWithMcpRequestContext } from "clawql-core";
+import { isManagedMultiTenant } from "clawql-auth/provider";
 import { ArgsHash, ExecutionId, name } from "clawql-gdp";
 import {
   decidePendingExecution,
@@ -52,6 +54,13 @@ export function resumeClawqlExecutionEffect(
   params: ResumeExecuteParams,
   loadSpecFn: LoadSpecFn = loadSpec
 ): Effect.Effect<McpTextContent[], Error> {
+  // Read once, before any wait. A later read can see another request's company.
+  const requestContext = getMcpRequestContext();
+  const orgId = isManagedMultiTenant()
+    ? requestContext?.orgId?.trim() || requestContext?.tenantId?.trim()
+    : undefined;
+  const inCompany = <A>(step: () => Promise<A>): Promise<A> =>
+    runWithMcpRequestContext(requestContext ?? {}, step);
   return Effect.gen(function* () {
     const executionId = params.executionId.trim();
     const channel = params.channel ?? "operator";
@@ -88,12 +97,14 @@ export function resumeClawqlExecutionEffect(
 
     const decideOpts: DecidePendingOptions = {
       home: params.home,
+      orgId,
+      context: requestContext,
       approvedBy: params.approvedBy,
     };
 
     if (decision === "decline") {
       const declined = yield* fromPromise(() =>
-        decidePendingExecution(executionId, "decline", decideOpts)
+        inCompany(() => decidePendingExecution(executionId, "decline", decideOpts))
       );
       return [
         {
@@ -109,8 +120,11 @@ export function resumeClawqlExecutionEffect(
     }
 
     const approved = yield* fromPromise(() =>
-      decidePendingExecution(executionId, "approve", decideOpts)
+      inCompany(() => decidePendingExecution(executionId, "approve", decideOpts))
     );
+    if (approved.orgId && orgId && approved.orgId !== orgId) {
+      return yield* Effect.fail(new Error("This held call belongs to another company."));
+    }
     const livePayload = {
       operationId: approved.operationId,
       args: approved.args,
@@ -136,6 +150,9 @@ export function resumeClawqlExecutionEffect(
               fields: approved.fields ?? undefined,
               where: approved.where ?? undefined,
               approvedExecutionId: approved.executionId,
+              home: params.home,
+              tenantId: orgId,
+              requestContext,
             },
             loadSpecFn
           );
@@ -169,7 +186,11 @@ export function resumeClawqlExecutionEffect(
       /* non-JSON success bodies still count as completed */
     }
 
-    yield* fromPromise(() => markPendingCompleted(executionId, { ok, error }, params.home));
+    yield* fromPromise(() =>
+      inCompany(() =>
+        markPendingCompleted(executionId, { ok, error }, params.home, orgId, requestContext)
+      )
+    );
 
     return content;
   });

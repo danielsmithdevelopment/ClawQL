@@ -9,6 +9,7 @@
  * Docker/webpack consumers (same pattern as clawql-auth / clawql-audit).
  */
 
+import type { McpRequestContext } from "clawql-core";
 import { mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
@@ -225,11 +226,12 @@ function upsertRecord(
 export const readPendingSqliteEffect = (
   executionId: string,
   home = resolveClawqlHome(),
-  orgId?: string
+  orgId?: string,
+  context?: McpRequestContext
 ): Effect.Effect<PendingExecutionRecord | null, Error> =>
   Effect.try({
     try: () => {
-      const scopeOrgId = resolvePendingOrgId({ home, orgId });
+      const scopeOrgId = resolvePendingOrgId({ home, orgId, context });
       const db = openDb(home);
       const row = db
         .prepare(
@@ -244,11 +246,12 @@ export const readPendingSqliteEffect = (
 export const writePendingSqliteEffect = (
   record: PendingExecutionRecord,
   home = resolveClawqlHome(),
-  orgId?: string
+  orgId?: string,
+  context?: McpRequestContext
 ): Effect.Effect<string, Error> =>
   Effect.try({
     try: () => {
-      const scopeOrgId = resolvePendingOrgId({ home, orgId: orgId ?? record.orgId });
+      const scopeOrgId = resolvePendingOrgId({ home, orgId: orgId ?? record.orgId, context });
       const db = openDb(home);
       upsertRecord(db, record, scopeOrgId);
       return pendingSqlitePath(home);
@@ -267,10 +270,11 @@ export const updatePendingSqliteStatusEffect = (
     readonly consumedBy?: string | null;
   },
   home = resolveClawqlHome(),
-  orgId?: string
+  orgId?: string,
+  context?: McpRequestContext
 ): Effect.Effect<PendingExecutionRecord, Error> =>
   Effect.gen(function* () {
-    const existing = yield* readPendingSqliteEffect(executionId, home, orgId);
+    const existing = yield* readPendingSqliteEffect(executionId, home, orgId, context);
     if (!existing) {
       return yield* Effect.fail(new Error(`Unknown executionId: ${executionId}`));
     }
@@ -283,7 +287,7 @@ export const updatePendingSqliteStatusEffect = (
       consumedAt: patch.consumedAt !== undefined ? patch.consumedAt : existing.consumedAt,
       consumedBy: patch.consumedBy !== undefined ? patch.consumedBy : existing.consumedBy,
     };
-    yield* writePendingSqliteEffect(next, home, orgId);
+    yield* writePendingSqliteEffect(next, home, orgId, context);
     return next;
   });
 
@@ -297,11 +301,12 @@ export const tryConsumeApprovedSqliteEffect = (
   executionId: string,
   input: TryConsumeApprovedInput,
   home = resolveClawqlHome(),
-  orgId?: string
+  orgId?: string,
+  context?: McpRequestContext
 ): Effect.Effect<PendingExecutionRecord | null, Error> =>
   Effect.try({
     try: () => {
-      const scopeOrgId = resolvePendingOrgId({ home, orgId });
+      const scopeOrgId = resolvePendingOrgId({ home, orgId, context });
       const nowMs = input.nowMs ?? Date.now();
       const consumedAt = new Date(nowMs).toISOString();
       const consumedBy = input.consumedBy?.trim() || `pid:${process.pid}`;
@@ -367,11 +372,12 @@ export const tryClaimOutcomeUnknownRedriveSqliteEffect = (
   executionId: string,
   claimedBy: string,
   home = resolveClawqlHome(),
-  orgId?: string
+  orgId?: string,
+  context?: McpRequestContext
 ): Effect.Effect<PendingExecutionRecord | null, Error> =>
   Effect.try({
     try: () => {
-      const scopeOrgId = resolvePendingOrgId({ home, orgId });
+      const scopeOrgId = resolvePendingOrgId({ home, orgId, context });
       const db = openDb(home);
       db.exec("BEGIN IMMEDIATE");
       try {
@@ -410,11 +416,12 @@ export const tryClaimOutcomeUnknownRedriveSqliteEffect = (
 
 export const listPendingSqliteIdsEffect = (
   home = resolveClawqlHome(),
-  orgId?: string
+  orgId?: string,
+  context?: McpRequestContext
 ): Effect.Effect<readonly string[], Error> =>
   Effect.try({
     try: () => {
-      const scopeOrgId = resolvePendingOrgId({ home, orgId });
+      const scopeOrgId = resolvePendingOrgId({ home, orgId, context });
       const db = openDb(home);
       const rows = db
         .prepare(
@@ -429,11 +436,12 @@ export const listPendingSqliteIdsEffect = (
 export const deletePendingSqliteEffect = (
   executionId: string,
   home = resolveClawqlHome(),
-  orgId?: string
+  orgId?: string,
+  context?: McpRequestContext
 ): Effect.Effect<void, Error> =>
   Effect.try({
     try: () => {
-      const scopeOrgId = resolvePendingOrgId({ home, orgId });
+      const scopeOrgId = resolvePendingOrgId({ home, orgId, context });
       openDb(home)
         .prepare(`DELETE FROM pending_executions WHERE execution_id = ? AND org_id = ?`)
         .run(executionId, scopeOrgId);

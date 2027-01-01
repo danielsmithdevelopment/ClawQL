@@ -8,7 +8,7 @@
 
 import { basename, dirname, resolve } from "node:path";
 import { Effect, Exit } from "effect";
-import { getMcpRequestContext, sanitizeOrgIdEffect } from "clawql-core";
+import { getMcpRequestContext, sanitizeOrgIdEffect, type McpRequestContext } from "clawql-core";
 
 /** An agent can see this, so it does not say which companies. */
 const MISMATCH = "Cross-tenant org_id mismatch on pending_executions";
@@ -54,6 +54,8 @@ export type PendingOrgScope = {
   readonly orgId?: string | null;
   readonly home?: string;
   readonly env?: NodeJS.ProcessEnv;
+  /** Company captured before a wait. The live request context can belong to another company by then. */
+  readonly context?: McpRequestContext;
 };
 
 /**
@@ -67,7 +69,7 @@ export function resolvePendingOrgId(scope: PendingOrgScope = {}): string {
   const env = scope.env ?? process.env;
   const explicit = scope.orgId?.trim() || undefined;
   const fromHome = extractOrgIdFromHomePath(scope.home, env);
-  const ctx = getMcpRequestContext();
+  const ctx = scope.context ?? getMcpRequestContext();
   const fromCtx = ctx?.orgId?.trim() || ctx?.tenantId?.trim() || undefined;
 
   if (explicit && fromHome && explicit !== fromHome) {

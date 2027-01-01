@@ -43,11 +43,12 @@ import {
 import { executeRestOperation, type ExecuteRestOptions } from "./rest-operation.js";
 import type { ExecuteClawqlOperationParams, McpTextContent } from "./types.js";
 
+function companyOf(context: McpRequestContext | undefined): string | undefined {
+  return context?.orgId?.trim() || context?.tenantId?.trim() || undefined;
+}
+
 function requestContextOf(params: ExecuteClawqlOperationParams): McpRequestContext | undefined {
   if (params.requestContext) return params.requestContext;
-  // Direct callers, including the console, set the company on the current request and do not pass it again.
-  const current = getMcpRequestContext();
-  if (current) return current;
   const tenantId = params.tenantId?.trim();
   return tenantId ? { tenantId, sessionId: params.sessionId } : undefined;
 }
@@ -146,9 +147,30 @@ function acknowledgeMandateArgsMatchEffect<E, H>(
 
 /** Shared execute body as an Effect program — returns MCP text content blocks. */
 export function executeClawqlOperationEffect(
-  params: ExecuteClawqlOperationParams,
+  input: ExecuteClawqlOperationParams,
   loadSpecFn: LoadSpecFn = loadSpec
 ): Effect.Effect<McpTextContent[], Error> {
+  // Read once, before any wait. A later read can see another request's company.
+  const seen = input.requestContext ?? getMcpRequestContext();
+  const passed = input.tenantId?.trim();
+  const seenCompany = companyOf(seen);
+  if (passed && seenCompany && passed !== seenCompany) {
+    return textContentEffect(
+      JSON.stringify({
+        ok: false,
+        status: "blocked",
+        reason: "The call's company does not match this request.",
+      })
+    );
+  }
+  const requestContext =
+    seen ?? (passed ? { tenantId: passed, sessionId: input.sessionId } : undefined);
+  const company = companyOf(requestContext);
+  const params: ExecuteClawqlOperationParams = {
+    ...input,
+    requestContext: requestContext ?? input.requestContext,
+    tenantId: input.tenantId ?? company,
+  };
   return Effect.gen(function* () {
     const { operationId, args, fields, where } = params;
     const loaded = yield* fromPromise(() => loadSpecFn());
@@ -189,15 +211,12 @@ export function executeClawqlOperationEffect(
       return yield* textContentEffect(JSON.stringify(ifcBlock));
     }
     let consumedMandateId: string | undefined;
-    // Held calls are kept per company. Every step on them runs in the context of this request. When
-    // that is unknown it runs in none, and never in the context that happens to be current.
-    const requestContext = requestContextOf(params);
+    // Held calls are kept per company. The company was read before the first wait, so a later
+    // step cannot pick up the company of the request that happened to run just before this one.
     const heldCall = <A>(step: () => Promise<A>): Effect.Effect<A, Error> =>
       fromPromise(() => runWithMcpRequestContext(requestContext ?? {}, step));
     // Other gateways keep held calls where `clawql resume`, which has no session, finds them.
-    const orgId = isManagedMultiTenant()
-      ? requestContext?.orgId?.trim() || requestContext?.tenantId
-      : undefined;
+    const orgId = isManagedMultiTenant() ? company : undefined;
 
     if (enforceRisk && risk?.policy === "mandate") {
       const approvedId = params.approvedExecutionId?.trim();
@@ -205,8 +224,17 @@ export function executeClawqlOperationEffect(
         const livePayload = { operationId, args, fields, where };
         const argsHash = yield* hashPendingArgsEffect(livePayload);
         const existing = yield* heldCall(() =>
-          loadPendingExecution(approvedId, params.home, orgId)
+          loadPendingExecution(approvedId, params.home, orgId, requestContext)
         );
+        if (existing?.orgId && orgId && existing.orgId !== orgId) {
+          return yield* textContentEffect(
+            JSON.stringify({
+              ok: false,
+              status: "blocked",
+              reason: "This held call belongs to another company.",
+            })
+          );
+        }
         // Keyed redrive: already consumed (outcome_unknown) + connector honors Idempotency-Key.
         // Never a second consume — same clawql-mandate:<id> on the wire.
         if (existing && mayAutoRetryOutcomeUnknown(existing)) {
@@ -255,6 +283,7 @@ export function executeClawqlOperationEffect(
               argsHash,
               home: params.home,
               orgId,
+              context: requestContext,
             })
           );
           if (!consumed) {
@@ -264,6 +293,7 @@ export function executeClawqlOperationEffect(
                 argsHash,
                 home: params.home,
                 orgId,
+                context: requestContext,
               })
             );
             return yield* textContentEffect(
@@ -285,7 +315,8 @@ export function executeClawqlOperationEffect(
                   error: "approved executionId is bound to a different operationId",
                 },
                 params.home,
-                orgId
+                orgId,
+                requestContext
               )
             );
             return yield* textContentEffect(
@@ -318,7 +349,8 @@ export function executeClawqlOperationEffect(
                   error: "MandateArgsMatch proof failed",
                 },
                 params.home,
-                orgId
+                orgId,
+                requestContext
               )
             );
             return yield* textContentEffect(
@@ -561,7 +593,8 @@ export function executeClawqlOperationEffect(
             consumedMandateId!,
             { ok: false, error: message },
             params.home,
-            orgId
+            orgId,
+            requestContext
           )
         ).pipe(Effect.andThen(Effect.fail(err)));
       })
@@ -569,7 +602,9 @@ export function executeClawqlOperationEffect(
 
     if (consumedMandateId) {
       const outcome = interpretExecuteOutcome(content);
-      yield* heldCall(() => markPendingCompleted(consumedMandateId!, outcome, params.home, orgId));
+      yield* heldCall(() =>
+        markPendingCompleted(consumedMandateId!, outcome, params.home, orgId, requestContext)
+      );
     }
 
     // Accumulate read labels only after a successful execute (ADR 0015 session IFC).
