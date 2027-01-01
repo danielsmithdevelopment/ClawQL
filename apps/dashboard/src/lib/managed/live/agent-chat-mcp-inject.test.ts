@@ -2,9 +2,7 @@ import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
 import {
-  gatewayRecordIdForCall,
   gatewayTaintLabelsFromText,
-  skipConsoleToolCallEntry,
   mcpInjectionForCodingAgent,
   parseNativeToolGateBlockFromText,
   parseNativeToolSuccessFromText,
@@ -251,22 +249,5 @@ describe("agent-chat MCP inject (L4 PR1)", () => {
         detail,
       })
     ).toBeNull();
-  });
-});
-
-describe("console entries for tool calls", () => {
-  it("keeps the console entry when the title contains clawql and the gateway left no record", () => {
-    const update = {
-      sessionUpdate: "tool_call",
-      title: "Read packages/clawql-api/src/index.ts",
-    };
-    expect(gatewayRecordIdForCall(update)).toBeNull();
-    expect(skipConsoleToolCallEntry(gatewayRecordIdForCall(update))).toBe(false);
-  });
-
-  it("skips the console entry only when the gateway record for that call is present", () => {
-    expect(skipConsoleToolCallEntry("chain-entry-1")).toBe(true);
-    expect(skipConsoleToolCallEntry(null)).toBe(false);
-    expect(skipConsoleToolCallEntry("")).toBe(false);
   });
 });

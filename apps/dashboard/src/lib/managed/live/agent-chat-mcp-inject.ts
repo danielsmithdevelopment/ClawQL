@@ -301,23 +301,6 @@ export function gatewayTaintLabelsFromText(detail: string): readonly string[] | 
 }
 
 /**
- * The console skips its own tool entry only when it has the gateway's record for that same call.
- * A title is not that record: a native read of `packages/clawql-api/...` contains the word and the
- * gateway never saw the call. The coding-agent update does not carry the gateway's record id, so
- * the console keeps its entry.
- */
-export function gatewayRecordIdForCall(_update: {
-  readonly title?: unknown;
-  readonly toolCallId?: unknown;
-}): string | null {
-  return null;
-}
-
-export function skipConsoleToolCallEntry(gatewayRecordId: string | null | undefined): boolean {
-  return Boolean(gatewayRecordId?.trim());
-}
-
-/**
  * ACP tool/thought policy for this turn.
  * - Gate deny in the tool detail → real blocked/parked decision
  * - A success payload, even one that names toolName, is not a gateway decision

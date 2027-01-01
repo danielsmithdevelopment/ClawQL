@@ -371,10 +371,16 @@ const holdOnceUnderLock = (
                 same.filter((earlier) => earlier.requester?.scope === session),
                 Date.now()
               );
-              if (answer.kind === "new") yield* writePendingExecutionEffect(record, home, orgId, context);
+              if (answer.kind === "new")
+                yield* writePendingExecutionEffect(record, home, orgId, context);
               if (answer.kind === "ended") {
                 const reportedAt = new Date().toISOString();
-                yield* writePendingExecutionEffect({ ...answer.record, reportedAt }, home, orgId, context);
+                yield* writePendingExecutionEffect(
+                  { ...answer.record, reportedAt },
+                  home,
+                  orgId,
+                  context
+                );
               }
               return answer;
             })

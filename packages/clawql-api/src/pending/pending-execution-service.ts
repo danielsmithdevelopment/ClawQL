@@ -220,7 +220,11 @@ export const PendingExecutionLive = Layer.succeed(
         });
         const createdAt = new Date().toISOString();
         const expiresAt = new Date(Date.now() + pendingTtlHours() * 60 * 60 * 1000).toISOString();
-        const resolvedOrgId = resolvePendingOrgId({ home, orgId: input.orgId, context: input.context });
+        const resolvedOrgId = resolvePendingOrgId({
+          home,
+          orgId: input.orgId,
+          context: input.context,
+        });
         const record: PendingExecutionRecord = {
           version: 1,
           executionId,
@@ -242,9 +246,15 @@ export const PendingExecutionLive = Layer.succeed(
           idempotencyCapable: input.idempotencyCapable === true,
           redriveClaimedAt: null,
           redriveClaimedBy: null,
-          requester: input.requester ?? requesterFromContext(input.context ?? getMcpRequestContext()),
+          requester:
+            input.requester ?? requesterFromContext(input.context ?? getMcpRequestContext()),
         };
-        const answer = yield* holdOnceEffect(record, home, resolvedOrgId || undefined, input.context);
+        const answer = yield* holdOnceEffect(
+          record,
+          home,
+          resolvedOrgId || undefined,
+          input.context
+        );
         if (answer.kind !== "new") return repeatedAnswer(answer.record);
         // D6 G4 / gRPC-T1: stamp verified ALS claims so wire suites can assert
         // tenant + subject survived Session message rebinding.
