@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { repoRoot, runtimeDir, evidenceDir, chromeExecutable } from "./paths.mjs";
-import { evid, notChecked, passIf, passIfTools, record, section, tool } from "./matrix-lib.mjs";
+import { evid, issuedKeySecret, notChecked, passIf, passIfTools, record, section, tool } from "./matrix-lib.mjs";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -80,42 +80,40 @@ async function main() {
     evid("TEAM-08", "member-role.json", { status: maxRole.status, body: maxRole.json ?? maxRole.text.slice(0, 300) }),
   ]);
 
-  const keys = await req("/api/managed/keys", { tok: ana });
-  const listed = JSON.stringify(keys.json || {});
-  passIf("GW-01", keys.status === 200 && !/clawql-vk-|cqk_live|secret/i.test(listed.replace(/staging-ana-key/g, "")), `keys list after issue; names only ${listed.slice(0, 200)}`, [
-    evid("GW-01", "list-after.json", keys.json),
-  ]);
-
   const issue = await req("/api/managed/keys", {
     method: "POST",
     tok: ana,
-    body: JSON.stringify({ name: "expand-key", scope: ["read"] }),
+    body: JSON.stringify({ name: "expand-key", scope: ["search"] }),
   });
-  const full = issue.json?.key || issue.json?.secret || issue.json?.token || issue.json?.apiKey;
-  const keyId = issue.json?.id || issue.json?.keyId || keys.json?.keys?.[0]?.id;
-  if (full) {
-    const listedTools = await mcp(full, "initialize", {
+  const secret = issuedKeySecret("expand-key", issue.status, issue.json);
+  const keyId = issue.json.key.id;
+
+  const keys = await req("/api/managed/keys", { tok: ana });
+  const listed = keys.json?.keys?.find((k) => k.id === keyId);
+  const secretListed = keys.text.includes(secret) || keys.text.includes(secret.slice(keyId.length + 1));
+  passIf("GW-01", keys.status === 200 && listed?.name === "expand-key" && secret.startsWith(keyId) && !secretListed, `new key shown once; the list has its prefix ${listed?.id ?? "(missing)"}, secret in list=${secretListed}`, [
+    evid("GW-01", "list-after.json", keys.json),
+  ]);
+
+  const initialize = () =>
+    mcp(secret, "initialize", {
       protocolVersion: "2024-11-05",
       capabilities: {},
       clientInfo: { name: "expand", version: "0" },
     });
-    passIf("GW-05", listedTools.status === 200, `issued key initialize ${listedTools.status} ${listedTools.text.slice(0, 180)}`, [
-      evid("GW-05", "mcp-init.txt", listedTools.text.slice(0, 800)),
-    ]);
-    const revoke = await req("/api/managed/keys", {
-      method: "POST",
-      tok: ana,
-      body: JSON.stringify({ action: "revoke", keyId }),
-    });
-    const after = await mcp(full, "tools/list");
-    passIf("GW-08", revoke.status === 200 && after.status === 401, `revoke ${revoke.status}; call after ${after.status}`, [
-      evid("GW-08", "revoke.json", { revoke: revoke.status, after: after.status, body: after.text.slice(0, 200) }),
-    ]);
-  } else {
-    record("GW-05", "fail", `could not read full key from issue response keys=${Object.keys(issue.json || {})}`, [
-      evid("GW-05", "issue-shape.json", { status: issue.status, keys: Object.keys(issue.json || {}) }),
-    ]);
-  }
+  const before = await initialize();
+  passIf("GW-05", before.status === 200, `issued key initialize ${before.status} ${before.text.slice(0, 180)}`, [
+    evid("GW-05", "mcp-init.txt", before.text.slice(0, 800)),
+  ]);
+  const revoke = await req("/api/managed/keys", {
+    method: "POST",
+    tok: ana,
+    body: JSON.stringify({ action: "revoke", keyId }),
+  });
+  const after = await initialize();
+  passIf("GW-08", before.status === 200 && revoke.status === 200 && after.status === 401, `call before ${before.status}; revoke ${revoke.status}; same call after ${after.status}`, [
+    evid("GW-08", "revoke.json", { before: before.status, revoke: revoke.status, after: after.status, body: after.text.slice(0, 200) }),
+  ]);
 
   const boKey = await mcp("org-b-fake", "tools/list");
   passIf("SEC-02", boKey.status === 401, `Org B fake key ${boKey.status}`, [evid("SEC-02", "bokey.json", { status: boKey.status })]);

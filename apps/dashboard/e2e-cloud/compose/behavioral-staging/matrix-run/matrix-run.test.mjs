@@ -7,7 +7,8 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { report } from "./diff-baseline.mjs";
 import { maskText } from "./mask-results.mjs";
-import { rowsInSource } from "./matrix-lib.mjs";
+import { issuedKeySecret, rowsInSource } from "./matrix-lib.mjs";
+import { toolAnswer } from "./outside-write.mjs";
 import { SCRIPTS, unreachedRows } from "./run-scripts.mjs";
 
 const here = import.meta.dirname;
@@ -116,6 +117,23 @@ test("every listed script exists and none records a constant pass", () => {
   }
 });
 
+test("approve and decline rows are scored only from what the outside service received", () => {
+  for (const id of ["REV-02", "REV-03", "REV-07"]) {
+    const calls = SCRIPTS.flatMap((script) =>
+      readFileSync(join(here, script), "utf8").split("\n").filter((line) => line.includes(`record("${id}"`))
+    );
+    assert.equal(calls.length, 1, `${id} is recorded ${calls.length} times`);
+    assert.match(calls[0], /Writes\.length === [01]\b/, id);
+  }
+});
+
+test("a tool answer is read from plain JSON and from a server-sent event", () => {
+  const body = JSON.stringify({ result: { content: [{ text: '{"status":"declined"}' }] } });
+  assert.deepEqual(toolAnswer(body), { status: "declined" });
+  assert.deepEqual(toolAnswer(`event: message\ndata: ${body}\n\n`), { status: "declined" });
+  assert.match(toolAnswer("<html>502</html>").status, /no tool result: <html>502/);
+});
+
 test("the diff separates regressions, unchecked rows, and runner problems", () => {
   const rows = (list) => new Map(list.map(([id, status]) => [id, { id, status, notes: `${id} note` }]));
   const { markdown, regressions } = report({
@@ -137,6 +155,23 @@ test("a reason with pipes and backslashes stays in one table cell", () => {
     problems: [],
   });
   assert.ok(markdown.includes(String.raw`| A-1 | pass | fail | a\|b\\\|c |`), markdown);
+});
+
+test("a script that needs an API key stops when it cannot get one", () => {
+  assert.equal(issuedKeySecret("k", 200, { key: { id: "cqk_1" }, secret: "cqk_1_s" }), "cqk_1_s");
+  assert.throws(
+    () => issuedKeySecret("k", 400, { error: "permission refused" }),
+    /could not issue the API key "k": 400 permission refused/,
+  );
+  // `key` describes the key. Sent as a bearer token it becomes "[object Object]".
+  assert.throws(() => issuedKeySecret("k", 200, { key: { id: "cqk_1" } }), /has no secret/);
+
+  for (const name of SCRIPTS) {
+    const source = readFileSync(join(here, name), "utf8");
+    const issues = [...source.matchAll(/body: JSON\.stringify\(\{\s*name: [^}]*?scope: \[/g)].length;
+    if (!issues || name === "run-matrix.mjs") continue;
+    assert.match(source, /issuedKeySecret\(/, `${name} issues a key without checking it got one`);
+  }
 });
 
 test("token shapes are masked", () => {

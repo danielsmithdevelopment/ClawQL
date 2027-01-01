@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { pathToFileURL } from "node:url";
 import { repoRoot, runtimeDir, evidenceDir, dashboardPackageJson, chromeExecutable } from "../paths.mjs";
-import { listenerPid, record, section, serviceEnv, tool } from "../matrix-lib.mjs";
+import { issuedKeySecret, listenerPid, record, section, serviceEnv, tool } from "../matrix-lib.mjs";
 /**
  * Live re-witness: GW-10, INF-12, SEC-11, VLT-08.
  * No git, no run-results.json, no service restarts, no org deletes.
@@ -315,18 +315,13 @@ const issued = await consoleReq("/api/managed/keys", session.tok, {
     scope: ["execute", "search", "memory", "inference"],
   }),
 });
-const KEY = issued.json?.secret || issued.json?.key || issued.json?.token || issued.json?.plaintext || "";
+const KEY = issuedKeySecret("rewitness-four", issued.status, issued.json);
 summary.keyIssue = {
   status: issued.status,
-  hasSecret: Boolean(KEY),
+  hasSecret: true,
   responseKeys: issued.json ? Object.keys(issued.json) : [],
-  prefix: KEY ? KEY.slice(0, 4) : null,
+  prefix: KEY.slice(0, 4),
 };
-if (!KEY) {
-  writeFileSync(`${evidenceDir + '/witness-reports'}/rewitness-four-state.json`, JSON.stringify({ fail: "key", summary, issue: redact(issued.text).slice(0, 400) }, null, 2));
-  process.exit(3);
-}
-
 const wormBefore = wormQuery("select coalesce(max(chain_index),0) from worm_entries;");
 
 // ---------- GW-10 ----------
