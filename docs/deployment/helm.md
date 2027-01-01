@@ -642,6 +642,18 @@ See **[`manifests/charts/clawql-mcp/values.yaml`](../../manifests/charts/clawql-
 
 **Docker Desktop:** **`make local-k8s-up`** installs **Kyverno**, **bundled HashiCorp Vault** (lighter **`hashicorpvault.server.resources`** in the overlay), and **`helm upgrade --install`** with **`values-docker-desktop.yaml`** (LoadBalancer **8080**, **`provider: default`** (npm parity; use **`--set provider=all-providers`** for full IDP lab), **`vault.hostPath.enabled=true`** and **`vault.hostPath.path=$HOME/.ClawQL`** for **Obsidian** memory via script **`--set`** — not HC Vault naming; **`secretSourcing.requireVaultBackedSecrets: true`** + **`envFromSecret: clawql-provider-env`**; dashboard ingress **`clawql.localhost`** and docs ingress **`docs.localhost`**; signed **`ghcr.io/.../clawql-mcp`**, **`clawql-website`**, and **`clawql-dashboard`**, **`kyverno.imageSignaturePolicy`** enabled with **`matchReleaseNamespaceOnly: true`**). **ingress-nginx** installs unless **`CLAWQL_LOCAL_K8S_INSTALL_INGRESS_NGINX=0`**. **Kustomize** for the MCP manifest: **`CLAWQL_LOCAL_K8S_INSTALLER=kustomize`** — Helm is still required for Kyverno and for templating the **ClusterPolicy**. Unsigned local image build env vars are **not** supported (script exits).
 
+## Client address behind an Ingress (self-hosted)
+
+The gateway and the console use the connecting address for their limits per address. Behind an Ingress that is the address of the Ingress, so **all clients share one limit**. When exactly one proxy you control is in front, let the gateway read the address that this proxy adds:
+
+```yaml
+extraEnv:
+  - name: CLAWQL_CLIENT_IP_SOURCE
+    value: xff:1 # number of trusted proxies
+```
+
+The gateway then uses the last entry of `X-Forwarded-For`, which the proxy writes. What a client puts there itself is ignored. Do not set this without a proxy in front, because clients could then choose their address. The chart does not set it for self-hosted installs. The hosted profile uses `cloudflare` instead: see [Accept only Cloudflare at the Ingress](./ontologiql-dns-and-cloudflare.md#6-accept-only-cloudflare-at-the-ingress).
+
 ## Lint and template (CI / local)
 
 ```bash

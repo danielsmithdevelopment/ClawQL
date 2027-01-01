@@ -6,9 +6,9 @@ metadata:
   labels:
     {{- include "clawql-mcp.labels" . | nindent 4 }}
     app.kubernetes.io/component: dashboard
-  {{- with .Values.dashboard.ingress.annotations }}
+  {{- with include "clawql-mcp.publicIngressAnnotations" (dict "root" $ "ingress" .Values.dashboard.ingress "name" "dashboard.ingress") }}
   annotations:
-    {{- toYaml . | nindent 4 }}
+    {{- . | nindent 4 }}
   {{- end }}
 spec:
   {{- with .Values.dashboard.ingress.className }}

@@ -1524,6 +1524,14 @@ dashboard:
     managedGatewayUrl: ""
     publicGatewayUrl: ""
     clientIpSource: cloudflare
+    # Refuse connections to the console and gateway ingress that do not come from Cloudflare.
+    # Without this, whoever reaches the ingress directly can invent the client address that
+    # clientIpSource reads. Only for ingress-nginx.
+    cloudflareIngress:
+      # Accept only the addresses in files/cloudflare-ip-ranges.txt. Off, because the ingress
+      # controller has to see the real address of each connection. Otherwise this refuses
+      # everybody. See section 6 of docs/deployment/ontologiql-dns-and-cloudflare.md.
+      allowlist: false
     supabaseUrl: ""
     natsUrl: ""
     pendingDatabaseUrl: ""
