@@ -6,7 +6,7 @@
  * Absolute host boundaries may `Effect.runPromise(emitAuthEventEffect(...))`.
  */
 
-import { Effect } from "effect";
+import { Context, Effect } from "effect";
 
 export type AuthEvent =
   | {
@@ -161,6 +161,18 @@ export type AuthEvent =
       type: "DOMAIN_TXT_VERIFIED";
       domain: string;
       timestamp: string;
+    }
+  | {
+      /** Failed tokens above the limit. They have no entries of their own. */
+      type: "AUTH_FAILURES_LIMITED";
+      /** Answered with 429. */
+      count: number;
+      /** Genuine but expired or revoked, so still answered with 401. */
+      genuine: number;
+      /** From how many client addresses. */
+      clients: number;
+      since: string;
+      timestamp: string;
     };
 
 /** Effect-primary sink — hosts inject WORM / logging without Promise domain APIs. */
@@ -188,6 +200,61 @@ export function composeAuthEventSinks(...sinks: AuthEventSink[]): AuthEventSink 
     });
 }
 
+/** What a host learns about one failed token, see {@link AuthFailureReportRef}. */
+export type AuthFailureReport = {
+  /** Events that would have gone to the audit log. */
+  readonly events: AuthEvent[];
+  /**
+   * The token or key was really issued, but may not be used now: expired, revoked, or over
+   * its budget. Set only after the signature or the secret has been checked.
+   */
+  genuine: boolean;
+  /** It is a signed token that has expired, and so can never be valid again. */
+  expired: boolean;
+};
+
+/**
+ * When a host sets this, events about a failed token are added to the report instead of the
+ * audit log. The host then decides whether they get entries of their own.
+ */
+export const AuthFailureReportRef = Context.Reference<AuthFailureReport | undefined>(
+  "clawql/AuthFailureReport",
+  { defaultValue: () => undefined }
+);
+
+/** True when the host collects this event, see {@link AuthFailureReportRef}. */
+export function collectAuthFailureEffect(event: AuthEvent): Effect.Effect<boolean> {
+  return Effect.gen(function* () {
+    if (event.type !== "API_KEY_INVALID" && event.type !== "MCP_TOKEN_VALIDATION_FAILED") {
+      return false;
+    }
+    const report = yield* AuthFailureReportRef;
+    report?.events.push(event);
+    return report !== undefined;
+  });
+}
+
+/** Tell the host that the refused token was genuine, see {@link AuthFailureReport}. */
+export const reportGenuineTokenEffect: Effect.Effect<void> = Effect.gen(function* () {
+  const report = yield* AuthFailureReportRef;
+  if (report) report.genuine = true;
+});
+
+/**
+ * For a failed `jwtVerify`. It checks the signature, the issuer and the audience before the
+ * expiry, so this error only comes for a token that was genuine until it expired.
+ */
+export function reportIfExpiredJwtEffect(cause: unknown): Effect.Effect<void> {
+  const code = (cause as { code?: unknown } | null | undefined)?.code;
+  if (code !== "ERR_JWT_EXPIRED") return Effect.void;
+  return Effect.gen(function* () {
+    const report = yield* AuthFailureReportRef;
+    if (!report) return;
+    report.genuine = true;
+    report.expired = true;
+  });
+}
+
 /** Append an auth event through the injected sink (no-op when unset). */
 export function emitAuthEventEffect(
   sink: AuthEventSink | undefined,
@@ -195,6 +262,7 @@ export function emitAuthEventEffect(
 ): Effect.Effect<void> {
   if (!sink) return Effect.void;
   return Effect.gen(function* () {
+    if (yield* collectAuthFailureEffect(event)) return;
     const result = sink(event);
     // Effect-primary sinks return Effect; sync push-style test sinks return void.
     if (result != null && Effect.isEffect(result)) {
