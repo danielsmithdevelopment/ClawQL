@@ -26,6 +26,8 @@ export type PaymentsPayoutCreateOptions = {
   creatorId?: string;
   tenantId?: string;
   description?: string;
+  /** Bank payouts: repeat with the same value to be sure that it is paid once. */
+  idempotencyKey?: string;
   json?: boolean;
 };
 
@@ -95,7 +97,7 @@ export async function runPaymentsPayoutCreate(
 ): Promise<number> {
   if (options.amountUsd === undefined || !Number.isFinite(options.amountUsd)) {
     console.error(
-      "Usage: clawql payments payout create --amount 25 [--destination bank|usdc] [--account acct_xxx | --wallet 0x...]"
+      "Usage: clawql payments payout create --amount 25 [--destination bank|usdc] [--account acct_xxx | --wallet 0x...] [--idempotency-key KEY]"
     );
     return 1;
   }
@@ -110,6 +112,7 @@ export async function runPaymentsPayoutCreate(
         creatorId: options.creatorId,
         tenantId: options.tenantId,
         description: options.description,
+        idempotencyKey: options.idempotencyKey,
       });
     })
   );

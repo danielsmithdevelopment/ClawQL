@@ -83,6 +83,10 @@ const payoutCreateSchema = {
   creatorId: z.string().optional().describe("Creator id with saved payout preference"),
   tenantId: z.string().optional(),
   description: z.string().optional(),
+  idempotencyKey: z
+    .string()
+    .optional()
+    .describe("Bank payouts: send the same value again after a timeout, so that it is paid once"),
   mandateJwt: z.string().optional().describe("AP2 Payment Mandate JWT when required"),
 };
 
@@ -282,6 +286,7 @@ export function createPaymentsToolsPlugin(env: NodeJS.ProcessEnv = process.env):
               creatorId?: string;
               tenantId?: string;
               description?: string;
+              idempotencyKey?: string;
               mandateJwt?: string;
             };
             await assertAp2IfRequired(env, a.mandateJwt);
@@ -296,6 +301,7 @@ export function createPaymentsToolsPlugin(env: NodeJS.ProcessEnv = process.env):
                   creatorId: a.creatorId,
                   tenantId: a.tenantId,
                   description: a.description,
+                  idempotencyKey: a.idempotencyKey,
                 });
               }),
               env

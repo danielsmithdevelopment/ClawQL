@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Context, Effect, Layer } from "effect";
 import { PaymentAuditService } from "../plugin/payment-audit-service.js";
 import {
@@ -88,6 +89,15 @@ export class AdyenCheckoutService extends Context.Service<
   }
 >()("clawql/AdyenCheckoutService") {}
 
+/** The same content gives the same text, whatever the order of the fields. */
+function sortKeys(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sortKeys);
+  if (!value || typeof value !== "object") return value;
+  return Object.entries(value)
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([key, inner]) => [key, sortKeys(inner)]);
+}
+
 function toMinorUnits(amountUsd: number, currency: string): number {
   const decimals = currency.toUpperCase() === "JPY" || currency.toUpperCase() === "KRW" ? 0 : 2;
   return Math.round(amountUsd * 10 ** decimals);
@@ -121,7 +131,8 @@ export function adyenCheckoutLiveLayer(
 
       const adyenFetch = async (
         path: string,
-        body: Record<string, unknown>
+        body: Record<string, unknown>,
+        idempotencyKey?: string
       ): Promise<Record<string, unknown>> => {
         const { apiKey } = ensureConfigured();
         const url = `${adyenCheckoutApiBase(env)}/${adyenApiVersion(env)}${path}`;
@@ -130,6 +141,7 @@ export function adyenCheckoutLiveLayer(
           headers: {
             "Content-Type": "application/json",
             "X-API-Key": apiKey,
+            ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
           },
           body: JSON.stringify(body),
         });
@@ -213,16 +225,32 @@ export function adyenCheckoutLiveLayer(
 
           const raw = yield* Effect.tryPromise({
             try: () =>
-              adyenFetch("/payments", {
-                merchantAccount: merchant,
-                amount: { currency, value },
-                reference,
-                returnUrl: input.returnUrl ?? "https://example.com/adyen/return",
-                paymentMethod: input.paymentMethod,
-                shopperReference: input.shopperReference,
-                shopperEmail: input.shopperEmail,
-                channel: "Web",
-              }),
+              adyenFetch(
+                "/payments",
+                {
+                  merchantAccount: merchant,
+                  amount: { currency, value },
+                  reference,
+                  returnUrl: input.returnUrl ?? "https://example.com/adyen/return",
+                  paymentMethod: input.paymentMethod,
+                  shopperReference: input.shopperReference,
+                  shopperEmail: input.shopperEmail,
+                  channel: "Web",
+                },
+                // Adyen charges again for the same reference, but not for the same key. Everything
+                // that makes it another payment is in the key, or Adyen gives the old answer.
+                createHash("sha256")
+                  .update(
+                    JSON.stringify([
+                      merchant,
+                      reference,
+                      value,
+                      currency,
+                      sortKeys(input.paymentMethod),
+                    ])
+                  )
+                  .digest("hex")
+              ),
             catch: (cause) =>
               cause instanceof AdyenError
                 ? cause

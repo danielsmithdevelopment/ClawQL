@@ -33,6 +33,7 @@ export type PaymentEventKind =
   | "PAYOUT_INITIATED"
   | "PAYOUT_PAID"
   | "PAYOUT_FAILED"
+  | "PAYOUT_UNCONFIRMED"
   | "RAMP_FUND_CREATED"
   | "RAMP_VIRTUAL_CARD_ISSUED"
   | "RAMP_AGENT_CARD_ISSUED"
@@ -59,6 +60,7 @@ export type PaymentEventKind =
   | "COMPENSATION_CASHOUT_STAGED"
   | "COMPENSATION_CASHOUT_COMPLETED"
   | "COMPENSATION_CASHOUT_FAILED"
+  | "COMPENSATION_CASHOUT_SETTLED"
   | "COMPENSATION_CANCELLED"
   | "ORG_PROVISIONED"
   | "ORG_MEMBER_ADDED"
@@ -680,6 +682,26 @@ export function buildPayoutFailedEntry(input: {
   });
 }
 
+/** The payout was sent, but nobody could tell whether it went through. */
+export function buildPayoutUnconfirmedEntry(input: {
+  tenantId: string;
+  /** Stripe transfer group or transaction hash to look up. */
+  reference: string;
+  reason: string;
+  correlationId?: string;
+}): PaymentWormEntry {
+  return buildPaymentWormEntry({
+    eventKind: "PAYOUT_UNCONFIRMED",
+    summary: `Payout ${input.reference} has an unknown outcome: ${input.reason}`,
+    correlationId: input.correlationId,
+    payload: {
+      provider: "payouts",
+      tenant_id: input.tenantId,
+      resource: input.reference,
+    },
+  });
+}
+
 export function buildRampFundCreatedEntry(input: {
   tenantId: string;
   fundId: string;
@@ -1204,6 +1226,35 @@ export function buildCompensationCashoutFailedEntry(input: {
       plan: input.destination,
       reason: input.failureReason.slice(0, 120),
       recruitment_id: input.recruitmentId,
+    },
+  });
+}
+
+/** An operator decided what happened to a cash-out with an unknown outcome. */
+export function buildCompensationCashoutSettledEntry(input: {
+  tenantId: string;
+  actionId: string;
+  agentId: string;
+  outcome: "paid" | "not_paid";
+  payoutId?: string;
+  unchecked?: boolean;
+  operator: string;
+  reason: string;
+}): PaymentWormEntry {
+  return buildPaymentWormEntry({
+    eventKind: "COMPENSATION_CASHOUT_SETTLED",
+    summary: `Compensation cash-out ${input.actionId} settled as ${
+      input.outcome === "paid"
+        ? `paid (${input.payoutId}${input.unchecked ? ", could not be checked" : ""})`
+        : "not paid"
+    } by ${input.operator}: ${input.reason}`,
+    correlationId: input.actionId,
+    payload: {
+      provider: "compensation",
+      tenant_id: input.tenantId,
+      resource: input.actionId,
+      agent_id: input.agentId,
+      reason: input.reason,
     },
   });
 }

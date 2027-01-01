@@ -45,6 +45,8 @@ export {
   stagePendingAction,
   type CompensationPendingKind,
   type PendingActionRecord,
+  type CashoutSettlement,
+  type SentPayout,
   type PendingActionStatus,
 } from "./pending-actions.js";
 export {

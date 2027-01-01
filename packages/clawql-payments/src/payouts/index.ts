@@ -19,6 +19,7 @@ export {
   payoutLiveLayer,
   type ConnectAccountResult,
   type ConnectOnboardingLinkResult,
+  type FoundPayout,
   type PayoutResult,
 } from "./payout-service.js";
 export {

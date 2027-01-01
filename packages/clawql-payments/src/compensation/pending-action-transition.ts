@@ -7,11 +7,19 @@
 
 import { Data, Effect } from "effect";
 
-/** Pending-action lifecycle — single source for the transition table. */
-export type PendingActionStatus = "pending" | "executed" | "cancelled" | "expired";
+/**
+ * Pending-action lifecycle — single source for the transition table.
+ * "executing" is saved before money can move. It stays until the outcome is known, also after a crash.
+ */
+export type PendingActionStatus = "pending" | "executing" | "executed" | "cancelled" | "expired";
 
 export type PendingActionEvent =
-  { readonly _tag: "Confirm" } | { readonly _tag: "Cancel" } | { readonly _tag: "Expire" };
+  | { readonly _tag: "Begin" }
+  | { readonly _tag: "Confirm" }
+  /** The money certainly did not move, so the action may be tried again or cancelled. */
+  | { readonly _tag: "GiveBack" }
+  | { readonly _tag: "Cancel" }
+  | { readonly _tag: "Expire" };
 
 export class PendingActionIllegalTransition extends Data.TaggedError(
   "PendingActionIllegalTransition"
@@ -36,8 +44,23 @@ export function transitionPendingAction(
 ): Effect.Effect<PendingActionTransition, PendingActionIllegalTransition> {
   return Effect.gen(function* () {
     switch (event._tag) {
-      case "Confirm": {
+      case "Begin": {
         if (from === "pending") {
+          return { status: "executing" as const, alreadyDone: false };
+        }
+        if (from === "executing" || from === "executed") {
+          return { status: from, alreadyDone: true };
+        }
+        return yield* new PendingActionIllegalTransition({ from, event: "Begin" });
+      }
+      case "GiveBack": {
+        if (from === "executing") {
+          return { status: "pending" as const, alreadyDone: false };
+        }
+        return yield* new PendingActionIllegalTransition({ from, event: "GiveBack" });
+      }
+      case "Confirm": {
+        if (from === "pending" || from === "executing") {
           return { status: "executed" as const, alreadyDone: false };
         }
         if (from === "executed") {
@@ -62,7 +85,7 @@ export function transitionPendingAction(
           return { status: "expired" as const, alreadyDone: true };
         }
         // Already terminal without expiry — leave unchanged as idempotent refuse-to-mutate.
-        if (from === "executed" || from === "cancelled") {
+        if (from === "executing" || from === "executed" || from === "cancelled") {
           return { status: from, alreadyDone: true };
         }
         return yield* new PendingActionIllegalTransition({ from, event: "Expire" });

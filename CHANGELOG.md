@@ -86,6 +86,7 @@ helm upgrade --install clawql ./manifests/charts/clawql-mcp \
 
 - **Prettier autofix does not push without `PRETTIER_AUTOFIX_TOKEN`.** A push with the default `GITHUB_TOKEN` starts no CI. When the secret is unset and `npm run format` changes files, the job fails and prints `run npm run format`.
 - **Pulumi edge CI 401 on account-scoped Cloudflare tokens** — `/user/tokens/verify` often returns 401 for Workers account tokens after R2 bucket create succeeds. Accept `CLOUDFLARE_API_TOKEN_ID` (or explicit `CLAWQL_R2_*` S3 keys) when deriving R2 credentials for the Pulumi state backend ([`scripts/pulumi/ensure-r2-state-backend.sh`](scripts/pulumi/ensure-r2-state-backend.sh)).
+- **Agent compensation: a deposit or cash-out that was confirmed more than once could be paid more than once.** Each action now happens at most once, also after a crash or a lost answer from Stripe. When the outcome is unknown, the confirm stops and says what to look up. If a later confirm cannot find out either, an operator settles it with `payments compensation settle`, which needs a reason and writes an audit entry. A cash-out that an earlier version staged is refused until it is settled or staged again, because it can have been paid without a trace. USDC payouts are saved before they are sent, and only that same transaction is sent again. Amounts must be in whole cents. Bank payouts send a Stripe idempotency key, and `payout create` accepts `--idempotency-key`.
 
 ### Added
 

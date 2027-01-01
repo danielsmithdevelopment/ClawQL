@@ -75,6 +75,7 @@ import {
   runPaymentsCompensationApprove,
   runPaymentsCompensationConfirm,
   runPaymentsCompensationCancel,
+  runPaymentsCompensationSettle,
   runPaymentsOrgAllocate,
   runPaymentsOrgCreate,
   runPaymentsOrgDistribute,
@@ -181,6 +182,9 @@ export type PaymentsCliOptions = {
   provider?: OffRampProvider;
   paymentMethodId?: string;
   actionId?: string;
+  outcome?: string;
+  payoutId?: string;
+  balanceTaken?: string;
   code?: string;
   reason?: CompensationReason;
   recruitmentId?: string;
@@ -505,6 +509,7 @@ export async function runPaymentsPayoutCreateCmd(
   options: PaymentsCliOptions = {}
 ): Promise<number> {
   return runPaymentsPayoutCreate({
+    idempotencyKey: options.idempotencyKey,
     amountUsd: options.amount,
     destination: options.destination,
     accountId: options.accountId,
@@ -1031,6 +1036,20 @@ export async function runPaymentsCompensationCancelCmd(
   return runPaymentsCompensationCancel({
     actionId: options.actionId,
     code: options.code,
+    json: options.json,
+  });
+}
+
+export async function runPaymentsCompensationSettleCmd(
+  options: PaymentsCliOptions & { reasonText?: string } = {}
+): Promise<number> {
+  return runPaymentsCompensationSettle({
+    actionId: options.actionId,
+    outcome: options.outcome,
+    reason: options.reasonText,
+    operator: options.principal,
+    payoutId: options.payoutId,
+    balanceTaken: options.balanceTaken,
     json: options.json,
   });
 }

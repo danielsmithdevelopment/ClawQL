@@ -157,6 +157,8 @@ export async function runPaymentsCompensationCashout(
     })
   );
   if (options.confirm) {
+    // Needed to confirm again when the outcome is unknown.
+    console.error(`action_id: ${staged.actionId}\ncode:      ${staged.confirmationCode}`);
     const result = await runPaymentsEffect(
       Effect.gen(function* () {
         const comp = yield* AgentCompensationService;
@@ -231,6 +233,106 @@ export async function runPaymentsCompensationConfirm(
   } else {
     console.log(`Confirmed action ${options.actionId}`);
     console.log(JSON.stringify(result, null, 2));
+  }
+  return 0;
+}
+
+export type PaymentsCompensationSettleOptions = {
+  actionId?: string;
+  outcome?: string;
+  reason?: string;
+  operator?: string;
+  payoutId?: string;
+  balanceTaken?: string;
+  json?: boolean;
+};
+
+/** Without an action id it lists what still needs attention. */
+export async function runPaymentsCompensationSettle(
+  options: PaymentsCompensationSettleOptions = {}
+): Promise<number> {
+  const actionId = options.actionId?.trim();
+  if (!actionId) {
+    const open = await runPaymentsEffect(
+      Effect.gen(function* () {
+        return yield* (yield* AgentCompensationService).listUnsettled();
+      })
+    );
+    if (options.json) {
+      // Without the confirmation code: this list is for finding actions, not for running them.
+      const actions = open.map(({ confirmationCode: _code, ...action }) => action);
+      console.log(JSON.stringify({ actions }, null, 2));
+      return 0;
+    }
+    if (open.length === 0) {
+      console.log("No cash-out has an unknown outcome, and no audit entry is missing.");
+    }
+    for (const action of open) {
+      const { sent } = action.execution ?? {};
+      console.log(
+        `${action.actionId}  ${action.createdAt}  ${action.agentId}  $${Number(action.args.amountUsd).toFixed(2)}  ` +
+          (action.auditMissing
+            ? "done, but audit entries are missing: confirm it again to write them"
+            : sent
+              ? `look for ${sent.usdc ? `transaction ${sent.usdc.txHash}` : `transfer group ${sent.key} in Stripe`}`
+              : action.stepsAreSaved
+                ? "confirm it again"
+                : `earlier version, ${action.status}: it may have been tried`)
+      );
+    }
+    return 0;
+  }
+  const outcome = { paid: "paid", "not-paid": "not_paid" }[options.outcome ?? ""] as
+    "paid" | "not_paid" | undefined;
+  const balanceTaken = { yes: true, no: false }[options.balanceTaken ?? ""];
+  if (
+    !outcome ||
+    !options.reason?.trim() ||
+    (outcome === "paid" && !options.payoutId?.trim()) ||
+    (options.balanceTaken !== undefined && balanceTaken === undefined)
+  ) {
+    console.error(
+      "Usage: clawql payments compensation settle  (lists cash-outs with an unknown outcome, and missing audit entries)\n" +
+        "       clawql payments compensation settle --action-id ID --outcome paid --payout-id tr_… --reason TEXT [--principal operator:name]\n" +
+        "       clawql payments compensation settle --action-id ID --outcome not-paid --reason TEXT [--principal operator:name]\n" +
+        "Look in Stripe or on the chain first. For a cash-out from an earlier version, also say whether the amount\n" +
+        "is already gone from the agent's balance: --balance-taken yes|no"
+    );
+    return 1;
+  }
+  const operator = options.operator?.trim() || process.env.USER?.trim() || "operator:cli";
+  const record = await runPaymentsEffect(
+    Effect.gen(function* () {
+      const comp = yield* AgentCompensationService;
+      return yield* comp.settle({
+        actionId,
+        outcome,
+        reason: options.reason!,
+        operator,
+        payoutId: options.payoutId,
+        balanceTaken,
+      });
+    })
+  );
+  if (options.json) {
+    const { confirmationCode: _code, ...action } = record;
+    console.log(JSON.stringify(action, null, 2));
+  } else {
+    console.log(
+      outcome === "paid"
+        ? `Settled ${actionId} as paid (${options.payoutId})`
+        : `Settled ${actionId} as not paid. The agent has the money, and the action is ${record.status}`
+    );
+  }
+  if (outcome === "paid" && !options.json) {
+    if (record.execution?.settled?.unchecked) {
+      console.log(`Nobody could look up ${options.payoutId}. Check the id yourself.`);
+    }
+    if (!record.stepsAreSaved && record.args.source === "credits") {
+      console.log(
+        `The paid amount, $${Number(record.result?.amountUsd).toFixed(2)}, uses the current credit rate. Check it when the rate has changed since.`
+      );
+    }
   }
   return 0;
 }
