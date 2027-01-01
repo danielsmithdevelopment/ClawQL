@@ -1464,6 +1464,8 @@ async function main(): Promise<void> {
   }
 
   if (cmd === "payments") {
+    const { ensureProcessWormHostBooted } = await import("../composition/process-worm-host.js");
+    await ensureProcessWormHostBooted();
     const amount =
       typeof flags.amount === "string" && flags.amount
         ? Number.parseFloat(flags.amount)
