@@ -30,6 +30,33 @@ function inTaxYear(ts: string, taxYear: number): boolean {
   return Number.isFinite(d.getTime()) && d.getUTCFullYear() === taxYear;
 }
 
+/**
+ * Keeps one entry per payment. A cash-out has its own entry, and the payout that carried it can have
+ * one too, with the same payout id. The cash-out is kept, because it names the agent and is in dollars.
+ */
+function onePerPayment(entries: readonly PaymentWormEntry[]): PaymentWormEntry[] {
+  const evidence = entries.filter((entry) => EVIDENCE_KINDS.has(entry.action));
+  const cashouts = new Set(
+    evidence
+      .filter((entry) => entry.action === "COMPENSATION_CASHOUT_COMPLETED")
+      .map((entry) => entry.payload.resource)
+  );
+  const seen = new Set<string>();
+  return evidence.filter(({ action, payload }) => {
+    const { resource } = payload;
+    if (!resource) return true;
+    if (action === "PAYOUT_PAID") {
+      if (cashouts.has(resource)) return false;
+      // Stripe moved a balance to its owner's bank account. The payment was the transfer before it.
+      if (resource.startsWith("po_") && !payload.agent_id) return false;
+    }
+    const key = `${action}:${resource}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 export type BuildTaxEvidencePackOptions = {
   taxYear: number;
   skipVerify?: boolean;
@@ -59,8 +86,8 @@ async function buildTaxEvidencePackImpl(
   const entries = await listPaymentAuditEntries(options.limit ?? 100_000, env);
   const rows: TaxEvidenceRow[] = [];
 
-  for (const entry of entries) {
-    if (!EVIDENCE_KINDS.has(entry.action)) continue;
+  // Before the year is looked at: the two entries of one payment can be in different years.
+  for (const entry of onePerPayment(entries)) {
     if (!inTaxYear(entry.ts, taxYear)) continue;
     const accounting = resolveEntryAccounting(entry);
     const partyId = accounting.counterpartyId || entry.payload.agent_id || "";
