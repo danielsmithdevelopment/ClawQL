@@ -1367,7 +1367,7 @@ export function AgentChatPage() {
           <AgentChatThreadList />
           <section
             className={cn(
-              "flex min-h-[28rem] flex-col overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10 min-[1440px]:min-h-0 max-md:min-h-0 max-md:flex-1",
+              "flex min-h-[max(28rem,calc(100dvh-12rem))] flex-col overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10 min-[1440px]:min-h-0 max-md:min-h-0 max-md:flex-1",
               phoneThreadOpen && phoneSurface === "chat" ? null : "max-md:hidden"
             )}
           >

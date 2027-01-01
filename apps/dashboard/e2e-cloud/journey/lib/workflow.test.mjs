@@ -86,7 +86,10 @@ describe("launch journey nightly failures", () => {
       "utf8"
     );
     // GitHub matches workflows by this name, so a rename must change both files.
-    const watched = JSON.parse(/^    workflows: (\[.*\])$/m.exec(reporter)[1]);
+    // Prettier may wrap the list onto the next line once it grows past one line.
+    const watched = [.../workflows:\s*\[([\s\S]*?)\]/m.exec(reporter)[1].matchAll(/"([^"]+)"/g)].map(
+      (match) => match[1]
+    );
     assert.ok(watched.includes(name), `nightly-failure-issue.yml does not watch "${name}"`);
   });
 });

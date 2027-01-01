@@ -4,6 +4,8 @@ import {
   isManagedHomePath,
   peekManagedHomePrefetch,
   prefetchManagedHome,
+  readResolvedManagedHome,
+  takeManagedHomePrefetch,
   resetManagedHomePrefetchForTests,
 } from "@/lib/managed/home-prefetch";
 
@@ -41,5 +43,21 @@ describe("managed home prefetch", () => {
       "/api/managed/review",
       "/api/managed/usage",
     ]);
+  });
+
+  it("gives Home the sign-in data once, then makes later visits load again", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({ ok: true, json: async () => ({}) }))
+    );
+    const atSignIn = prefetchManagedHome();
+    const bundle = await atSignIn;
+    expect(readResolvedManagedHome()).toBe(bundle);
+
+    expect(takeManagedHomePrefetch()).toBe(atSignIn);
+    expect(readResolvedManagedHome()).toBeNull();
+    expect(takeManagedHomePrefetch()).toBeNull();
+
+    expect(prefetchManagedHome()).not.toBe(atSignIn);
   });
 });

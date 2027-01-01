@@ -137,6 +137,10 @@ describe("Postgres suites workflow", () => {
   it("opens an issue when the nightly run fails", () => {
     const name = /^name: (.+)$/m.exec(yml)[1];
     const reporter = readFileSync(join(workflows, "nightly-failure-issue.yml"), "utf8");
-    assert.ok(JSON.parse(/^    workflows: (\[.*\])$/m.exec(reporter)[1]).includes(name));
+    // Prettier wraps the list onto the next line once it no longer fits on one line.
+    const watched = [.../workflows:\s*\[([\s\S]*?)\]/m.exec(reporter)[1].matchAll(/"([^"]+)"/g)].map(
+      (match) => match[1]
+    );
+    assert.ok(watched.includes(name));
   });
 });

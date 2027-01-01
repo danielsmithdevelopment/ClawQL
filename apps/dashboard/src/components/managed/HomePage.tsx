@@ -12,8 +12,8 @@ import { type ManagedAuditApiChain } from "@/lib/managed/client";
 import type { OnboardingChecklistState } from "@/lib/managed/live/onboarding-checklist";
 import {
   loadManagedHome,
-  peekManagedHomePrefetch,
   readResolvedManagedHome,
+  takeManagedHomePrefetch,
   type ManagedHomeBundle,
   type ManagedHomePart,
 } from "@/lib/managed/home-prefetch";
@@ -139,6 +139,7 @@ export function HomePage() {
   );
   const [failed, setFailed] = useState<readonly ManagedHomePart[]>(initial?.failed ?? []);
   const [loading, setLoading] = useState(!initial);
+  const [paintedFromSignIn] = useState(Boolean(initial));
   const [loadError, setLoadError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [copiedTarget, setCopiedTarget] = useState<string | null>(null);
@@ -173,9 +174,10 @@ export function HomePage() {
   }, [session.orgName]);
 
   useEffect(() => {
-    if (readResolvedManagedHome()) return;
+    const fromSignIn = takeManagedHomePrefetch();
+    if (paintedFromSignIn || readResolvedManagedHome()) return;
     let cancelled = false;
-    void (peekManagedHomePrefetch() ?? loadManagedHome())
+    void (fromSignIn ?? loadManagedHome())
       .then((bundle) => {
         if (cancelled) return;
         const view = homeViewFromBundle(bundle, session.orgName);
@@ -206,7 +208,7 @@ export function HomePage() {
     return () => {
       cancelled = true;
     };
-  }, [session.orgName]);
+  }, [session.orgName, paintedFromSignIn]);
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const visibleNeedsYou = useMemo(() => {

@@ -17,6 +17,11 @@ export {
   type VerifyAccessTokenOptions,
 } from "./auth/supabase-auth-service.js";
 export {
+  bindSupabaseOrgMembershipEffect,
+  type BindSupabaseOrgMembershipInput,
+  type BindSupabaseOrgMembershipResult,
+} from "./auth/org-membership.js";
+export {
   assertRecentAuthenticationEffect,
   DEFAULT_ACCOUNT_DELETE_MAX_AUTH_AGE_SECONDS,
   loadAccountDeleteMaxAuthAgeSecondsEffect,
