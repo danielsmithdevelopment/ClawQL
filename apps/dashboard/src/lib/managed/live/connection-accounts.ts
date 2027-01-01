@@ -71,6 +71,8 @@ export type ConnectionAccountRecord = {
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly createdByUserId: string;
+  /** Written by the gateway when the provider answers 401 to this credential. */
+  readonly upstreamRejectedAt?: string;
 };
 
 type AccountsFile = {
@@ -228,7 +230,9 @@ export const listConnectionAccountsEffect = (input: {
           orgId: input.orgId,
           accountId: account.id,
         });
-        return account;
+        return account.upstreamRejectedAt
+          ? { ...account, status: "needs-attention" as const }
+          : account;
       } catch (e: unknown) {
         const reason =
           e && typeof e === "object" && "reason" in e
@@ -623,6 +627,7 @@ export const addOrRotateConnectionAccountEffect = (
           ownership: input.ownership ?? existing.ownership,
           status: "connected",
           updatedAt: now,
+          upstreamRejectedAt: undefined,
         };
         return {
           accounts: accounts.map((a) => (a.id === rotated.id ? rotated : a)),
@@ -770,6 +775,7 @@ export const upsertOAuthConnectionAccountEffect = (input: {
           authMethod: "oauth_code",
           status: "connected",
           updatedAt: now,
+          upstreamRejectedAt: undefined,
         };
         return {
           accounts: accounts.map((a) => (a.id === rotated.id ? rotated : a)),

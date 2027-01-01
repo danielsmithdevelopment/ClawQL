@@ -217,7 +217,7 @@ export function StreamsLanding() {
             </p>
           </li>
           <li>
-            <h3 className="streams-scale-title">WORM on every action</h3>
+            <h3 className="streams-scale-title">Hash-chained audit trail</h3>
             <p className="streams-mode__detail">
               Reactive ingest never waits on the model. Forensic reconstruction is a hash chain you own, not a vendor
               console export.

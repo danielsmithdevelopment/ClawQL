@@ -8,6 +8,7 @@
  */
 
 import { hostedSelfServeCheckoutOpen } from './pricing'
+import { publicEnv, type PublicEnv } from './public-env'
 
 export const REQUIRED_PRODUCTION_SIGNUP_ENV_KEYS = [
   'NEXT_PUBLIC_SUPABASE_URL',
@@ -77,7 +78,7 @@ export type SignupGuardValidationResult = {
  * Never silently downgrades to the waitlist when real sign-up is requested.
  */
 export function validateWebsiteSignupEnv(
-  env: NodeJS.ProcessEnv = process.env,
+  env: PublicEnv = publicEnv,
   opts?: { readonly hostedCheckoutOpen?: boolean },
 ): SignupGuardValidationResult {
   const pricesOpen = opts?.hostedCheckoutOpen ?? hostedSelfServeCheckoutOpen
@@ -122,12 +123,12 @@ export function validateWebsiteSignupEnv(
 }
 
 /**
- * Only show the console "Sign in" link on the public /signup page when real
+ * Only show a console "Sign in" link on the website when real
  * hosted sign-up is open — never link prospects to an unlaunched console while
  * hosted sign-up is still closed (waitlist mode).
  */
 export function shouldShowSignupConsoleSignInLink(
-  env: NodeJS.ProcessEnv = process.env,
+  env: PublicEnv = publicEnv,
   opts?: { readonly hostedCheckoutOpen?: boolean },
 ): boolean {
   const pricesOpen = opts?.hostedCheckoutOpen ?? hostedSelfServeCheckoutOpen

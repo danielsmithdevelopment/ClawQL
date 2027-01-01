@@ -52,7 +52,17 @@ export function redactErrorMessage(raw: string): string {
     /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,
     "[redacted-jwt]"
   );
-  out = out.replace(/\b(?:sk|rk|pk|cqk)_[A-Za-z0-9]{8,}\b/g, "[redacted-key]");
+  // Underscores and dashes are part of these keys: cqk_<id>_<secret>, clpair_<org>.<secret>, sk_live_….
+  out = out.replace(
+    /\b(?:sk|rk|pk|cqk|whsec|gh[opsur]|github_pat|clpair|clrnr)_[A-Za-z0-9_.-]{8,}/g,
+    "[redacted-key]"
+  );
+  out = out.replace(/\bxox[a-z](?:\.xox[a-z])?-[A-Za-z0-9-]{8,}/g, "[redacted-key]");
+  out = out.replace(/\bhv[bs]\.[A-Za-z0-9_-]{8,}/g, "[redacted-key]");
+  out = out.replace(
+    /\b((?:sb|clawql-supabase|clawql-desktop)-[a-z-]*token)=[^;\s]+/gi,
+    "$1=[redacted]"
+  );
   if (
     !decideReleaseForText({
       text: out,

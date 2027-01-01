@@ -9,6 +9,7 @@ import {
   PageErrorState,
   PageLoadingState,
   formatActionableError,
+  type PageSource,
 } from "@/components/managed/PageState";
 import { StatusDot } from "@/components/managed/StatusDot";
 import { TabBar } from "@/components/managed/TabBar";
@@ -42,7 +43,7 @@ export function ReviewPage() {
   const [items, setItems] = useState<ReviewItem[]>([]);
   const [blocks, setBlocks] = useState<ReviewBlock[]>([]);
   const [policies, setPolicies] = useState<ApprovalPolicyRow[]>([]);
-  const [source, setSource] = useState<"live" | "fixture" | "loading">("loading");
+  const [source, setSource] = useState<PageSource>("loading");
   const [selectedId, setSelectedId] = useState<string | null>(deepLinkItem);
   const [policyId, setPolicyId] = useState<string | null>(null);
   const [onlyMine, setOnlyMine] = useState(true);
@@ -81,7 +82,7 @@ export function ReviewPage() {
         setItems([]);
         setBlocks([]);
         setPolicies([]);
-        setSource("live");
+        setSource("failed");
         setLoadError(
           err instanceof Error
             ? err.message
@@ -201,9 +202,11 @@ export function ReviewPage() {
         Review source:{" "}
         {source === "loading"
           ? "…"
-          : source === "live"
-            ? "Pending executions + org risk rules"
-            : "Sample data"}
+          : source === "failed"
+            ? "not loaded"
+            : source === "live"
+              ? "Pending executions + org risk rules"
+              : "Sample data"}
       </p>
       {loadError ? (
         <PageErrorState
@@ -219,7 +222,7 @@ export function ReviewPage() {
         value={section}
         onChange={setSection}
         tabs={[
-          { id: "queue", label: "Queue", count: items.length },
+          { id: "queue", label: "Queue", count: source === "failed" ? undefined : items.length },
           { id: "blocks", label: "Blocked", count: blocks.length },
           { id: "policies", label: "Approval policies" },
         ]}
@@ -230,7 +233,7 @@ export function ReviewPage() {
           policies={policies}
           selectedId={policyId}
           onSelect={setPolicyId}
-          source={source === "loading" ? "live" : source}
+          source={source === "fixture" ? "fixture" : "live"}
         />
       ) : null}
 
@@ -266,10 +269,22 @@ export function ReviewPage() {
             value={filter}
             onChange={setFilter}
             tabs={[
-              { id: "all", label: "All", count: items.length },
-              { id: "change", label: "Changes", count: counts.change },
-              { id: "source", label: "New sources", count: counts.source },
-              { id: "permission", label: "Permissions", count: counts.permission },
+              { id: "all", label: "All", count: source === "failed" ? undefined : items.length },
+              {
+                id: "change",
+                label: "Changes",
+                count: source === "failed" ? undefined : counts.change,
+              },
+              {
+                id: "source",
+                label: "New sources",
+                count: source === "failed" ? undefined : counts.source,
+              },
+              {
+                id: "permission",
+                label: "Permissions",
+                count: source === "failed" ? undefined : counts.permission,
+              },
             ]}
           />
 
@@ -284,7 +299,7 @@ export function ReviewPage() {
 
           {source === "loading" ? (
             <PageLoadingState label="Loading review queue…" testId="review-loading" />
-          ) : !selected ? (
+          ) : source === "failed" ? null : !selected ? (
             <div className="rounded-xl border border-dashed border-slate-300 bg-white px-6 py-12 text-center">
               <p className="text-sm font-medium text-slate-800" data-testid="review-empty">
                 {NEEDS_YOU_EMPTY}
@@ -292,6 +307,11 @@ export function ReviewPage() {
               <p className="mt-1 text-sm text-slate-500">
                 New pending changes and sources will show up here.
               </p>
+              <div className="mt-4 flex justify-center">
+                <Button type="button" variant="outline" onClick={() => setSection("policies")}>
+                  See approval policies
+                </Button>
+              </div>
             </div>
           ) : (
             <div className="grid gap-4 lg:grid-cols-[minmax(16rem,20rem)_1fr]">

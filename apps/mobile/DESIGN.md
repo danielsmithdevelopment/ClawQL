@@ -1,24 +1,24 @@
 # PhoneApprove design system
 
 **System:** [Material Design 3](https://m3.material.io/)  
-**Visual reference:** ClawQL Cloud console + brand mark (navy field, orange **Q**)  
-**Generator:** [`@material/material-color-utilities`](https://www.npmjs.com/package/@material/material-color-utilities) `themeFromSourceColor`  
-**Primary seed:** Console navy `#12182b` → blue chrome / surfaces / selection  
-**Action accent:** Brand orange `#FF5636` → filled CTAs only  
+**Visual reference:** Ontologiql console + brand mark (ink field, copper mark)  
+**Generator:** [`@material/material-color-utilities`](https://www.npmjs.com/package/@material/material-color-utilities) `themeFromSourceColor` for the copper accent. Ink `#131719` is near-neutral, so chrome uses that swatch directly.  
+**Primary seed:** Console ink `#131719` → ink chrome / surfaces / selection  
+**Action accent:** Brand copper `#CC8955` → filled CTAs only  
 **Default scheme:** **Light**  
-**Native:** `@expo/ui` Host → `seedColor={color.seed}` (blue), `colorScheme="light"`
+**Native:** `@expo/ui` Host → `seedColor={color.seed}` (ink), `colorScheme="light"`
 
 ## Palette intent
 
 | Role | Color | Use |
 | --- | --- | --- |
-| Primary | Blue from navy | Tabs, selection, filter chips, links, default tonal plates |
-| Secondary | Cool blue-gray | Default icon bubbles, soft chips |
-| Accent | Orange | **Actions** — Sign in, Approve, Add, primary filled buttons |
-| Warn | Amber | “Needs you” / caution (not orange) |
+| Primary | Ink | Tabs, selection, filter chips, links, default tonal plates |
+| Secondary | Neutral gray | Default icon bubbles, soft chips |
+| Accent | Copper | **Actions** — Sign in, Approve, Add, primary filled buttons |
+| Warn | Amber | “Needs you” / caution (not copper) |
 | Error | Red | Decline / blocked / delete |
 
-Do **not** paint surfaces, cards, and icons in orange tints. Orange is the Q — used when the user commits an action.
+Do **not** paint surfaces, cards, and icons in copper tints. Copper is the mark — used when the user commits an action.
 
 ## What went wrong before (don’t repeat)
 
@@ -34,11 +34,11 @@ Do **not** paint surfaces, cards, and icons in orange tints. Orange is the Q —
 | `surface` | Screen background |
 | `surfaceContainerLowest` → `Highest` | Cards / nested plates (tonal depth, **no** heavy border) |
 | `onSurface` / `onSurfaceVariant` | Body / meta |
-| `primary` / `onPrimary` | Active tab, selected chips, blue filled controls |
-| `primaryContainer` / `onPrimaryContainer` | Icon bubbles (seed blue, app-wide) + one standout plate per screen |
+| `primary` / `onPrimary` | Active tab, selected chips, ink filled controls |
+| `primaryContainer` / `onPrimaryContainer` | Icon bubbles (ink, app-wide) + one standout plate per screen |
 | `secondaryContainer` / `onSecondaryContainer` | Rare secondary plates only |
 | `accent` / `onAccent` | Filled action CTAs (Approve, Sign in, …) |
-| `accentContainer` / `onAccentContainer` | Rare orange tonal highlight (brand mark, not every card) |
+| `accentContainer` / `onAccentContainer` | Rare copper tonal highlight (brand mark, not every card) |
 | `warn*` | Needs-you / caution |
 | `error*` | Decline / blocked / delete |
 
@@ -50,11 +50,11 @@ node scripts/generate-m3-theme.mjs
 
 ## Component mapping (M3 + brand)
 
-- **Filled action button** → `accent` + `onAccent` (orange)  
-- **Selected filter chip** → `primary` + `onPrimary` (blue)  
+- **Filled action button** → `accent` + `onAccent` (copper)  
+- **Selected filter chip** → `primary` + `onPrimary` (ink)  
 - **Outlined button** → outline + `primary` label  
 - **Card** → `surfaceContainer*` / rare `primaryContainer`, corner `shape.lg` (16)  
-- **List leading icon** → `IconBubble` seed blue  
+- **List leading icon** → `IconBubble` ink  
 - **Person / single-select list** → `SelectRow` (radio + quiet tint). Never invert the whole row to filled primary — that reads as a different status. Keys/risk → trailing `Badge` only.  
 - **Secondary flow (Ask teammate)** → replace the primary action stack; do not stack a second CTA under Submit / Skip.  
 - **Navigation bar** → `surfaceContainerLowest`, active icon `primary`  

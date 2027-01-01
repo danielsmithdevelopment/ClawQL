@@ -2,7 +2,7 @@
  * Agent-readiness discovery documents for clawql.com (isitagentready.com checks).
  */
 
-import { site } from '@/lib/site'
+import { publishedVersion, site } from '@/lib/site'
 import { getSiteOriginString } from '@/lib/site-url'
 
 const SERVER_CARD_SCHEMA = 'https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json'
@@ -142,7 +142,7 @@ export function getMcpServerCard(origin = getSiteOriginString()): Record<string,
   const card: Record<string, unknown> = {
     $schema: SERVER_CARD_SCHEMA,
     name: 'io.github.danielsmithdevelopment/clawql-mcp',
-    version: '8.0.0',
+    version: publishedVersion,
     description:
       'Agentic Gateway / Protocol Fabric MCP server — search, execute, skills, vault memory, and optional automation/IDP over an empty-by-default provider catalog. Run locally with npx -p clawql-mcp clawql-mcp-http (Streamable HTTP at /mcp).',
     title: 'ClawQL',
@@ -153,7 +153,7 @@ export function getMcpServerCard(origin = getSiteOriginString()): Record<string,
     },
     serverInfo: {
       name: 'clawql-mcp',
-      version: '8.0.0',
+      version: publishedVersion,
     },
     capabilities: {
       tools: { listChanged: true },
@@ -219,8 +219,8 @@ export function getA2aAgentCard(origin = getSiteOriginString()): Record<string, 
   return {
     name: 'ClawQL',
     description:
-      'ClawQL provides the Agentic Gateway as the Foundational Platform for Auditable Production AI — Regional Hubs, Dedicated Virtual Gateways, Edge swarm, and agentic commerce discovery.',
-    version: '8.0.0',
+      'ClawQL provides the Agentic Gateway as the Foundational Platform for Auditable Production AI , with agentic commerce discovery.',
+    version: publishedVersion,
     // Discovery URL for the agent card surface — not a Streamable HTTP MCP endpoint.
     url: `${docs}/getting-started`,
     provider: {

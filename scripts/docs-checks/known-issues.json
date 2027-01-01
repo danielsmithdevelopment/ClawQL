@@ -42,7 +42,7 @@
       "fix": "Link to https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/providers/idp-pipeline.md, or publish that page."
     },
     {
-      "pages": ["website:/industries/government/", "website:/industries/surveillance/"],
+      "pages": ["website:/industries/government/"],
       "items": ["https://docs.clawql.com/security/audit-trail"],
       "problem": "Docs has no page or file at /security/audit-trail.",
       "fix": "Link to https://docs.clawql.com/audit."
@@ -922,12 +922,6 @@
   ],
   "unlistedClaims": [
     {
-      "pages": ["website:/audit/"],
-      "items": ["guarantee"],
-      "problem": "No row in the claims list names this. The page says: \"How integrity is guaranteed\"",
-      "fix": "Add a row with its proof or its stated limit. If the sentence promises something without proof, reword or remove it."
-    },
-    {
       "pages": ["website:/benchmarks/executor-comparison/"],
       "items": ["158×", "111×", "110×", "100%", "70%", "862×"],
       "problem": "No row in the claims list names these figures for this page.",
@@ -1118,12 +1112,6 @@
       "fix": "Add a row with its proof or its stated limit. If the sentence promises something without proof, reword or remove it."
     },
     {
-      "pages": ["website:/industries/surveillance/"],
-      "items": ["0.1%"],
-      "problem": "No row in the claims list names this. The page says: \"The appropriate standard for evidence used to initiate stops, detentions, and arrests is 0.1% or better — two orders of magnitude below current documented performance.\"",
-      "fix": "Add a row with its proof or its stated limit. If the sentence promises something without proof, reword or remove it."
-    },
-    {
       "pages": ["website:/integrations/"],
       "items": ["certified"],
       "problem": "No row in the claims list names this. The page says: \"This is not a competitor comparison and not a promise of certified production deployments.\"",
@@ -1223,31 +1211,10 @@
   "launchPages": [
     {
       "row": "WEB-05",
-      "pages": ["website:/privacy-policy/"],
-      "items": ["capped at 5,000 files / 100 MiB uncompressed"],
-      "problem": "The product no longer has this limit. A test in apps/dashboard/src/lib/managed/live/org-export.test.ts exports more than 5,000 files.",
-      "fix": "Remove the limit from apps/www/src/app/privacy-policy/page.tsx. Daniel decides the new wording."
-    },
-    {
-      "row": "WEB-05",
-      "pages": ["website:/data-handling/"],
-      "items": ["capped at 5,000 files and 100 MiB uncompressed"],
-      "problem": "The product no longer has this limit. A test in apps/dashboard/src/lib/managed/live/org-export.test.ts exports more than 5,000 files. The page also says that larger companies need a support-assisted export.",
-      "fix": "Remove that sentence from apps/www/src/app/data-handling/page.tsx. Daniel decides the new wording."
-    },
-    {
-      "row": "WEB-05",
       "pages": ["website:/data-handling/", "website:/privacy-policy/"],
       "items": ["pending Human confirmation"],
       "problem": "The page shows an unfinished internal note about the 5 business day reply time.",
       "fix": "Daniel confirms the reply time. Otherwise remove the sentence."
-    },
-    {
-      "row": "WEB-06",
-      "pages": ["website:/agents/"],
-      "items": ["Model API access only after hardware verification"],
-      "problem": "This reads as if hardware proof works today. The same page says that it is software-simulated and that hardware is planned.",
-      "fix": "Say that hardware verification is planned, or remove the line."
     }
   ]
 }

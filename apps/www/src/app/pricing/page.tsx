@@ -23,6 +23,7 @@ export default function Page() {
                 <li key={feature}>· {feature}</li>
               ))}
             </ul>
+            <p className="mt-4 text-xs/5 text-mist-600 dark:text-mist-400">{site.releaseNote}</p>
           </div>
           <ButtonLink href={`${site.urls.docs}/readme/getting-started`} size="lg" className="shrink-0">
             Quick start

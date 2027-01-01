@@ -290,6 +290,103 @@ describe("D6b dashboard review wire (DB1–DB5, DB8, DB9)", () => {
     expect(after?.status).not.toBe("pending");
   });
 
+  it("VLT-19: a source an agent proposes waits in Review; approving adds it and declining does not", async () => {
+    const token = "tok-vlt19";
+    const userId = "user-vlt19";
+    await register(token, {
+      id: userId,
+      email: "approver@example.com",
+      app_metadata: { role: "Approver", org_id: ORG_A, org_name: "A" },
+    });
+    const soft = createSoftAuthenticator();
+    await Effect.runPromise(
+      enrollApproveCredentialEffect(
+        {
+          subjectId: userId,
+          credentialId: soft.credentialId,
+          publicKeyBase64Url: soft.publicKeyCoseBase64Url,
+          counter: 0,
+          canApprove: true,
+          transports: ["internal"],
+          orgId: ORG_A,
+        },
+        process.env
+      )
+    );
+    const { proposeSourceEffect } = await import("clawql-api/sources");
+    const spec = {
+      openapi: "3.0.0",
+      info: { title: "Pets", version: "1" },
+      servers: [{ url: "https://1.1.1.1" }],
+      paths: { "/pets": { get: { operationId: "listPets", responses: { "200": {} } } } },
+    };
+    // Public addresses, so the server-request check needs no DNS. Nothing is fetched from them.
+    const propose = async (host: string): Promise<string> => {
+      const proposed = await Effect.runPromise(
+        proposeSourceEffect({
+          url: `https://${host}/openapi.json`,
+          dryRun: false,
+          home,
+          proposedBy: { kind: "agent", id: "agent-1" },
+          unsafeFetchForTests: async () =>
+            new Response(JSON.stringify(spec), {
+              headers: { "content-type": "application/json" },
+            }),
+        })
+      );
+      expect(proposed.ok, JSON.stringify(proposed)).toBe(true);
+      return proposed.proposalId!;
+    };
+    const review = await import("./route");
+    const { GET: listConnections } = await import("../connections/route");
+    const connections = async () => {
+      const res = await listConnections(managedRequest(token, { method: "GET" }));
+      const body = (await res.json()) as { connections: { name: string; status: string }[] };
+      return body.connections.map((c) => c.status);
+    };
+    const waiting = async () => {
+      const res = await review.GET(managedRequest(token, { method: "GET" }));
+      const body = (await res.json()) as { items: { id: string; kind: string }[] };
+      return body.items.filter((item) => item.kind === "source").map((item) => item.id);
+    };
+    const decide = (body: Record<string, unknown>) =>
+      review.POST(managedRequest(token, { method: "POST", body: JSON.stringify(body) }));
+
+    const declined = await propose("1.1.1.1");
+    expect(await waiting()).toEqual([declined]);
+    expect(await connections()).toEqual(["waiting-review"]);
+    const decline = await decide({ id: declined, kind: "source", decision: "decline" });
+    expect(decline.status).toBe(200);
+    expect(await waiting()).toEqual([]);
+    expect(await connections()).toEqual([]);
+
+    const approved = await propose("1.0.0.1");
+    const challengeRes = await decide({
+      action: "approve_challenge",
+      id: approved,
+      kind: "source",
+      decision: "approve",
+    });
+    const { challenge } = (await challengeRes.json()) as { challenge: string };
+    const approve = await decide({
+      id: approved,
+      kind: "source",
+      decision: "approve",
+      approvalProof: {
+        method: "webauthn",
+        response: soft.signAssertion({
+          challenge,
+          rpId: "localhost",
+          origin: "http://127.0.0.1:3040",
+          counter: 1,
+        }),
+      },
+    });
+    expect(approve.status, await approve.clone().text()).toBe(200);
+    expect(await waiting()).toEqual([]);
+    expect(await connections()).toEqual(["connected"]);
+  });
+
   it("DB10) well-formed assertion with bad signature → 403; still pending (Y2)", async () => {
     const token = "tok-db10";
     const userId = "user-db10";

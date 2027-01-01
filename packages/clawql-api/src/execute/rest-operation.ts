@@ -10,6 +10,10 @@ import baseFetch from "node-fetch";
 import { isHostedGatewayMode } from "../config/hosted-gateway-mode.js";
 import type { RequestInit as FetchRequestInit, Response } from "node-fetch";
 import { operationAuthHeaders } from "../auth/operation-auth.js";
+import {
+  connectionCredentialRefusal,
+  reportConnectionUpstreamStatus,
+} from "../auth/auth-headers.js";
 import { isAwsSpecLabelEffect } from "../auth/aws-auth.js";
 import { maybeSignAwsRequestEffect, normalizeAwsExecuteUrlEffect } from "../auth/aws-sigv4.js";
 import type { Operation } from "../spec/operation-types.js";
@@ -206,6 +210,10 @@ async function executeRestOperationImpl(
 ): Promise<{ ok: true; data: unknown } | { ok: false; error: string }> {
   // An added source's name says nothing about which provider it is.
   const providerLabel = op.customSource ? undefined : op.specLabel;
+  if (!op.customSource) {
+    const refusal = connectionCredentialRefusal(op.specLabel);
+    if (refusal) return { ok: false, error: refusal };
+  }
   let baseUrl: string;
   try {
     baseUrl = resolveApiBaseUrlForOperation(openapi, op);
@@ -398,6 +406,9 @@ async function executeRestOperationImpl(
     const originalMethod = String(init.method ?? "GET").toUpperCase();
     const isWrite =
       originalMethod !== "GET" && originalMethod !== "HEAD" && originalMethod !== "OPTIONS";
+    // Credentials are dropped on a cross-origin redirect, so only the first
+    // origin's answer says anything about them.
+    const requestOrigin = url.origin;
     let res = await fetchImpl(url.toString(), init);
     let hops = 0;
     while (hops < 5 && res.status >= 300 && res.status < 400) {
@@ -445,6 +456,9 @@ async function executeRestOperationImpl(
     }
     if (res.status >= 300 && res.status < 400) {
       return { ok: false, error: `REST HTTP ${res.status}: redirect limit exceeded` };
+    }
+    if (url.origin === requestOrigin && providerLabel) {
+      await reportConnectionUpstreamStatus(providerLabel, res.status);
     }
     // Optional chaining: unit-test fetch stubs often omit Headers.
     const contentType = res.headers?.get?.("content-type") ?? "";

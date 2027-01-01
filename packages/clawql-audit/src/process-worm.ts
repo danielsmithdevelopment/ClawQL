@@ -138,6 +138,21 @@ export const processWormUploadStatusEffect = (): Effect.Effect<
   AuditError
 > => Effect.suspend(() => state.trailSvc?.uploadStatus() ?? Effect.succeed(null));
 
+/** Who the current request belongs to, from verified claims. */
+export type ProcessWormCaller = { readonly orgId?: string; readonly actor?: string };
+
+let resolveCaller: (() => ProcessWormCaller | undefined) | undefined;
+
+/**
+ * Let the host say whose request is running. Tool-call entries carry no org of
+ * their own, and a hosted trail refuses entries it cannot encrypt for one org.
+ */
+export function setProcessWormCallerResolver(
+  resolver: (() => ProcessWormCaller | undefined) | undefined
+): void {
+  resolveCaller = resolver;
+}
+
 /**
  * An entry keeps the company it already names. The trail does not look up a request at save
  * time: after a wait, that request can belong to another company. Hosted WORM refuses fields
@@ -146,10 +161,20 @@ export const processWormUploadStatusEffect = (): Effect.Effect<
  */
 function withCompany(metadata: WORMAppendInput["metadata"]): WORMAppendInput["metadata"] {
   if (typeof metadata?.orgId === "string" && metadata.orgId) return metadata;
-  if (!isHostedMultiTenantWormMode(process.env) || !hasSensitiveWormMetadata(metadata)) {
-    return metadata;
+  const caller = resolveCaller?.();
+  const named =
+    caller?.orgId || caller?.actor
+      ? {
+          ...metadata,
+          ...(caller.orgId ? { orgId: caller.orgId } : {}),
+          ...(caller.actor && !metadata?.actor ? { actor: caller.actor } : {}),
+        }
+      : metadata;
+  if (typeof named?.orgId === "string" && named.orgId) return named;
+  if (!isHostedMultiTenantWormMode(process.env) || !hasSensitiveWormMetadata(named)) {
+    return named;
   }
-  const open = Object.entries(metadata ?? {}).filter(([key]) => WORM_SAFE_METADATA_KEYS.has(key));
+  const open = Object.entries(named ?? {}).filter(([key]) => WORM_SAFE_METADATA_KEYS.has(key));
   return { ...Object.fromEntries(open), category: "no_company" };
 }
 

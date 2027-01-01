@@ -1600,6 +1600,75 @@ dashboard:
     mcpOAuthSigningSecretExistingSecret:
       name: ""
       key: mcpOAuthSigningSecret
+    # Required in managed mode: phone pairing for local models. Hosted mode does not
+    # fall back to CLAWQL_MCP_OAUTH_SIGNING_SECRET. At least 16 characters. Console only.
+    localInferencePairingSecretExistingSecret:
+      name: ""
+      key: localInferencePairingSecret
+    # Optional. Sending mail also needs emailDryRun=0. Console only.
+    emailDryRun: "1"
+    emailResendApiKeyExistingSecret:
+      name: ""
+      key: emailResendApiKey
+    oncallWebhookUrlExistingSecret:
+      name: ""
+      key: oncallWebhookUrl
+    billingAlertEmailExistingSecret:
+      name: ""
+      key: billingAlertEmail
+    supportRecoveryTokenExistingSecret:
+      name: ""
+      key: supportRecoveryToken
+    passkeyRecoveryNotifyUrlExistingSecret:
+      name: ""
+      key: passkeyRecoveryNotifyUrl
+    passkeyEnrollNotifyUrlExistingSecret:
+      name: ""
+      key: passkeyEnrollNotifyUrl
+    # Google, Slack and Microsoft connection sign-in and token refresh.
+    # Console and gateway both get the same Secrets. Empty is allowed.
+    # New Google connects stay refused in hosted mode until T20.
+    oauthGoogleClientIdExistingSecret:
+      name: ""
+      key: oauthGoogleClientId
+    oauthGoogleClientSecretExistingSecret:
+      name: ""
+      key: oauthGoogleClientSecret
+    oauthSlackClientIdExistingSecret:
+      name: ""
+      key: oauthSlackClientId
+    oauthSlackClientSecretExistingSecret:
+      name: ""
+      key: oauthSlackClientSecret
+    oauthMicrosoftClientIdExistingSecret:
+      name: ""
+      key: oauthMicrosoftClientId
+    oauthMicrosoftClientSecretExistingSecret:
+      name: ""
+      key: oauthMicrosoftClientSecret
+    agentChatGithubWebhookSecretExistingSecret:
+      name: ""
+      key: agentChatGithubWebhookSecret
+    # Locked audit copy. Empty leaves the second copy in memory. "s3" needs a
+    # bucket and both keys. Console and gateway both write the copy.
+    wormRemote: ""
+    wormS3Bucket: ""
+    wormS3Endpoint: ""
+    # Amazon S3 needs this region. Leave empty only when wormS3Endpoint is set.
+    wormS3Region: ""
+    wormS3ObjectLock: "compliance"
+    # Retention days for the locked copy. The audit package uses 365 when unset.
+    wormS3ObjectLockDays: 365
+    # MinIO and some S3-compatible stores need path-style addresses.
+    wormS3ForcePathStyle: false
+    # When the lock is on, startup checks that the bucket has Object Lock.
+    wormS3VerifyObjectLock: true
+    wormS3AccessKeyIdExistingSecret:
+      name: ""
+      key: wormS3AccessKeyId
+    wormS3SecretAccessKeyExistingSecret:
+      name: ""
+      key: wormS3SecretAccessKey
     natsExistingSecret:
       name: ""
       userKey: ""

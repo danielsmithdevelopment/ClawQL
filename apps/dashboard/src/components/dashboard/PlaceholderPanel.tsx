@@ -12,7 +12,7 @@ export function PlaceholderPanel({
   return (
     <div
       className={cn(
-        'flex h-full min-h-0 flex-col items-center justify-center gap-3 bg-zinc-950 px-6 text-center',
+        'flex h-full min-h-0 flex-col items-center justify-center gap-3 bg-claw-bg px-6 text-center',
         className,
       )}
     >

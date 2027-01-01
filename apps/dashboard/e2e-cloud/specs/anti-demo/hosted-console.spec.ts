@@ -283,11 +283,22 @@ test('HOME-02 and HOME-03: Home shows the same items, spend, audit and chain sta
   browser,
 }) => {
   mkdirSync(path.join(site.home, 'Inference'), { recursive: true })
+  const timestamp = new Date().toISOString()
   writeFileSync(
     path.join(site.home, 'Inference', 'calls.jsonl'),
     [
-      { orgId: ORG, modelId: 'gpt-4o', usage: { inputTokens: 1_000_000, outputTokens: 1_234_000 } },
-      { orgId: 'org_other', modelId: 'gpt-4o', usage: { inputTokens: 0, outputTokens: 9_000_000 } },
+      {
+        orgId: ORG,
+        timestamp,
+        modelId: 'gpt-4o',
+        usage: { inputTokens: 1_000_000, outputTokens: 1_234_000 },
+      },
+      {
+        orgId: 'org_other',
+        timestamp,
+        modelId: 'gpt-4o',
+        usage: { inputTokens: 0, outputTokens: 9_000_000 },
+      },
     ]
       .map((row) => JSON.stringify(row))
       .join('\n'),

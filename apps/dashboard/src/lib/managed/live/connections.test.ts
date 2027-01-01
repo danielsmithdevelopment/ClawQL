@@ -26,7 +26,8 @@ describe("managed connections live layer", () => {
       statusLabel: "Connected",
     });
     expect(row.summary).toContain("openapi");
-    expect(row.ops.readsAllowed).toBeGreaterThan(0);
+    // Nothing counts operations per policy yet, so the page must not claim numbers.
+    expect(row.ops).toBeUndefined();
   });
 
   it("lists live connections from a temp sources.json", async () => {

@@ -74,6 +74,10 @@ jobs:
       - name: Links inside the website, docs site and repository
         run: node scripts/docs-checks/check-links.mjs
 
+      - name: Other hosts contacted by the website
+        if: ${{ !cancelled() }}
+        run: node scripts/docs-checks/check-outside-hosts.mjs
+
       - name: Claims list
         if: ${{ !cancelled() }}
         run: node scripts/check-launch-claims.mjs

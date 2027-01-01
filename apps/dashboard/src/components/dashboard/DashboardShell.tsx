@@ -112,7 +112,7 @@ export function DashboardShell({ catalog: _catalog }: { catalog: EnvCatalog }) {
   const showChatThreads = section === 'agent-chat'
 
   return (
-    <div className="flex h-dvh min-h-0 flex-col bg-zinc-950 text-zinc-100">
+    <div className="flex h-dvh min-h-0 flex-col bg-claw-bg text-zinc-100">
       <AppHeader />
       {vaultRoot ? (
         <p className="shrink-0 border-b border-white/5 bg-zinc-900/50 px-4 py-1.5 font-mono text-[10px] text-zinc-500 sm:px-6">
@@ -135,7 +135,7 @@ export function DashboardShell({ catalog: _catalog }: { catalog: EnvCatalog }) {
         </Panel>
         <Separator
           id="sep-nav"
-          className="w-2 shrink-0 bg-transparent outline-none transition-colors hover:bg-orange-500/20 data-[separator]:cursor-col-resize"
+          className="w-2 shrink-0 bg-transparent outline-none transition-colors hover:bg-copper-500/20 data-[separator]:cursor-col-resize"
         />
         {showChatThreads ? (
           <>
@@ -152,7 +152,7 @@ export function DashboardShell({ catalog: _catalog }: { catalog: EnvCatalog }) {
             </Panel>
             <Separator
               id="sep-main"
-              className="w-2 shrink-0 bg-transparent outline-none transition-colors hover:bg-orange-500/20 data-[separator]:cursor-col-resize"
+              className="w-2 shrink-0 bg-transparent outline-none transition-colors hover:bg-copper-500/20 data-[separator]:cursor-col-resize"
             />
           </>
         ) : null}
@@ -174,9 +174,9 @@ export function DashboardShell({ catalog: _catalog }: { catalog: EnvCatalog }) {
               }
             />
           ) : section === 'custom-sources' ? (
-            <div className="h-full overflow-y-auto bg-zinc-950 px-4 py-6 sm:px-8">
+            <div className="h-full overflow-y-auto bg-claw-bg px-4 py-6 sm:px-8">
               <div className="mx-auto max-w-5xl">
-                <h2 className="mb-2 text-sm font-semibold uppercase tracking-wide text-orange-400">Custom sources</h2>
+                <h2 className="mb-2 text-sm font-semibold uppercase tracking-wide text-copper-400">Custom sources</h2>
                 <p className="mb-8 max-w-2xl text-sm text-zinc-500">
                   Add integrations from URL or CLI — OpenAPI, Discovery, GraphQL, gRPC, MCP. Merged into{' '}
                   <code className="rounded bg-white/10 px-1">search</code> /{' '}
@@ -186,9 +186,9 @@ export function DashboardShell({ catalog: _catalog }: { catalog: EnvCatalog }) {
               </div>
             </div>
           ) : section === 'configuration' ? (
-            <div className="h-full overflow-y-auto bg-zinc-950 px-4 py-6 sm:px-8">
+            <div className="h-full overflow-y-auto bg-claw-bg px-4 py-6 sm:px-8">
               <div className="mx-auto max-w-5xl">
-                <h2 className="mb-2 text-sm font-semibold uppercase tracking-wide text-orange-400">Provider secrets</h2>
+                <h2 className="mb-2 text-sm font-semibold uppercase tracking-wide text-copper-400">Provider secrets</h2>
                 <p className="mb-8 max-w-2xl text-sm text-zinc-500">
                   {desktopMode
                     ? 'Configure bundled vendor API keys for local MCP (stdio). Saved to ~/.ClawQL/vault/providers.json — the same KV shape as cluster Vault.'

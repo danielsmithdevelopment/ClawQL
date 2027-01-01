@@ -49,9 +49,9 @@ export function SecurityLanding() {
             loading="eager"
             decoding="async"
           />
-          <figcaption className="sr-only">
-            Infographic of the ClawQL defense-in-depth stack grouped by before it runs, every tool call, while it runs,
-            always, and optional hardware underneath.
+          <figcaption className="px-4 py-3 text-xs/5 text-mist-600 dark:text-mist-400">
+            The picture shows the full design. It includes parts that are off by default, planned, or supplied by
+            whoever runs the deployment. The text below says which.
           </figcaption>
         </figure>
       </Section>
@@ -139,8 +139,8 @@ export function SecurityLanding() {
         </ul>
         <p className="mt-6 max-w-2xl text-sm/7 text-mist-700 dark:text-mist-400">
           When the operator itself cannot be in the trust model, see{' '}
-          <Link href={`${site.urls.docs}/streams/clawql-tee`}>clawql-tee</Link> for attested Durable Object–compatible
-          execution.
+          <Link href={`${site.urls.docs}/streams/clawql-tee`}>clawql-tee</Link> for the planned attested runtime. It is
+          software-simulated today.
         </p>
       </Section>
 

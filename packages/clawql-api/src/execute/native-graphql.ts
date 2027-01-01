@@ -7,6 +7,10 @@ import fetch from "node-fetch";
 import { isHostedGatewayMode } from "../config/hosted-gateway-mode.js";
 import { customSourceFetch } from "./rest-operation.js";
 import { operationAuthHeaders } from "../auth/operation-auth.js";
+import {
+  connectionCredentialRefusal,
+  reportConnectionUpstreamStatus,
+} from "../auth/auth-headers.js";
 import { recordNativeGraphqlExecute } from "../spec/native-protocol-metrics.js";
 import { getGraphQLSource } from "../spec/native-protocol-registry.js";
 import type { Operation } from "../spec/operation-types.js";
@@ -29,6 +33,13 @@ async function executeNativeGraphQLImpl(
     return r;
   }
 
+  if (!op.customSource) {
+    const refusal = connectionCredentialRefusal(meta.sourceLabel);
+    if (refusal) {
+      recordNativeGraphqlExecute(false, meta.sourceLabel);
+      return { ok: false, error: refusal };
+    }
+  }
   const auth = operationAuthHeaders(op, src.endpoint);
   if (!auth.ok) {
     recordNativeGraphqlExecute(false, meta.sourceLabel);
@@ -94,6 +105,7 @@ async function executeNativeGraphQLImpl(
       },
     };
   }
+  if (!op.customSource) await reportConnectionUpstreamStatus(meta.sourceLabel, res.status);
 
   const json = (await res.json()) as {
     data?: unknown;

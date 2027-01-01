@@ -14,6 +14,7 @@ import {
 import { isManagedConsole } from "@/lib/console-surface";
 import { assertManagedMutatingOrigin } from "@/lib/managed/auth-csrf";
 import { isAuthPublicPath } from "@/lib/managed/auth-paths";
+import { isHostedMultiTenant } from "@/lib/managed/hosted-mode";
 import { legacyCloudHostResponse } from "@/lib/managed/legacy-cloud-host";
 import { managedUiSessionGate } from "@/lib/managed/session-gate";
 import {
@@ -145,7 +146,25 @@ function keepRenewedSession<T extends NextResponse>(
   return response;
 }
 
-export async function middleware(request: NextRequest) {
+const HSTS_VALUE = "max-age=63072000; includeSubDomains; preload";
+
+/**
+ * HSTS is decided here, at request time: `headers()` in the Next config is fixed when
+ * the image is built, before the deployment's settings are known. `CLAWQL_HSTS`
+ * decides when set. Unset, it is on for hosted mode, which is HTTPS only.
+ */
+function hstsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const explicit = env.CLAWQL_HSTS?.trim();
+  return explicit ? explicit === "1" : isHostedMultiTenant(env);
+}
+
+export async function middleware(request: NextRequest): Promise<Response> {
+  const response = await routeRequest(request);
+  if (hstsEnabled()) response.headers.set("Strict-Transport-Security", HSTS_VALUE);
+  return response;
+}
+
+async function routeRequest(request: NextRequest): Promise<Response> {
   const { pathname, searchParams, search } = request.nextUrl;
   const legacy = legacyCloudHostResponse({
     host: request.headers.get("host") ?? "",
@@ -153,6 +172,21 @@ export async function middleware(request: NextRequest) {
     search,
   });
   if (legacy) return legacy;
+
+  // Cookie CSRF: SameSite=Lax does not stop sibling subdomains (e.g. docs). Every
+  // request that changes something and carries our session cookie needs an allowlisted
+  // Origin, on pages such as /account/delete as well as under /api. The refresh cookie
+  // counts too: a later step can exchange it for a session, and that exchange must not
+  // run for a foreign Origin. Auth routes run a stricter check of their own.
+  const cookieHeader = request.headers.get("cookie");
+  if (
+    !pathname.startsWith("/api/auth/") &&
+    (cookieHeaderHasAccessToken(cookieHeader) ||
+      Boolean(readCookieValue(cookieHeader, REFRESH_TOKEN_COOKIE)))
+  ) {
+    const csrf = assertManagedMutatingOrigin(request);
+    if (csrf) return csrf;
+  }
 
   // Gateway-shaped console routes authenticate in the handler (API key / Stripe
   // signature). They are not document navigations and must not 404 as pages.
@@ -167,6 +201,10 @@ export async function middleware(request: NextRequest) {
   if (pathname.startsWith("/api/")) {
     // E2E harness routes gate themselves with CLAWQL_E2E_HARNESS=1.
     if (pathname.startsWith("/api/e2e/")) {
+      // Production builds do not honor the harness. Answer the same for every method.
+      if (process.env.NODE_ENV === "production") {
+        return NextResponse.json({ error: "Not found" }, { status: 404 });
+      }
       return NextResponse.next({ request: { headers: sanitizedRequestHeaders(request) } });
     }
     // Liveness & Prometheus scrape for probes / desktop waitForHttp — no secrets.
@@ -199,8 +237,8 @@ export async function middleware(request: NextRequest) {
       return nextWithAuthHeader(request);
     }
 
-    // Cookie CSRF: SameSite=Lax does not stop sibling subdomains (e.g. docs).
-    // Require allowlisted Origin on mutating /api/managed/* unless Bearer/desktop token.
+    // The console API needs an allowlisted Origin even without a cookie, unless the
+    // caller sends a Bearer or desktop token.
     if (pathname.startsWith("/api/managed/")) {
       const csrf = assertManagedMutatingOrigin(request);
       if (csrf) return csrf;

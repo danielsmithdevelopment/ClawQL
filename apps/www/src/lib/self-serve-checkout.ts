@@ -2,10 +2,11 @@
 
 import { hostedSelfServeCheckoutOpen } from './pricing'
 import { billingPortalReturnUrl, checkoutSuccessUrl } from './managed-console'
+import { publicEnv, type PublicEnv } from './public-env'
 import { site } from './site'
 
 export function isSelfServeCheckoutConfigured(
-  env: NodeJS.ProcessEnv = process.env,
+  env: PublicEnv = publicEnv,
 ): boolean {
   return (
     env.NEXT_PUBLIC_CLAWQL_SELF_SERVE_CHECKOUT === '1' &&
@@ -15,20 +16,20 @@ export function isSelfServeCheckoutConfigured(
 
 /** True only when hosted pricing is published and checkout env vars are set. */
 export function isSignupStripeCheckoutActive(
-  env: NodeJS.ProcessEnv = process.env,
+  env: PublicEnv = publicEnv,
 ): boolean {
   return hostedSelfServeCheckoutOpen && isSelfServeCheckoutConfigured(env)
 }
 
 export function selfServeCheckoutApiUrl(
-  env: NodeJS.ProcessEnv = process.env,
+  env: PublicEnv = publicEnv,
 ): string | undefined {
   return env.NEXT_PUBLIC_CLAWQL_CHECKOUT_API?.trim() || undefined
 }
 
 /** Absolute success / cancel URLs for Stripe Checkout Session create. */
 export function selfServeCheckoutRedirectUrls(
-  env: NodeJS.ProcessEnv = process.env,
+  env: PublicEnv = publicEnv,
 ): { successUrl: string; cancelUrl: string; billingReturnUrl: string } {
   const origin =
     typeof window !== 'undefined'

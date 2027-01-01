@@ -14,6 +14,7 @@ import {
 } from "@/lib/managed/home-prefetch";
 import { signInLinkErrorMessage } from "@/lib/managed/sign-in-link-error";
 import { managedFetch } from "@/lib/managed/managed-fetch";
+import { BrandWordmark } from "@/components/BrandWordmark";
 
 export function LoginForm({
   supabaseConfigured,
@@ -89,22 +90,8 @@ export function LoginForm({
       >
         <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
           <div className="flex items-center gap-2">
-            <img
-              src="/brand/clawql-wordmark-light.png"
-              srcSet="/brand/clawql-wordmark-light.png 1x, /brand/clawql-wordmark-light@2x.png 2x"
-              alt="Ontologiql"
-              width={117}
-              height={40}
-              className="managed-wordmark-light h-7 w-auto"
-            />
-            <img
-              src="/brand/clawql-wordmark-dark.png"
-              srcSet="/brand/clawql-wordmark-dark.png 1x, /brand/clawql-wordmark-dark@2x.png 2x"
-              alt="Ontologiql"
-              width={117}
-              height={40}
-              className="managed-wordmark-dark h-7 w-auto"
-            />
+            <BrandWordmark tone="light" alt="Ontologiql" className="managed-wordmark-light h-7 w-auto" />
+            <BrandWordmark tone="dark" alt="Ontologiql" className="managed-wordmark-dark h-7 w-auto" />
             <span className="text-sm text-slate-500">Cloud</span>
           </div>
           <h1 className="mt-1 text-xl font-semibold text-slate-900">Sign in</h1>

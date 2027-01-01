@@ -11,6 +11,7 @@ import {
   PageErrorState,
   PageLoadingState,
   formatActionableError,
+  type PageSource,
 } from "@/components/managed/PageState";
 import { StatusDot } from "@/components/managed/StatusDot";
 import { TabBar } from "@/components/managed/TabBar";
@@ -20,10 +21,10 @@ import {
   fetchManagedGateway,
   fetchManagedKeys,
   removeManagedConnectionAccount,
+  revokeManagedKey,
 } from "@/lib/managed/client";
 import { type ApiKeyItem, type ConnectionItem } from "@/lib/managed/fixtures";
 import { buildKeyGroupMatrix } from "@/lib/managed/key-groups";
-import { PRODUCT_CLOUD_ORIGIN } from "clawql-core/product-identity";
 import { cn } from "@/lib/utils";
 
 type Tab = "connections" | "keys" | "groups";
@@ -37,18 +38,17 @@ function statusTone(status: ConnectionItem["status"]): "ok" | "warn" | "danger" 
 export function ConnectionsPage() {
   const [tab, setTab] = useState<Tab>("connections");
   const [connections, setConnections] = useState<ConnectionItem[]>([]);
-  const [connectionsSource, setConnectionsSource] = useState<"live" | "fixture" | "loading">(
-    "loading"
-  );
+  const [connectionsSource, setConnectionsSource] = useState<PageSource>("loading");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [addConnectionOpen, setAddConnectionOpen] = useState(false);
   const [addAccountOpen, setAddAccountOpen] = useState(false);
   const [rotateAccountId, setRotateAccountId] = useState<string | null>(null);
   const [keys, setKeys] = useState<ApiKeyItem[]>([]);
-  const [keysSource, setKeysSource] = useState<"live" | "fixture" | "loading">("loading");
+  const [keysSource, setKeysSource] = useState<PageSource>("loading");
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [gatewayBase, setGatewayBase] = useState(PRODUCT_CLOUD_ORIGIN);
+  /** Null until loaded. A guessed address would send the customer's key to the wrong server. */
+  const [gatewayBase, setGatewayBase] = useState<string | null>(null);
   const selected = useMemo(
     () => connections.find((c) => c.id === selectedId) ?? connections[0] ?? null,
     [connections, selectedId]
@@ -70,7 +70,7 @@ export function ConnectionsPage() {
       })
       .catch((err: unknown) => {
         setConnections([]);
-        setConnectionsSource("live");
+        setConnectionsSource("failed");
         setLoadError(
           formatActionableError(
             "Could not load connections.",
@@ -91,7 +91,7 @@ export function ConnectionsPage() {
       })
       .catch((err: unknown) => {
         setKeys([]);
-        setKeysSource("live");
+        setKeysSource("failed");
         setLoadError(
           formatActionableError(
             "Could not load API keys.",
@@ -101,6 +101,14 @@ export function ConnectionsPage() {
         );
       });
   }, []);
+
+  const loadGatewayBase = useCallback(
+    () =>
+      fetchManagedGateway()
+        .then((res) => setGatewayBase(res?.base?.replace(/\/$/, "") || null))
+        .catch(() => setGatewayBase(null)),
+    []
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -113,7 +121,7 @@ export function ConnectionsPage() {
       .catch((err: unknown) => {
         if (cancelled) return;
         setKeys([]);
-        setKeysSource("live");
+        setKeysSource("failed");
         setLoadError(
           formatActionableError(
             "Could not load API keys.",
@@ -136,7 +144,7 @@ export function ConnectionsPage() {
       .catch((err: unknown) => {
         if (cancelled) return;
         setConnections([]);
-        setConnectionsSource("live");
+        setConnectionsSource("failed");
         setLoadError(
           formatActionableError(
             "Could not load connections.",
@@ -145,18 +153,11 @@ export function ConnectionsPage() {
           )
         );
       });
-    void fetchManagedGateway()
-      .then((res) => {
-        if (cancelled || !res?.base) return;
-        setGatewayBase(res.base.replace(/\/$/, ""));
-      })
-      .catch(() => {
-        /* keep default product cloud origin */
-      });
+    void loadGatewayBase();
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [loadGatewayBase]);
 
   return (
     <>
@@ -195,9 +196,11 @@ export function ConnectionsPage() {
             Keys source:{" "}
             {keysSource === "loading"
               ? "…"
-              : keysSource === "live"
-                ? "Organization keys"
-                : "Sample data"}
+              : keysSource === "failed"
+                ? "not loaded"
+                : keysSource === "live"
+                  ? "Organization keys"
+                  : "Sample data"}
           </p>
         ) : null}
         {tab === "connections" ? (
@@ -205,9 +208,11 @@ export function ConnectionsPage() {
             Connections source:{" "}
             {connectionsSource === "loading"
               ? "…"
-              : connectionsSource === "live"
-                ? "Organization connections"
-                : "Sample data"}
+              : connectionsSource === "failed"
+                ? "not loaded"
+                : connectionsSource === "live"
+                  ? "Organization connections"
+                  : "Sample data"}
           </p>
         ) : null}
 
@@ -219,6 +224,7 @@ export function ConnectionsPage() {
             onRetry={() => {
               void reloadConnections();
               void reloadKeys();
+              void loadGatewayBase();
             }}
             testId="connections-load-error"
           />
@@ -230,16 +236,27 @@ export function ConnectionsPage() {
           value={tab}
           onChange={setTab}
           tabs={[
-            { id: "connections", label: "Connections", count: connections.length },
-            { id: "keys", label: "Keys", count: keys.length },
-            { id: "groups", label: "Key groups", count: keyGroups.columns.length },
+            {
+              id: "connections",
+              label: "Connections",
+              count: connectionsSource === "failed" ? undefined : connections.length,
+            },
+            { id: "keys", label: "Keys", count: keysSource === "failed" ? undefined : keys.length },
+            {
+              id: "groups",
+              label: "Key groups",
+              count:
+                connectionsSource === "failed" || keysSource === "failed"
+                  ? undefined
+                  : keyGroups.columns.length,
+            },
           ]}
         />
 
         {tab === "connections" ? (
           connectionsSource === "loading" ? (
             <PageLoadingState label="Loading connections…" testId="connections-loading" />
-          ) : connections.length === 0 ? (
+          ) : connectionsSource === "failed" ? null : connections.length === 0 ? (
             <p
               className="rounded-xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-sm text-slate-500"
               data-testid="connections-empty"
@@ -396,29 +413,31 @@ export function ConnectionsPage() {
                     </p>
                   )}
 
-                  <div className="mt-6">
-                    <div className="flex items-center justify-between gap-2">
-                      <h3 className="text-sm font-semibold text-slate-900">What agents can do</h3>
+                  {selected.ops ? (
+                    <div className="mt-6">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-sm font-semibold text-slate-900">What agents can do</h3>
+                      </div>
+                      <div className="mt-3 grid gap-2 sm:grid-cols-3">
+                        <div className="rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-900">
+                          <p className="text-xs font-medium">Reads, allowed</p>
+                          <p className="text-lg font-semibold">{selected.ops.readsAllowed}</p>
+                        </div>
+                        <div className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                          <p className="text-xs font-medium">Writes, need a mandate</p>
+                          <p className="text-lg font-semibold">{selected.ops.writesMandate}</p>
+                        </div>
+                        <div className="rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-900">
+                          <p className="text-xs font-medium">Deletes, blocked</p>
+                          <p className="text-lg font-semibold">{selected.ops.deletesBlocked}</p>
+                        </div>
+                      </div>
+                      <p className="mt-2 text-xs text-slate-500">
+                        Set automatically from the API spec. Overrides are recorded in the audit
+                        trail.
+                      </p>
                     </div>
-                    <div className="mt-3 grid gap-2 sm:grid-cols-3">
-                      <div className="rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-900">
-                        <p className="text-xs font-medium">Reads, allowed</p>
-                        <p className="text-lg font-semibold">{selected.ops.readsAllowed}</p>
-                      </div>
-                      <div className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">
-                        <p className="text-xs font-medium">Writes, need a mandate</p>
-                        <p className="text-lg font-semibold">{selected.ops.writesMandate}</p>
-                      </div>
-                      <div className="rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-900">
-                        <p className="text-xs font-medium">Deletes, blocked</p>
-                        <p className="text-lg font-semibold">{selected.ops.deletesBlocked}</p>
-                      </div>
-                    </div>
-                    <p className="mt-2 text-xs text-slate-500">
-                      Set automatically from the API spec. Overrides are recorded in the audit
-                      trail.
-                    </p>
-                  </div>
+                  ) : null}
 
                   {selected.usedBy.length > 0 ? (
                     <div className="mt-6">
@@ -448,7 +467,7 @@ export function ConnectionsPage() {
         {tab === "keys" ? (
           keysSource === "loading" ? (
             <PageLoadingState label="Loading API keys…" testId="keys-loading" />
-          ) : keys.length === 0 ? (
+          ) : keysSource === "failed" ? null : keys.length === 0 ? (
             <p
               className="rounded-xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-sm text-slate-500"
               data-testid="keys-empty"
@@ -457,24 +476,23 @@ export function ConnectionsPage() {
             </p>
           ) : (
             <div className="space-y-3" data-testid="keys-table">
-              {keys.some((k) => k.expiresHighlight) ? (
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-sm text-amber-950">
-                  <p>
-                    <strong>experiments</strong> expires in 28 days. Create a replacement key before
-                    Nov 2 so whatever uses it doesn&apos;t stop mid-task.
-                  </p>
-                </div>
-              ) : null}
-              <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm shadow-slate-900/5">
+              <div
+                role="region"
+                aria-label="API keys"
+                tabIndex={0}
+                className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm shadow-slate-900/5"
+              >
                 <table className="w-full min-w-[48rem] text-left text-sm">
                   <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
                     <tr>
                       <th className="px-4 py-3 font-medium">Key</th>
                       <th className="px-4 py-3 font-medium">Group</th>
                       <th className="px-4 py-3 font-medium">Can use</th>
-                      <th className="px-4 py-3 font-medium">Daily cap</th>
                       <th className="px-4 py-3 font-medium">Last used</th>
                       <th className="px-4 py-3 font-medium">Expires</th>
+                      <th className="px-4 py-3">
+                        <span className="sr-only">Actions</span>
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -484,18 +502,12 @@ export function ConnectionsPage() {
                           <p className="font-medium text-slate-900">{key.name}</p>
                           {key.endsIn ? (
                             <p className="text-xs text-slate-500">ends in {key.endsIn}</p>
-                          ) : null}
+                          ) : (
+                            <p className="font-mono text-xs text-slate-500">{key.id}…</p>
+                          )}
                         </td>
                         <td className="px-4 py-3 text-slate-600">{key.keyGroup}</td>
                         <td className="px-4 py-3 text-slate-600">{key.canUse}</td>
-                        <td className="px-4 py-3">
-                          <span className="text-slate-600">{key.dailyCap}</span>
-                          {key.capReached ? (
-                            <span className="ml-2 inline-block rounded-md bg-rose-100 px-1.5 py-0.5 text-[11px] font-semibold text-rose-800">
-                              Cap reached · resets 00:00 UTC
-                            </span>
-                          ) : null}
-                        </td>
                         <td className="px-4 py-3 text-slate-600">{key.lastUsed ?? "—"}</td>
                         <td
                           className={cn(
@@ -504,6 +516,33 @@ export function ConnectionsPage() {
                           )}
                         >
                           {key.expiresLabel}
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            aria-label={`Revoke ${key.name}`}
+                            data-testid={`keys-revoke-${key.id}`}
+                            onClick={() => {
+                              if (
+                                !window.confirm(
+                                  `Revoke "${key.name}"? Anything using this key stops working. This cannot be undone.`
+                                )
+                              ) {
+                                return;
+                              }
+                              void revokeManagedKey({ keyId: key.id })
+                                .then(() => reloadKeys())
+                                .catch((err: unknown) => {
+                                  setLoadError(
+                                    formatActionableError("Could not revoke the key.", err)
+                                  );
+                                });
+                            }}
+                          >
+                            Revoke
+                          </Button>
                         </td>
                       </tr>
                     ))}

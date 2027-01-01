@@ -25,8 +25,14 @@ beforeEach(async () => {
     stub,
     extra: { CLAWQL_MANAGED_MULTI_TENANT: "1", CLAWQL_CONSOLE_ORIGIN: "http://localhost:3040" },
   });
+  const timestamp = new Date().toISOString();
   const call = (orgId: string | undefined, outputTokens: number) =>
-    JSON.stringify({ orgId, modelId: "gpt-4o", usage: { inputTokens: 0, outputTokens } });
+    JSON.stringify({
+      orgId,
+      timestamp,
+      modelId: "gpt-4o",
+      usage: { inputTokens: 0, outputTokens },
+    });
   await mkdir(join(home, "Inference"), { recursive: true });
   await writeFile(
     join(home, "Inference", "calls.jsonl"),

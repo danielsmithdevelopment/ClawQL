@@ -97,7 +97,11 @@ export * from "./create-auth.js";
 export * from "./auth-layer.js";
 export * from "./step-up/index.js";
 export {
+  connectionCredentialRefusal,
+  reportConnectionUpstreamStatus,
+  setConnectionCredentialHooks,
   setConnectionSecretsEnvLookup,
+  type ConnectionCredentialHooks,
   type ConnectionSecretsEnvLookup,
   isManagedMultiTenant,
   trimProviderCredentialEnv,

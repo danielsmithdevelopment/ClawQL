@@ -27,7 +27,7 @@ export function ChatThreadsSidebar({
   loading?: boolean
 }) {
   return (
-    <aside className="flex h-full min-h-0 flex-col border-r border-white/10 bg-zinc-900/40">
+    <aside className="flex h-full min-h-0 flex-col border-r border-white/10 bg-claw-panel/40">
       <div className="flex shrink-0 gap-2 border-b border-white/10 p-2">
         <Input
           value={filter}
@@ -36,7 +36,7 @@ export function ChatThreadsSidebar({
           className="h-9 flex-1 text-xs"
           aria-label="Filter threads"
         />
-        <Button type="button" size="icon" className="shrink-0 bg-orange-500 text-zinc-950 hover:bg-orange-400" onClick={onNewChat} aria-label="New chat">
+        <Button type="button" size="icon" className="shrink-0 bg-copper-500 text-zinc-950 hover:bg-copper-400" onClick={onNewChat} aria-label="New chat">
           <Plus className="size-4" />
         </Button>
       </div>
@@ -58,7 +58,7 @@ export function ChatThreadsSidebar({
                 onClick={() => onSelect(t.id)}
                 className={cn(
                   'flex w-full flex-col gap-0.5 rounded-lg border border-transparent px-3 py-2.5 text-left text-sm transition-colors',
-                  sel ? 'border-l-2 border-l-orange-500 bg-orange-500/10 pl-[10px]' : 'hover:bg-white/5',
+                  sel ? 'border-l-2 border-l-copper-500 bg-copper-500/10 pl-[10px]' : 'hover:bg-white/5',
                 )}
               >
                 <span className="font-medium text-zinc-100">{t.title}</span>

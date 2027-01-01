@@ -155,6 +155,25 @@ describe("transactional email templates & delivery", () => {
     });
   }
 
+  it("SEC-04: shows names with markup, quotes and emoji as text in every email", () => {
+    const hostile = `<script>alert(1)</script><img src=x onerror="alert(2)"> O'Brien "Ops" \u{1F680}`;
+    const asText =
+      "&lt;script&gt;alert(1)&lt;/script&gt;&lt;img src=x onerror=&quot;alert(2)&quot;&gt; ";
+    const names = ["orgName", "invitedByLabel", "displayName", "changeSummary", "actorLabel"];
+    for (const { label, input } of cases) {
+      const named = Object.keys(input).filter((key) => names.includes(key));
+      const email = buildTransactionalEmail({
+        ...input,
+        ...Object.fromEntries(named.map((key) => [key, hostile])),
+      } as TransactionalEmailInput);
+      expect(email.html, label).not.toMatch(/<script|<img src=x/i);
+      if (named.length === 0) continue;
+      expect(email.html, label).toContain(asText);
+      expect(email.html, label).toContain("\u{1F680}");
+      expect(email.text, label).toContain(hostile);
+    }
+  });
+
   it("delivers via Resend when configured and reports HTTP failures cleanly", async () => {
     const okFetch = vi.fn(
       async () => new Response(JSON.stringify({ id: "re_tx_1" }), { status: 200 })
