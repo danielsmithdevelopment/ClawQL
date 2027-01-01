@@ -49,6 +49,7 @@ export type ResumeDecision = "approve" | "decline";
 export type DecidePendingOptions = {
   readonly home?: string;
   readonly orgId?: string;
+  readonly context?: import("clawql-core").McpRequestContext;
   /**
    * Who is deciding. Approve requires `kind: "operator"` (CLI / Review / console).
    * Agents never hold this identity; MCP `resume` is decline-only.
@@ -61,6 +62,7 @@ export type ConsumeApprovedInput = {
   readonly argsHash: string;
   readonly home?: string;
   readonly orgId?: string;
+  readonly context?: DecidePendingOptions["context"];
   readonly consumedBy?: string;
   readonly nowMs?: number;
 };
@@ -72,7 +74,8 @@ export class PendingExecutionService extends Context.Service<
     readonly load: (
       executionId: string,
       home?: string,
-      orgId?: string
+      orgId?: string,
+      context?: DecidePendingOptions["context"]
     ) => Effect.Effect<PendingExecutionRecord | null, Error>;
     readonly decide: (
       executionId: string,
@@ -87,14 +90,16 @@ export class PendingExecutionService extends Context.Service<
       executionId: string,
       outcome: { readonly ok: boolean; readonly error?: string },
       home?: string,
-      orgId?: string
+      orgId?: string,
+      context?: DecidePendingOptions["context"]
     ) => Effect.Effect<PendingExecutionRecord, Error>;
     /** Human resolve for stuck outcome_unknown (Review). */
     readonly resolveOutcomeUnknown: (
       executionId: string,
       resolution: OutcomeUnknownResolve,
       home?: string,
-      orgId?: string
+      orgId?: string,
+      context?: DecidePendingOptions["context"]
     ) => Effect.Effect<PendingExecutionRecord, Error>;
   }
 >()("clawql/PendingExecutionService") {}
@@ -196,14 +201,15 @@ export const PendingExecutionLive = Layer.succeed(
         };
       }),
 
-    load: (executionId, home, orgId) =>
-      readPendingExecutionEffect(executionId, home ?? resolveClawqlHome(), orgId),
+    load: (executionId, home, orgId, context) =>
+      readPendingExecutionEffect(executionId, home ?? resolveClawqlHome(), orgId, context),
 
     decide: (executionId, decision, options) =>
       Effect.gen(function* () {
         const home = options?.home ?? resolveClawqlHome();
         const orgId = options?.orgId;
-        const record = yield* readPendingExecutionEffect(executionId, home, orgId);
+        const context = options?.context;
+        const record = yield* readPendingExecutionEffect(executionId, home, orgId, context);
         if (!record) {
           return yield* Effect.fail(new Error(`Unknown executionId: ${executionId}`));
         }
@@ -217,7 +223,8 @@ export const PendingExecutionLive = Layer.succeed(
             executionId,
             { status: "expired", lastError: "pending execution expired" },
             home,
-            orgId
+            orgId,
+            context
           );
           return yield* Effect.fail(
             new Error(`Execution ${executionId} expired at ${expired.expiresAt}`)
@@ -245,7 +252,8 @@ export const PendingExecutionLive = Layer.succeed(
             executionId,
             { status: "declined", approvedAt: null, completedAt: now },
             home,
-            orgId
+            orgId,
+            context
           );
           yield* appendProcessWormLazyEffect({
             type: "HUMAN_REJECTION",
@@ -286,7 +294,8 @@ export const PendingExecutionLive = Layer.succeed(
           executionId,
           { status: "approved", approvedAt: now },
           home,
-          orgId
+          orgId,
+          context
         );
         return approved;
       }),
@@ -302,7 +311,8 @@ export const PendingExecutionLive = Layer.succeed(
             nowMs: input.nowMs,
           },
           home,
-          input.orgId
+          input.orgId,
+          input.context
         );
         if (!consumed) return null;
         const ts = consumed.consumedAt ?? new Date().toISOString();
@@ -323,10 +333,10 @@ export const PendingExecutionLive = Layer.succeed(
         return consumed;
       }),
 
-    markCompleted: (executionId, outcome, homeOpt, orgId) =>
+    markCompleted: (executionId, outcome, homeOpt, orgId, context) =>
       Effect.gen(function* () {
         const home = homeOpt ?? resolveClawqlHome();
-        const existing = yield* readPendingExecutionEffect(executionId, home, orgId);
+        const existing = yield* readPendingExecutionEffect(executionId, home, orgId, context);
         if (!existing) {
           return yield* Effect.fail(new Error(`Unknown executionId: ${executionId}`));
         }
@@ -349,7 +359,8 @@ export const PendingExecutionLive = Layer.succeed(
             lastError: outcome.ok ? null : (outcome.error ?? "execute failed"),
           },
           home,
-          orgId
+          orgId,
+          context
         );
         yield* appendProcessWormLazyEffect({
           type: outcome.ok ? "MANDATE_FINALIZED" : "MANDATE_FINALIZED",
@@ -366,16 +377,16 @@ export const PendingExecutionLive = Layer.succeed(
         });
         if (next.redriveClaimedAt || next.redriveClaimedBy) {
           const cleared = { ...next, redriveClaimedAt: null, redriveClaimedBy: null };
-          yield* writePendingExecutionEffect(cleared, home, orgId);
+          yield* writePendingExecutionEffect(cleared, home, orgId, context);
           return cleared;
         }
         return next;
       }),
 
-    resolveOutcomeUnknown: (executionId, resolution, homeOpt, orgId) =>
+    resolveOutcomeUnknown: (executionId, resolution, homeOpt, orgId, context) =>
       Effect.gen(function* () {
         const home = homeOpt ?? resolveClawqlHome();
-        const existing = yield* readPendingExecutionEffect(executionId, home, orgId);
+        const existing = yield* readPendingExecutionEffect(executionId, home, orgId, context);
         if (!existing) {
           return yield* Effect.fail(new Error(`Unknown executionId: ${executionId}`));
         }
@@ -395,7 +406,8 @@ export const PendingExecutionLive = Layer.succeed(
               lastError: ok ? null : "operator marked not applied",
             },
             home,
-            orgId
+            orgId,
+            context
           );
           yield* appendProcessWormLazyEffect({
             type: "MANDATE_FINALIZED",
@@ -425,7 +437,8 @@ export const PendingExecutionLive = Layer.succeed(
           executionId,
           defaultConsumedBy(),
           home,
-          orgId
+          orgId,
+          context
         );
         if (!claimed) {
           return yield* Effect.fail(
@@ -481,12 +494,13 @@ export async function decidePendingExecution(
 export async function loadPendingExecution(
   executionId: string,
   home?: string,
-  orgId?: string
+  orgId?: string,
+  context?: DecidePendingOptions["context"]
 ): Promise<PendingExecutionRecord | null> {
   return Effect.runPromise(
     Effect.gen(function* () {
       const svc = yield* PendingExecutionService;
-      return yield* svc.load(executionId, home, orgId);
+      return yield* svc.load(executionId, home, orgId, context);
     }).pipe(Effect.provide(PendingExecutionLive))
   );
 }
@@ -511,9 +525,10 @@ export async function explainUnusableMandate(input: {
   readonly argsHash: string;
   readonly home?: string;
   readonly orgId?: string;
+  readonly context?: DecidePendingOptions["context"];
 }): Promise<{ readonly status: "declined" | "mandate_required"; readonly reason: string }> {
   const id = input.executionId;
-  const record = await loadPendingExecution(id, input.home, input.orgId);
+  const record = await loadPendingExecution(id, input.home, input.orgId, input.context);
   const refusal = (reason: string) => ({ status: "mandate_required" as const, reason });
   if (!record) return refusal(`No approval request ${id} exists`);
   if (record.status === "declined") {
@@ -538,12 +553,13 @@ export async function markPendingCompleted(
   executionId: string,
   outcome: { readonly ok: boolean; readonly error?: string },
   home?: string,
-  orgId?: string
+  orgId?: string,
+  context?: DecidePendingOptions["context"]
 ): Promise<PendingExecutionRecord> {
   return Effect.runPromise(
     Effect.gen(function* () {
       const svc = yield* PendingExecutionService;
-      return yield* svc.markCompleted(executionId, outcome, home, orgId);
+      return yield* svc.markCompleted(executionId, outcome, home, orgId, context);
     }).pipe(Effect.provide(PendingExecutionLive))
   );
 }
@@ -552,12 +568,13 @@ export async function resolvePendingOutcomeUnknown(
   executionId: string,
   resolution: OutcomeUnknownResolve,
   home?: string,
-  orgId?: string
+  orgId?: string,
+  context?: DecidePendingOptions["context"]
 ): Promise<PendingExecutionRecord> {
   return Effect.runPromise(
     Effect.gen(function* () {
       const svc = yield* PendingExecutionService;
-      return yield* svc.resolveOutcomeUnknown(executionId, resolution, home, orgId);
+      return yield* svc.resolveOutcomeUnknown(executionId, resolution, home, orgId, context);
     }).pipe(Effect.provide(PendingExecutionLive))
   );
 }

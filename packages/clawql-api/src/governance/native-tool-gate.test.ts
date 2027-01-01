@@ -1,9 +1,11 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { runWithMcpRequestContext } from "clawql-core";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearAllSessionLabelsSync } from "../ifc/session-label-store.js";
 import {
   accumulateNativeToolReadAfterSuccess,
   classifyNativeTool,
   gateNativeToolBeforeInvoke,
+  governNativeHandler,
   taintSessionFromUntrustedChannel,
 } from "./native-tool-gate.js";
 import { NATIVE_TOOL_GOVERNANCE_MODULE_ID, resolveNativeToolPolicy } from "./native-tool-policy.js";
@@ -163,4 +165,22 @@ describe("native tool gate", () => {
     });
     expect(decision.blocked).toBe(false);
   });
+
+  it.each(["0", "1"])(
+    "governNativeHandler refuses a key without the permission before parking or running (enforce=%s)",
+    async (enforce) => {
+      process.env.CLAWQL_OPERATION_RISK_ENFORCE = enforce;
+      const run = vi.fn(async (_args: unknown) => ({
+        content: [{ type: "text", text: "changed" }],
+      }));
+      const update = governNativeHandler("clawql_settings_update", run);
+      const answer = await runWithMcpRequestContext({ atrScopeTokens: ["search"] }, () =>
+        update({ set: { evidenceDetail: "full" } })
+      );
+      expect(answer).toMatchObject({ isError: true });
+      expect(JSON.stringify(answer)).toMatch(/outside session ATR scope \[search\]/);
+      expect(JSON.stringify(answer)).not.toMatch(/executionId/);
+      expect(run).not.toHaveBeenCalled();
+    }
+  );
 });

@@ -30,7 +30,6 @@ export {
   accountingExportLiveLayer,
   buildAccountingExport,
   buildAccountingExportRows,
-  filterEntriesByPeriod,
   formatAccountingCsv,
   formatQbCsv,
   formatXeroCsv,

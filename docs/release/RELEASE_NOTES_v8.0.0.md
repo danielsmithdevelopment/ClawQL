@@ -287,7 +287,7 @@ helm upgrade --install clawql ./manifests/charts/clawql-mcp \
 - Reverting empty-by-default providers or reintroducing the legacy `Plugin` bridge (intentional majors).
 - Soft-landing Helm `providers.pack: default` while npm stays empty (intentionally aligned empty).
 - Full separate registry publish of every `clawql-*` package if OIDC linking still blocks (`clawql-mcp` remains the consumer surface; audit wedge has its own workflow).
-- Reconciling legacy **`clawql-ouroboros@0.1.1`** on npm vs monorepo line beyond aligning in-tree to **0.1.1** (see [`clawql-workspace-package-versioning.md`](clawql-workspace-package-versioning.md)).
+- Reconciling legacy **`clawql-ouroboros@0.1.1`** on npm vs monorepo line beyond publishing the current code as **0.2.0** (see [`clawql-workspace-package-versioning.md`](clawql-workspace-package-versioning.md)).
 
 ---
 

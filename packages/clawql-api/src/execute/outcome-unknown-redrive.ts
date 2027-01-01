@@ -4,6 +4,8 @@
  */
 
 import { Effect } from "effect";
+import { getMcpRequestContext, runWithMcpRequestContext } from "clawql-core";
+import { isManagedMultiTenant } from "clawql-auth/provider";
 import {
   loadPendingExecution,
   mayAutoRetryOutcomeUnknown,
@@ -30,9 +32,21 @@ export function redriveOutcomeUnknownWithKeyEffect(
   loadSpecFn: LoadSpecFn = loadSpec,
   home?: string
 ): Effect.Effect<PendingExecutionRecord, Error> {
+  // Read once, before any wait. A later read can see another request's company.
+  const requestContext = getMcpRequestContext();
+  const orgId = isManagedMultiTenant()
+    ? requestContext?.orgId?.trim() || requestContext?.tenantId?.trim()
+    : undefined;
+  const inCompany = <A>(step: () => Promise<A>): Promise<A> =>
+    runWithMcpRequestContext(requestContext ?? {}, step);
   return Effect.gen(function* () {
     const id = executionId.trim();
-    const before = yield* fromPromise(() => loadPendingExecution(id, home));
+    const before = yield* fromPromise(() =>
+      inCompany(() => loadPendingExecution(id, home, orgId, requestContext))
+    );
+    if (before?.orgId && orgId && before.orgId !== orgId) {
+      return yield* Effect.fail(new Error("This held call belongs to another company."));
+    }
     if (!before) {
       return yield* Effect.fail(new Error(`Unknown executionId: ${id}`));
     }
@@ -44,7 +58,11 @@ export function redriveOutcomeUnknownWithKeyEffect(
       );
     }
     // CAS claim happens inside resolvePendingOutcomeUnknown (retry_with_key).
-    yield* fromPromise(() => resolvePendingOutcomeUnknown(id, "retry_with_key", home));
+    yield* fromPromise(() =>
+      inCompany(() =>
+        resolvePendingOutcomeUnknown(id, "retry_with_key", home, orgId, requestContext)
+      )
+    );
     yield* executeClawqlOperationEffect(
       {
         operationId: before.operationId,
@@ -53,10 +71,14 @@ export function redriveOutcomeUnknownWithKeyEffect(
         where: before.where ?? undefined,
         approvedExecutionId: before.executionId,
         home,
+        tenantId: orgId,
+        requestContext,
       },
       loadSpecFn
     );
-    const after = yield* fromPromise(() => loadPendingExecution(id, home));
+    const after = yield* fromPromise(() =>
+      inCompany(() => loadPendingExecution(id, home, orgId, requestContext))
+    );
     if (!after) {
       return yield* Effect.fail(new Error(`Execution ${id} missing after redrive`));
     }

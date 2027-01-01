@@ -172,6 +172,10 @@ not_needed:
       CLAWQL_WORKFLOW_NOTIFY_ON_TERMINAL JWT_SIGNING_KEY LANGFUSE_PUBLIC_KEY
       LANGFUSE_SECRET_KEY TELEMETRY_JWT_SIGNING_KEY
   - reason: >-
+      Turns off the ChatGPT extensions. They are on by default, and hosted keeps them on.
+    names: >-
+      CLAWQL_ENABLE_CHATGPT_EXTENSIONS
+  - reason: >-
       Tuning, file locations or an optional second key. The code has a safe default.
     names: >-
       CLAWQL_API_KEY_GROUP CLAWQL_API_KEY_ID CLAWQL_API_KEY_INDEX_REBUILD_WAIT_MS

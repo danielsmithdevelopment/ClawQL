@@ -1,15 +1,17 @@
 /**
- * Single source for MCP `Implementation.version` — reads root `package.json` at runtime.
+ * Single source for MCP `Implementation.version` — reads clawql-mcp's own `package.json` at runtime.
+ *
+ * Resolve from this file, not `getPackageRoot()`: that returns the package holding the provider
+ * specs, which is `clawql-providers` in an npm install.
  */
 
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
-import { getPackageRoot } from "clawql-api";
 
 function readVersion(): string {
   try {
-    const pkgPath = join(getPackageRoot(), "package.json");
-    const pkg = JSON.parse(readFileSync(pkgPath, "utf-8")) as { version?: string };
+    const pkg = JSON.parse(
+      readFileSync(new URL("../../package.json", import.meta.url), "utf-8")
+    ) as { version?: string };
     return pkg.version?.trim() || "0.0.0";
   } catch {
     return "0.0.0";

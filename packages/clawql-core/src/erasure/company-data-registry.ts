@@ -891,6 +891,28 @@ export const COMPANY_DATA_REGISTRY: readonly CompanyDataStoreEntry[] = [
     containsPersonalOrDocText: false,
   },
   {
+    id: "state.org.chatgpt_settings",
+    name: "Each person's settings for the ChatGPT app",
+    category: "settings_and_config",
+    storageKind: "clawql_state_org",
+    location: "orgs/<orgId>/Dashboard/chatgpt-settings.json",
+    statePaths: ["Dashboard/chatgpt-settings.json"],
+    exportPolicy: "never_export",
+    privateVisibility: "owner_only",
+    retention: "until_org_delete",
+    retentionDescription:
+      "Display choices and an approval timeout per person, retained until organization deletion.",
+    onOrgDelete: "delete",
+    onMemberRemoval: {
+      action: "preserve_company_data",
+      detail:
+        "Entries hold an opaque user id and display choices only; removed on organization deletion.",
+    },
+    onNoteErasure: NOT_APPLICABLE_NOTE,
+    containsDocText: false,
+    containsPersonalOrDocText: false,
+  },
+  {
     id: "state.org.webauthn_and_passkey_recovery",
     name: "Passkey credentials and recovery records",
     category: "auth_and_security",
@@ -1432,6 +1454,24 @@ export const COMPANY_DATA_REGISTRY: readonly CompanyDataStoreEntry[] = [
     onNoteErasure: NOT_APPLICABLE_NOTE,
     containsDocText: false,
     containsPersonalOrDocText: true,
+  },
+  {
+    id: "state.sys.payments_used_forms",
+    name: "IDs of dashboard forms that were already used",
+    category: "auth_and_security",
+    storageKind: "clawql_state_system",
+    location: "Payments/used-forms.json",
+    statePaths: ["Payments/used-forms.json"],
+    exportPolicy: "never_export",
+    privateVisibility: "not_applicable",
+    retention: "24h_ttl",
+    retentionDescription:
+      "The time a page was made and a random number, so that one form makes one API key. Names no company, person or key, so nothing can be matched to a deleted company: every entry is removed 24 hours after the page was made, by the next use of a form or an hourly cleanup.",
+    onOrgDelete: "delete",
+    onMemberRemoval: NOT_APPLICABLE_MEMBER,
+    onNoteErasure: NOT_APPLICABLE_NOTE,
+    containsDocText: false,
+    containsPersonalOrDocText: false,
   },
   {
     id: "state.sys.worm_audit_meta",

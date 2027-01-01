@@ -1,3 +1,4 @@
+import type { McpRequestContext } from "clawql-core";
 import { Context, Effect, Layer } from "effect";
 import type { ExecuteInputDecoded } from "./schema/search-execute-schema.js";
 
@@ -17,6 +18,8 @@ export type ExecuteInput = ExecuteInputDecoded & {
    * Managed org / tenant from verified claims. Hosts inject; never from MCP args.
    */
   readonly tenantId?: string;
+  /** The verified context of the MCP request. Hosts inject; never from MCP args. */
+  readonly requestContext?: McpRequestContext;
 };
 
 export type ExecuteOutput = {

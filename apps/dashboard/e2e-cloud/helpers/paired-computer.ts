@@ -459,6 +459,16 @@ export function pidAlive(pid: number): boolean {
   }
 }
 
+/** The process can end on its own between the check and the kill. */
+function killIfAlive(pid: number): void {
+  if (!pidAlive(pid)) return;
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+  }
+}
+
 /** Process ids below `root`, read from /proc. */
 export function descendantPids(root: number): number[] {
   const parents = new Map<number, number[]>();
@@ -712,7 +722,7 @@ export async function createTestComputer(
       const left = child?.pid ? descendantPids(child.pid) : [];
       await kill("SIGTERM");
       for (const pid of left) {
-        if (pidAlive(pid)) process.kill(pid, "SIGKILL");
+        killIfAlive(pid);
       }
       await link.close();
       await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(
@@ -886,7 +896,7 @@ export async function startSelfHostedRunner(console: TestConsole): Promise<SelfH
     async close() {
       const left = [child.pid!, ...descendantPids(child.pid!)];
       for (const pid of left) {
-        if (pidAlive(pid)) process.kill(pid, "SIGKILL");
+        killIfAlive(pid);
       }
       await rm(binDir, { recursive: true, force: true });
     },

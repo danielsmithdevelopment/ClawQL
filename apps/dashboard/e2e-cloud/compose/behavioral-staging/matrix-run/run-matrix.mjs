@@ -320,12 +320,12 @@ async function runHttp() {
   const keyRes = await req("/api/managed/keys", {
     method: "POST",
     tok: TOK.ana,
-    body: JSON.stringify({ name: "staging-ana-key", scope: ["read"] }),
+    body: JSON.stringify({ name: "staging-ana-key", scope: ["search"] }),
   });
-  const fullKey = keyRes.json?.key || keyRes.json?.secret || keyRes.json?.token || keyRes.json?.apiKey;
-  const prefix = keyRes.json?.prefix || keyRes.json?.keyPrefix;
-  passIf("GW-01", keyRes.status === 200 && Boolean(fullKey), `issue key ${keyRes.status} prefix=${prefix || "n/a"} shownOnce=${Boolean(fullKey)}`, [
-    evid("GW-01", "issue.json", { status: keyRes.status, keys: Object.keys(keyRes.json || {}), prefix, hasFull: Boolean(fullKey) }),
+  const hasSecret = typeof keyRes.json?.secret === "string" && keyRes.json.secret.length > 0;
+  const prefix = keyRes.json?.key?.id;
+  passIf("GW-01", keyRes.status === 200 && hasSecret && Boolean(prefix), `issue key ${keyRes.status} prefix=${prefix || "n/a"} secretShown=${hasSecret}`, [
+    evid("GW-01", "issue.json", { status: keyRes.status, keys: Object.keys(keyRes.json || {}), prefix, hasSecret }),
   ]);
 
   // GW-07 no/wrong key
