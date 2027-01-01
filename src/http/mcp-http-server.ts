@@ -828,6 +828,13 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
       if (typeof audit.processWormRequiredFromEnv === "function") {
         (base.worm as Record<string, unknown>).required = audit.processWormRequiredFromEnv();
       }
+      const bootState = Effect.runSync(audit.processWormBootState());
+      (base.worm as Record<string, unknown>).running = bootState === "ready";
+      if (bootState === "failed") {
+        base.status = "degraded";
+        (base.worm as Record<string, unknown>).problem =
+          "WORM is not running yet, and its entries are not saved. The start is tried again every 30 seconds.";
+      }
     } catch {
       /* clawql-audit optional at health */
     }

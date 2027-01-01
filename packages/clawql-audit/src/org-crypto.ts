@@ -23,6 +23,7 @@ import { Effect } from "effect";
 
 import type { WORMEntry } from "./entry.js";
 import { AuditError } from "./errors.js";
+import { surviveLostConnection, type PgClientEvents } from "./storage/lost-connection.js";
 
 export const WORM_CRYPTO_VERSION = "v1" as const;
 export const WORM_AUDIT_KEY_OUTAGE_CACHE_MAX_MS = 10 * 60_000;
@@ -434,9 +435,12 @@ async function hasOrgDeletionRecordRaw(
         connect: () => Promise<void>;
         query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>;
         end: () => Promise<void>;
-      };
+      } & PgClientEvents;
     };
-    const client = new pg.Client({ connectionString: pgUrl, connectionTimeoutMillis: 2_000 });
+    const client = surviveLostConnection(
+      new pg.Client({ connectionString: pgUrl, connectionTimeoutMillis: 2_000 }),
+      "state"
+    );
     try {
       await client.connect();
       try {
@@ -493,9 +497,12 @@ async function hasExistingEncryptedWormEntriesRaw(
         connect: () => Promise<void>;
         query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>;
         end: () => Promise<void>;
-      };
+      } & PgClientEvents;
     };
-    const client = new pg.Client({ connectionString: wormPgUrl, connectionTimeoutMillis: 2_000 });
+    const client = surviveLostConnection(
+      new pg.Client({ connectionString: wormPgUrl, connectionTimeoutMillis: 2_000 }),
+      "WORM"
+    );
     try {
       await client.connect();
       try {

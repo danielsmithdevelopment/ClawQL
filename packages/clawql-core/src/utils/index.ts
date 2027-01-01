@@ -318,3 +318,5 @@ export {
   type SealedEncryptedAuditRecord,
 } from "./audit-crypto.js";
 export { trustedClientIpFromHeaders } from "./trusted-client-ip.js";
+
+export { surviveLostPgConnection, surviveLostPgConnections } from "./pg-pool-errors.js";

@@ -9,6 +9,7 @@
  * system role. A query made for an org never returns those rows.
  */
 
+import { surviveLostPgConnection, surviveLostPgConnections } from "./pg-pool-errors.js";
 import { createHmac, randomBytes } from "node:crypto";
 import { access } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -403,15 +404,14 @@ function resolveStatePoolMax(env: NodeJS.ProcessEnv = process.env): number {
 }
 
 function makePool(url: string, env: NodeJS.ProcessEnv = process.env): PgPool {
-  const next = new Pool({
-    connectionString: url,
-    max: resolveStatePoolMax(env),
-    connectionTimeoutMillis: STATE_CONNECTION_TIMEOUT_MS,
-  });
-  next.on("error", () => {
-    /* idle client errors surface on the next query */
-  });
-  return next;
+  return surviveLostPgConnections(
+    new Pool({
+      connectionString: url,
+      max: resolveStatePoolMax(env),
+      connectionTimeoutMillis: STATE_CONNECTION_TIMEOUT_MS,
+    }),
+    "state"
+  );
 }
 
 function getPool(env: NodeJS.ProcessEnv = process.env): PgPool {
@@ -2014,7 +2014,7 @@ export async function acquireStatePostgresTestLock(
       reason: "CLAWQL_STATE_DATABASE_ADMIN_URL is required for schema admin",
     });
   }
-  const client = new pg.Client({ connectionString: url });
+  const client = surviveLostPgConnection(new pg.Client({ connectionString: url }), "state");
   await client.connect();
   try {
     await client.query("SELECT pg_advisory_lock($1::bigint)", [TEST_SUITE_LOCK_KEY]);
@@ -3464,7 +3464,7 @@ export async function deletePendingExecutionsForOrg(input: {
     )
   );
   for (const url of pgUrls) {
-    const tempPool = new Pool({ connectionString: url, max: 2 });
+    const tempPool = surviveLostPgConnections(new Pool({ connectionString: url, max: 2 }), "state");
     try {
       const existsRes = await tempPool.query<{ exists: boolean }>(
         `SELECT to_regclass('public.pending_executions') IS NOT NULL AS exists`
