@@ -351,6 +351,19 @@ must_fail_managed "plaintext state database URL" \
 must_fail_managed "extraEnv overrides CLAWQL_MANAGED_MULTI_TENANT" \
   --set "dashboard.extraEnv[0].name=CLAWQL_MANAGED_MULTI_TENANT" \
   --set "dashboard.extraEnv[0].value=0"
+# Without these two the gateway stops counting as hosted (credits/config.ts, isManagedHosting).
+for _hosted_flag in CLAWQL_MANAGED_MULTI_TENANT CLAWQL_HOSTED_BILLING; do
+  must_fail_managed "gateway extraEnv overrides ${_hosted_flag}" \
+    --set "extraEnv[0].name=${_hosted_flag}" \
+    --set "extraEnv[0].value=0"
+  if ! helm template test "${CHART}" --namespace clawql "${_LINT_SECRET[@]}" -f "${CI_PROD}" \
+    --set kyverno.imageSignaturePolicy.enabled=false --show-only templates/deployment.yaml |
+    grep -A1 "name: ${_hosted_flag}\$" | grep -q 'value: "1"'; then
+    echo "FAIL: the managed gateway does not set ${_hosted_flag}=1" >&2
+    exit 1
+  fi
+done
+echo "OK: the managed gateway is marked as hosted"
 must_fail_managed "extraEnv overrides CLAWQL_CONSOLE_ORIGIN" \
   --set "dashboard.extraEnv[0].name=CLAWQL_CONSOLE_ORIGIN" \
   --set "dashboard.extraEnv[0].value="
