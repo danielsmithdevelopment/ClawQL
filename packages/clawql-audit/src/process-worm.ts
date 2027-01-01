@@ -389,7 +389,7 @@ export const stopProcessWormEffect = (): Effect.Effect<void> =>
 
 /** Send the remote store every entry that so far is only in the local one. */
 export const sendPendingProcessWormEntriesEffect = (): Effect.Effect<void, AuditError> =>
-  Effect.suspend(() => trailSvc?.drainOutbox() ?? Effect.void);
+  Effect.suspend(() => state.trailSvc?.drainOutbox() ?? Effect.void);
 
 export const resetProcessWormForTests = (): Effect.Effect<void> => stopProcessWormEffect();
 
