@@ -445,14 +445,18 @@ export function creditsLiveLayer(
           }
 
           const amountCents = Number(record.args.amountCents);
+          const requestId =
+            typeof record.args.requestId === "string" ? record.args.requestId.trim() : "";
+          const callerKey =
+            typeof record.args.idempotencyKey === "string" ? record.args.idempotencyKey.trim() : "";
           const result = yield* transfer({
             fromTenantId,
             toTenantId: String(record.args.toTenantId ?? ""),
             amountCents,
+            // Two confirms at the same moment both see "pending". The ledger pays once per key.
             idempotencyKey:
-              typeof record.args.idempotencyKey === "string"
-                ? record.args.idempotencyKey
-                : undefined,
+              callerKey ||
+              (requestId ? `credits-request:${requestId}` : `credits-action:${record.actionId}`),
             correlationId: record.correlationId,
             note: typeof record.args.note === "string" ? record.args.note : undefined,
           });
@@ -465,8 +469,6 @@ export function creditsLiveLayer(
           };
           yield* pendingActions.save(updated).pipe(Effect.mapError(toCreditsError));
 
-          const requestId =
-            typeof record.args.requestId === "string" ? record.args.requestId.trim() : "";
           if (requestId) {
             yield* requestsSvc
               .markPaid({ requestId, transferId: result.transferId })

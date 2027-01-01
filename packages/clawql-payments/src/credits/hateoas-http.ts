@@ -1,20 +1,25 @@
 /**
- * Minimal HTMX/HATEOAS HTTP surface for credits pay + request deep links.
+ * HTTP pages for credits pay + request deep links. Every successful POST redirects, so that
+ * refreshing the next page never sends a form again.
  * Mount with {@link attachCreditsHateoasRoutes} on the MCP HTTP gateway.
  *
  * Money movement still requires stage → confirm (accept only stages).
  */
 
 import { Effect } from "effect";
-import type { Express, Request, Response } from "express";
+import type { Express, NextFunction, Request, Response } from "express";
 import { runPaymentsEffect } from "../runtime/payments-effect-runtime.js";
-import { assertPendingCode, savePendingAction } from "../compensation/pending-actions.js";
+import {
+  assertPendingCode,
+  loadPendingAction,
+  PendingActionsService,
+  savePendingAction,
+} from "../compensation/pending-actions.js";
 import { CreditsActivityService, type ActivityItem } from "./activity.js";
 import { isCreditsTransferTotpRequired } from "./config.js";
 import { CreditsService } from "./credits-service.js";
 import {
   buildClawqlPayUri,
-  buildCreditsTransferApproveUrl,
   buildPayDeepLink,
   buildPayQrPayload,
   buildRequestDeepLink,
@@ -30,7 +35,6 @@ import {
   renderCreditsMiniHomeHtml,
   renderCreditsPayComposeHtml,
   renderCreditsRequestComposeHtml,
-  renderCreditsStagedTransferHtml,
   renderCreditsTopupHtml,
   renderCreditsTransferApproveHtml,
   renderCreditsTransferCancelledHtml,
@@ -43,6 +47,7 @@ import {
   createCreditsHateoasAuthMiddleware,
   type CreditsHateoasAuthOptions,
 } from "./hateoas-auth.js";
+import { refuseCrossSitePosts } from "./cross-site-post.js";
 import { CreditsRequestsService, publicMoneyRequest, type MoneyRequest } from "./requests.js";
 import { attachCpcDashboardRoutes } from "../provisioning/dashboard-http.js";
 
@@ -150,7 +155,7 @@ function payPageHtml(pay: PayDeepLink): Effect.Effect<string> {
       <p class="lede">Stage here, then authorize with the magic link — or confirm in the CLI.</p>
       ${
         pay.amountUsd != null
-          ? `<form hx-post="/credits/pay/stage" hx-target="#stage-result" hx-swap="innerHTML" class="compose-grid">
+          ? `<form method="post" action="/credits/pay/stage" class="compose-grid">
         <input type="hidden" name="to" value="${esc(pay.to)}" />
         <input type="hidden" name="amount" value="${esc(String(pay.amountUsd))}" />
         ${pay.note ? `<input type="hidden" name="note" value="${esc(pay.note)}" />` : ""}
@@ -161,11 +166,9 @@ function payPageHtml(pay: PayDeepLink): Effect.Effect<string> {
           <button class="primary" type="submit">Stage payment</button>
           <a class="btn ghost" href="${esc(clawql)}">Open clawql://</a>
         </div>
-      </form>
-      <div id="stage-result"></div>`
+      </form>`
           : `<div class="cta-row">
         <a class="btn" href="${esc(clawql)}">Open clawql://</a>
-        <button type="button" class="btn ghost" data-cli="${esc(cli)}" onclick="navigator.clipboard.writeText(this.dataset.cli)">Copy CLI</button>
       </div>`
       }
     </section>
@@ -201,7 +204,7 @@ function invitePageHtml(token: string, requestId: string): Effect.Effect<string>
       <h1 class="page-title" style="margin-top:0">Invite</h1>
       <p class="lede">Join and link this money request to your directory identity.</p>
       <p class="payee">Request <code>${esc(requestId)}</code></p>
-      <form hx-post="/credits/request/invite/claim" hx-target="#result" hx-swap="innerHTML" class="compose-grid">
+      <form method="post" action="/credits/request/invite/claim" class="compose-grid">
         <input type="hidden" name="token" value="${esc(token)}" />
         <input type="hidden" name="requestId" value="${esc(requestId)}" />
         <label>Tenant id <input name="tenantId" required autocomplete="username" placeholder="your-tenant" /></label>
@@ -209,7 +212,6 @@ function invitePageHtml(token: string, requestId: string): Effect.Effect<string>
         <label>Optional @username <input name="handle" type="text" autocomplete="nickname" placeholder="optional" /></label>
         <div class="cta-row"><button class="primary" type="submit">Claim invite</button></div>
       </form>
-      <div id="result"></div>
     </section>
   `;
   return renderCreditsHateoasPage({
@@ -217,6 +219,20 @@ function invitePageHtml(token: string, requestId: string): Effect.Effect<string>
     heading: "Ontologiql",
     summary: "Join Ontologiql and link this request to your tenant.",
     bodyHtml: body,
+    hideLinksPanel: true,
+  });
+}
+
+/** Shown without sign-in, like the invite itself, so it names nothing but the request. */
+function inviteClaimedPageHtml(requestId: string): Effect.Effect<string> {
+  return renderCreditsHateoasPage({
+    title: "Invite claimed",
+    bodyHtml: `
+    <section class="hero">
+      <h1 class="page-title" style="margin-top:0">Invite claimed</h1>
+      <p class="lede">This money request is linked to a tenant. Open it to accept or decline.</p>
+      <div class="cta-row"><a class="btn" href="${requestPath(requestId)}">Open request</a></div>
+    </section>`,
     hideLinksPanel: true,
   });
 }
@@ -231,20 +247,22 @@ function requestPageHtml(reqRow: MoneyRequest): Effect.Effect<string> {
       <h1 class="brand">Ontologi<span>ql</span></h1>
     </div>
     <section class="hero">
-      <p class="lede">Money request · ${esc(reqRow.status)}. Accept stages payment; authorize with the magic link.</p>
+      <p class="lede">Money request · ${esc(reqRow.status)}.${
+        reqRow.status === "pending" ? " Accept stages payment; authorize with the magic link." : ""
+      }</p>
       <p class="amount">$${esc(amountUsd)}</p>
       <p class="payee">from <strong>${esc(reqRow.requesterTenantId)}</strong>
         → ${esc(reqRow.payerTenantId ?? "invite pending")}${reqRow.note ? ` · ${esc(reqRow.note)}` : ""}</p>
       ${
         reqRow.status === "pending"
           ? `
-      <form hx-post="/credits/request/${esc(reqRow.requestId)}/accept" hx-target="#result" hx-swap="innerHTML" class="compose-grid">
+      <form method="post" action="/credits/request/${esc(reqRow.requestId)}/accept" class="compose-grid">
         <label>Payer tenant id <input name="payerTenantId" value="${esc(reqRow.payerTenantId ?? "")}" required /></label>
         <div class="cta-row">
           <button class="primary" type="submit">Accept (stage)</button>
         </div>
       </form>
-      <form hx-post="/credits/request/${esc(reqRow.requestId)}/decline" hx-target="#result" hx-swap="innerHTML" class="compose-grid">
+      <form method="post" action="/credits/request/${esc(reqRow.requestId)}/decline" class="compose-grid">
         <label>Payer tenant id <input name="payerTenantId" value="${esc(reqRow.payerTenantId ?? "")}" required /></label>
         <div class="cta-row"><button type="submit" class="btn ghost">Decline</button></div>
       </form>`
@@ -255,7 +273,6 @@ function requestPageHtml(reqRow: MoneyRequest): Effect.Effect<string> {
           ? `<p class="note">Staged: <code>${esc(reqRow.stagedTransferActionId)}</code></p>`
           : ""
       }
-      <div id="result"></div>
     </section>
     <div class="meta-block">
       <p class="muted">After accept: open the magic link, or <code>ontologiql payments credits transfer --confirm --action-id … --code …</code></p>
@@ -279,6 +296,40 @@ function requestPageHtml(reqRow: MoneyRequest): Effect.Effect<string> {
   });
 }
 
+function requestPath(requestId: string): string {
+  return `/credits/request/${encodeURIComponent(requestId)}`;
+}
+
+const getRequest = (requestId: string): Promise<MoneyRequest | undefined> =>
+  runPaymentsEffect(
+    Effect.gen(function* () {
+      const requests = yield* CreditsRequestsService;
+      return yield* requests.get(requestId);
+    })
+  );
+
+/** The address of the existing approve link, and the only one that may hold a code. */
+function approvePath(actionId: string, code: string): string {
+  return `/credits/transfer/approve?${new URLSearchParams({ action_id: actionId, code })}`;
+}
+
+function sendFormError(res: Response, title: string, cause: unknown): void {
+  res
+    .status(400)
+    .type("html")
+    .send(
+      runHtmlSync(
+        renderCreditsHateoasPage({
+          title,
+          bodyHtml: `<h1 class="page-title">${esc(title)}</h1>
+          <p class="err">${esc(cause instanceof Error ? cause.message : String(cause))}</p>
+          <p class="note"><a href="/credits">Back home</a></p>`,
+          hideLinksPanel: true,
+        })
+      )
+    );
+}
+
 function sendJsonOrHtml(
   req: Request,
   res: Response,
@@ -294,7 +345,7 @@ function sendJsonOrHtml(
 }
 
 /**
- * Attach GET/POST routes under `/credits/*` for deep-link landing + HTMX actions.
+ * Attach GET/POST routes under `/credits/*` for deep-link landing + forms.
  * When gateway auth is apiKey/oidc (or CLAWQL_CREDITS_HATEOAS_REQUIRE_AUTH=1),
  * non-public paths require ATR claims; stage/confirm also honor MFA financial policy.
  */
@@ -303,6 +354,14 @@ export function attachCreditsHateoasRoutes(
   options: CreditsHateoasAuthOptions = {}
 ): void {
   app.use("/credits", createCreditsHateoasAuthMiddleware(options));
+  app.use("/credits", refuseCrossSitePosts(options.env));
+  app.use("/credits", (_req: Request, res: Response, next: NextFunction) => {
+    // Some addresses hold a code or an invite token.
+    res.setHeader("Referrer-Policy", "no-referrer");
+    // "Back" must load the page again, not show a form that was already used.
+    res.setHeader("Cache-Control", "no-store");
+    next();
+  });
 
   // CPC self-serve dashboard (plan, keys, usage, agents, traces)
   attachCpcDashboardRoutes(app, { env: options.env });
@@ -400,21 +459,9 @@ export function attachCreditsHateoasRoutes(
           });
         })
       );
-      res.type("html").send(
-        runHtmlSync(
-          renderCreditsStagedTransferHtml({
-            actionId: staged.actionId,
-            confirmationCode: staged.confirmationCode,
-            approvalUrl: staged.approvalUrl,
-            totpRequired: staged.totpRequired,
-          })
-        )
-      );
+      res.redirect(303, approvePath(staged.actionId, staged.confirmationCode));
     } catch (e) {
-      res
-        .status(400)
-        .type("html")
-        .send(`<p class="err">${esc(e instanceof Error ? e.message : String(e))}</p>`);
+      sendFormError(res, "Could not stage the payment", e);
     }
   });
 
@@ -443,6 +490,20 @@ export function attachCreditsHateoasRoutes(
         throw new Error(`action is kind=${record.kind}; expected credits_transfer`);
       }
       const amountCents = Number(record.args.amountCents ?? 0);
+      const transferId = record.result?.transferId;
+      if (record.status === "executed" && typeof transferId === "string") {
+        res.type("html").send(
+          runHtmlSync(
+            renderCreditsTransferConfirmedHtml({
+              fromTenantId: String(record.args.fromTenantId ?? record.agentId),
+              toTenantId: String(record.args.toTenantId ?? ""),
+              amountUsd: amountCents / 100,
+              transferId,
+            })
+          )
+        );
+        return;
+      }
       res.type("html").send(
         runHtmlSync(
           renderCreditsTransferApproveHtml({
@@ -476,13 +537,13 @@ export function attachCreditsHateoasRoutes(
   });
 
   app.post("/credits/transfer/confirm", async (req: Request, res: Response) => {
+    const actionId = String(
+      req.body?.action_id ?? req.body?.actionId ?? req.query.action_id ?? ""
+    ).trim();
+    const code = String(req.body?.code ?? req.query.code ?? "").trim();
+    const totp = String(req.body?.totp ?? "").trim();
     try {
-      const actionId = String(
-        req.body?.action_id ?? req.body?.actionId ?? req.query.action_id ?? ""
-      ).trim();
-      const code = String(req.body?.code ?? req.query.code ?? "").trim();
-      const totp = String(req.body?.totp ?? "").trim();
-      const result = await runPaymentsEffect(
+      await runPaymentsEffect(
         Effect.gen(function* () {
           const credits = yield* CreditsService;
           return yield* credits.confirmTransfer({
@@ -492,32 +553,16 @@ export function attachCreditsHateoasRoutes(
           });
         })
       );
-      res.type("html").send(
-        runHtmlSync(
-          renderCreditsTransferConfirmedHtml({
-            fromTenantId: result.fromTenantId,
-            toTenantId: result.toTenantId,
-            amountUsd: result.amountCents / 100,
-            transferId: result.transferId,
-          })
-        )
-      );
     } catch (e) {
-      res
-        .status(400)
-        .type("html")
-        .send(
-          runHtmlSync(
-            renderCreditsHateoasPage({
-              title: "Authorize failed",
-              heading: "Could not confirm",
-              bodyHtml: `<p class="err">${esc(e instanceof Error ? e.message : String(e))}</p>
-              <p class="note"><a href="/credits">Back home</a></p>`,
-              hideLinksPanel: true,
-            })
-          )
-        );
+      // The second of two quick clicks can fail, for example on a used TOTP code, after the
+      // first one paid. Show the payment then, not an error.
+      const record = await assertPendingCode(actionId, code).catch(() => undefined);
+      if (record?.status !== "executed") {
+        sendFormError(res, "Could not confirm", e);
+        return;
+      }
     }
+    res.redirect(303, approvePath(actionId, code));
   });
 
   app.get("/credits/transfer/cancel", async (req: Request, res: Response) => {
@@ -559,9 +604,16 @@ export function attachCreditsHateoasRoutes(
     res.type("html").send(runHtmlSync(renderCreditsRequestComposeHtml(tenantFromQuery(req))));
   });
 
-  app.get("/credits/request/invite", (req: Request, res: Response) => {
+  app.get("/credits/request/invite", async (req: Request, res: Response) => {
     const token = String(req.query.token ?? "").trim();
     const requestId = String(req.query.request_id ?? req.query.requestId ?? "").trim();
+    if (!token && requestId && req.query.claimed === "1") {
+      const row = await getRequest(requestId);
+      if (row?.payerTenantId) {
+        res.type("html").send(runHtmlSync(inviteClaimedPageHtml(row.requestId)));
+        return;
+      }
+    }
     if (!token || !requestId) {
       res
         .status(400)
@@ -582,12 +634,7 @@ export function attachCreditsHateoasRoutes(
 
   app.get("/credits/request/:requestId", async (req: Request, res: Response) => {
     const requestId = String(req.params.requestId ?? "").trim();
-    const row = await runPaymentsEffect(
-      Effect.gen(function* () {
-        const requests = yield* CreditsRequestsService;
-        return yield* requests.get(requestId);
-      })
-    );
+    const row = await getRequest(requestId);
     if (!row) {
       res
         .status(404)
@@ -615,13 +662,13 @@ export function attachCreditsHateoasRoutes(
   });
 
   app.post("/credits/request/invite/claim", async (req: Request, res: Response) => {
+    const token = String(req.body?.token ?? "").trim();
+    const requestId = String(req.body?.requestId ?? req.body?.request_id ?? "").trim();
+    const tenantId = String(req.body?.tenantId ?? "").trim();
+    const email = String(req.body?.email ?? "").trim();
+    const handleRaw = String(req.body?.handle ?? "").trim();
     try {
-      const token = String(req.body?.token ?? "").trim();
-      const requestId = String(req.body?.requestId ?? req.body?.request_id ?? "").trim();
-      const tenantId = String(req.body?.tenantId ?? "").trim();
-      const email = String(req.body?.email ?? "").trim();
-      const handleRaw = String(req.body?.handle ?? "").trim();
-      const result = await runPaymentsEffect(
+      await runPaymentsEffect(
         Effect.gen(function* () {
           const requests = yield* CreditsRequestsService;
           return yield* requests.claimInvite({
@@ -633,29 +680,42 @@ export function attachCreditsHateoasRoutes(
           });
         })
       );
-      const next = Effect.runSync(buildRequestDeepLink({ requestId: result.request.requestId }));
-      res.type("html").send(`
-        <p>Claimed${result.directoryCreated ? " (directory created)" : ""}.</p>
-        <p>Status: <strong>${esc(result.request.status)}</strong> · tenant <code>${esc(result.request.payerTenantId ?? "")}</code></p>
-        <p><a href="${esc(next)}">Open request</a></p>
-        <p class="muted">CLI: <code>ontologiql payments credits request accept --request-id ${esc(result.request.requestId)} --tenant-id ${esc(tenantId)}</code></p>
-      `);
     } catch (e) {
-      res
-        .status(400)
-        .type("html")
-        .send(`<p class="err">${esc(e instanceof Error ? e.message : String(e))}</p>`);
+      const row = await getRequest(requestId).catch(() => undefined);
+      if (!row?.payerTenantId) {
+        sendFormError(res, "Could not claim the invite", e);
+        return;
+      }
     }
+    // The token is not needed any more, so it is not in this address.
+    res.redirect(
+      303,
+      `/credits/request/invite?${new URLSearchParams({ request_id: requestId, claimed: "1" })}`
+    );
   });
 
   app.post("/credits/request/:requestId/accept", async (req: Request, res: Response) => {
+    const requestId = String(req.params.requestId ?? "").trim();
+    const payerTenantId = String(req.body?.payerTenantId ?? "").trim();
+    /** A repeated accept goes to the transfer that the first one staged, never to a new one. */
+    const alreadyAccepted = async (): Promise<string | undefined> => {
+      const row = await getRequest(requestId);
+      if (row?.status !== "accepted" && row?.status !== "paid") return undefined;
+      if (row.payerTenantId !== payerTenantId || !row.stagedTransferActionId) return undefined;
+      const action = await loadPendingAction(row.stagedTransferActionId);
+      return action && approvePath(action.actionId, action.confirmationCode);
+    };
     try {
-      const requestId = String(req.params.requestId ?? "").trim();
-      const payerTenantId = String(req.body?.payerTenantId ?? "").trim();
-      const { request, staged } = await runPaymentsEffect(
+      const earlier = await alreadyAccepted();
+      if (earlier) {
+        res.redirect(303, earlier);
+        return;
+      }
+      const staged = await runPaymentsEffect(
         Effect.gen(function* () {
           const requests = yield* CreditsRequestsService;
           const credits = yield* CreditsService;
+          const pendingActions = yield* PendingActionsService;
           const reqRow = yield* requests.get(requestId);
           if (!reqRow) return yield* Effect.fail(new Error("Unknown request id"));
           if (reqRow.status === "expired") return yield* Effect.fail(new Error("Request expired"));
@@ -680,52 +740,44 @@ export function attachCreditsHateoasRoutes(
             correlationId: reqRow.correlationId,
             requestId: reqRow.requestId,
           });
-          const updated = yield* requests.markAccepted({
-            requestId: reqRow.requestId,
-            payerTenantId,
-            stagedTransferActionId: stagedResult.actionId,
-          });
-          return { request: updated, staged: stagedResult };
+          yield* requests
+            .markAccepted({
+              requestId: reqRow.requestId,
+              payerTenantId,
+              stagedTransferActionId: stagedResult.actionId,
+            })
+            .pipe(
+              Effect.tapError(() => Effect.ignore(pendingActions.delete(stagedResult.actionId)))
+            );
+          return stagedResult;
         })
       );
-      res.type("html").send(
-        runHtmlSync(
-          renderCreditsStagedTransferHtml({
-            actionId: staged.actionId,
-            confirmationCode: staged.confirmationCode,
-            approvalUrl: Effect.runSync(
-              buildCreditsTransferApproveUrl(staged.actionId, staged.confirmationCode)
-            ),
-            totpRequired: staged.totpRequired,
-            requestStatus: request.status,
-          })
-        )
-      );
+      res.redirect(303, approvePath(staged.actionId, staged.confirmationCode));
     } catch (e) {
-      res
-        .status(400)
-        .type("html")
-        .send(`<p class="err">${esc(e instanceof Error ? e.message : String(e))}</p>`);
+      const earlier = await alreadyAccepted().catch(() => undefined);
+      if (earlier) res.redirect(303, earlier);
+      else sendFormError(res, "Could not accept the request", e);
     }
   });
 
   app.post("/credits/request/:requestId/decline", async (req: Request, res: Response) => {
+    const requestId = String(req.params.requestId ?? "").trim();
+    const payerTenantId = String(req.body?.payerTenantId ?? "").trim();
     try {
-      const requestId = String(req.params.requestId ?? "").trim();
-      const payerTenantId = String(req.body?.payerTenantId ?? "").trim();
-      const result = await runPaymentsEffect(
+      await runPaymentsEffect(
         Effect.gen(function* () {
           const requests = yield* CreditsRequestsService;
           return yield* requests.decline({ requestId, payerTenantId });
         })
       );
-      res.type("html").send(`<p>Declined. Status: <strong>${esc(result.status)}</strong></p>`);
     } catch (e) {
-      res
-        .status(400)
-        .type("html")
-        .send(`<p class="err">${esc(e instanceof Error ? e.message : String(e))}</p>`);
+      const row = await getRequest(requestId).catch(() => undefined);
+      if (row?.status !== "declined" || row.payerTenantId !== payerTenantId) {
+        sendFormError(res, "Could not decline the request", e);
+        return;
+      }
     }
+    res.redirect(303, requestPath(requestId));
   });
 }
 

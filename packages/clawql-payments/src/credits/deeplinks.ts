@@ -1,6 +1,6 @@
 /**
  * HATEOAS deep links for prepaid P2P (pay / request / invite).
- * Base matches compensation approval URLs so HTMX/gateway can host GET-safe views.
+ * Base matches compensation approval URLs so the gateway can host GET-safe views.
  *
  * Effect-first: URL builders + envelope are `Effect` (primary API). `CreditsDeeplinkService`
  * exposes the env-reading builders behind a `Context.Tag`; pure parse/format helpers are
@@ -183,7 +183,8 @@ export const parseCreditsDeepLink = (
     }
   });
 
-function shellQuote(s: string): string {
+/** For a command that a person copies into a terminal. Some values come from the address. */
+export function shellQuote(s: string): string {
   if (/^[a-zA-Z0-9@._+-]+$/.test(s)) return s;
   return `'${s.replace(/'/g, `'\\''`)}'`;
 }

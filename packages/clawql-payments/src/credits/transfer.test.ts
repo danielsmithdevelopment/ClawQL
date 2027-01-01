@@ -8,6 +8,7 @@ import {
   resetPaymentsEffectRuntimeForTests,
   runPaymentsEffect,
 } from "../runtime/payments-effect-runtime.js";
+import { CONFIRM_ONCE_CASES } from "../testing/confirm-once-cases.js";
 import { CreditsService } from "./credits-service.js";
 import { CreditsLedgerService } from "./ledger.js";
 import { CreditsStepUpService } from "./step-up.js";
@@ -118,6 +119,56 @@ describe("credits P2P transfer", () => {
     );
     expect(bal.a.balanceCents).toBe(600);
     expect(bal.b.balanceCents).toBe(400);
+  });
+
+  for (const [when, run] of Object.entries(CONFIRM_ONCE_CASES)) {
+    it(`pays once when it is confirmed ${when}`, async () => {
+      await run(process.env);
+    }, 60_000);
+  }
+
+  it("pays two staged transfers with the same people and amount", async () => {
+    await seedTopup("a", 1000);
+    const pay = () =>
+      runPaymentsEffect(
+        Effect.gen(function* () {
+          const credits = yield* CreditsService;
+          const staged = yield* credits.stageTransfer({
+            fromTenantId: "a",
+            toTenantId: "b",
+            amountCents: 100,
+          });
+          yield* credits.confirmTransfer({
+            actionId: staged.actionId,
+            code: staged.confirmationCode,
+          });
+          return (yield* credits.getBalance("a")).balanceCents;
+        })
+      );
+    expect([await pay(), await pay()]).toEqual([900, 800]);
+  });
+
+  it("pays one money request once, also through two staged transfers", async () => {
+    await seedTopup("a", 1000);
+    const balance = await runPaymentsEffect(
+      Effect.gen(function* () {
+        const credits = yield* CreditsService;
+        for (let i = 0; i < 2; i += 1) {
+          const staged = yield* credits.stageTransfer({
+            fromTenantId: "a",
+            toTenantId: "b",
+            amountCents: 100,
+            requestId: "request-1",
+          });
+          yield* credits.confirmTransfer({
+            actionId: staged.actionId,
+            code: staged.confirmationCode,
+          });
+        }
+        return (yield* credits.getBalance("a")).balanceCents;
+      })
+    );
+    expect(balance).toBe(900);
   });
 
   it("rejects same-tenant and overdraft", async () => {

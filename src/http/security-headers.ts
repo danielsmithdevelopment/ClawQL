@@ -99,3 +99,19 @@ export function applySecurityHeadersMiddleware(
   }
   next();
 }
+
+/** Replaces the policy for one group of pages. Mount it on their path only. */
+export function securityHeadersWithCsp(
+  cspDirectives: Readonly<Record<string, string>>,
+  options: { readonly except?: RegExp } = {}
+): (req: Request, res: Response, next: NextFunction) => void {
+  const csp = Effect.runSync(buildSecurityHeadersEffect({ cspDirectives }))[
+    "Content-Security-Policy"
+  ]!;
+  return (req, res, next) => {
+    if (securityHeadersEnabled() && !options.except?.test(req.path)) {
+      res.setHeader("Content-Security-Policy", csp);
+    }
+    next();
+  };
+}

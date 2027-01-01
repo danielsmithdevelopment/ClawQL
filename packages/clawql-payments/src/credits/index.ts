@@ -111,7 +111,6 @@ export {
   renderCreditsMiniHomeHtml,
   renderCreditsPayComposeHtml,
   renderCreditsRequestComposeHtml,
-  renderCreditsStagedTransferHtml,
   renderCreditsTopupHtml,
   renderCreditsTransferApproveHtml,
   renderCreditsTransferCancelledHtml,
@@ -123,6 +122,7 @@ export {
   type MiniHomeRecentItem,
 } from "./hateoas-html.js";
 export { attachCreditsHateoasRoutes } from "./hateoas-http.js";
+export { CREDITS_PAGE_CSP } from "./hateoas-html.js";
 export {
   buildMoneyRequestInviteEmail,
   creditsInviteEmailFrom,

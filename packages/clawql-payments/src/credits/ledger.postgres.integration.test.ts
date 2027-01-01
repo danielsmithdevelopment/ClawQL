@@ -15,6 +15,7 @@ import {
   truncateStateTableForTests,
 } from "clawql-core";
 
+import { CONFIRM_ONCE_CASES } from "../testing/confirm-once-cases.js";
 import {
   appendCreditEntry,
   crashCreditsLedgerAfterWriteForTests,
@@ -93,4 +94,15 @@ describe.skipIf(!dbUrl)("credits ledger on Postgres", () => {
     await Promise.all([run(), run()]);
     expect((await getCreditAccount("proc", env)).balanceCents).toBe(200);
   }, 60_000);
+
+  for (const [when, run] of Object.entries(CONFIRM_ONCE_CASES)) {
+    it(`pays a transfer once when it is confirmed ${when}`, async () => {
+      await run({
+        ...(await pgEnv()),
+        CLAWQL_CREDITS_ENABLED: "1",
+        CLAWQL_CREDITS_P2P_ENABLED: "1",
+        CLAWQL_PAYMENTS_AUDIT_STORE: "memory",
+      });
+    }, 60_000);
+  }
 });
