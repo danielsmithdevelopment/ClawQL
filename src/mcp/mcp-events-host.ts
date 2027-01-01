@@ -2,6 +2,7 @@
  * Host boot wiring for MCP Events process emitter (used by package producers).
  */
 
+import { onProcessStop } from "clawql-core";
 import { Effect, type Layer } from "effect";
 import {
   eventsJetStreamRequiredEffect,
@@ -66,6 +67,14 @@ export function configureMcpEventsProcessEmitterEffect(
         );
       }
       setMcpEventsDefaultEventStreamPublisher(publisher);
+      onProcessStop("flush", "events held back for a subscriber", () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const svc = yield* McpEventsService;
+            yield* svc.flushCoalesced({ all: true });
+          }).pipe(Effect.provide(hostMcpEventsServiceLayer()))
+        )
+      );
       hostWired = true;
     }
     setMcpEventsProcessEmitter(async (event: DeliverableEvent) =>

@@ -8,6 +8,7 @@
 
 import { trace, SpanStatusCode, type Span } from "@opentelemetry/api";
 import { sanitizeErrorForTelemetry } from "clawql-api";
+import { onProcessStopOrSignal } from "clawql-core";
 import { Effect } from "effect";
 
 function envTruthy(v: string | undefined): boolean {
@@ -71,11 +72,7 @@ async function maybeInitOtelTracingImpl(): Promise<OtelShutdownFn | undefined> {
     await provider.shutdown();
   };
 
-  const once = (): void => {
-    void shutdown().catch(() => {});
-  };
-  process.once("SIGTERM", once);
-  process.once("SIGINT", once);
+  onProcessStopOrSignal("flush", "trace export", shutdown);
 
   console.error(`[clawql] OTLP tracing enabled (service.name=${serviceName}).`);
   return shutdown;

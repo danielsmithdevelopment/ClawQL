@@ -153,6 +153,7 @@ export {
   stopProcessWorm,
   stopProcessWormEffect,
   withProcessWormDefaults,
+  sendPendingProcessWormEntriesEffect,
 } from "./process-worm.js";
 export {
   appendAuthEventToWormEffect,

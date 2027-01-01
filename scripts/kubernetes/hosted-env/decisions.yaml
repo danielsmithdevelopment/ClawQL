@@ -72,6 +72,10 @@ not_needed:
     reason: >-
       The defaults apply (120 failed tokens a minute per address, 3,000 over all).
       extraEnv can change them.
+  - names: NEXT_MANUAL_SIG_HANDLE
+    pods: console
+    reason: >-
+      The console image sets it, together with the code that then handles the signals.
   - reason: >-
       Set when the matching chart option is on (backups, NATS token login, metrics,
       Supabase JWT secret, Docling, TLS for gRPC).

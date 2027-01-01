@@ -9,6 +9,7 @@
 
 import { createRequire } from "node:module";
 import { bootHostWormEffect } from "clawql-api";
+import { onProcessStop } from "clawql-core";
 import { Effect } from "effect";
 
 const requireFromHere = createRequire(import.meta.url);
@@ -16,6 +17,7 @@ const requireFromHere = createRequire(import.meta.url);
 type ClawqlAudit = typeof import("clawql-audit");
 
 let memoryUnsub: (() => void) | undefined;
+let removeStopTask: (() => void) | undefined;
 let booted = false;
 let auditMod: ClawqlAudit | null = null;
 
@@ -64,6 +66,9 @@ export function ensureProcessWormHostBootedEffect(
     }
     const audit = yield* Effect.promise(() => loadAudit());
     copyMemoryEvents(audit);
+    removeStopTask = onProcessStop("flush", "audit entries for the remote store", () =>
+      Effect.runPromise(audit.sendPendingProcessWormEntriesEffect())
+    );
     booted = true;
   });
 }
@@ -89,6 +94,8 @@ export function disposeProcessWormHostEffect(): Effect.Effect<void> {
   return Effect.gen(function* () {
     memoryUnsub?.();
     memoryUnsub = undefined;
+    removeStopTask?.();
+    removeStopTask = undefined;
     booted = false;
     if (!auditMod) return;
     yield* auditMod.stopProcessWormEffect();

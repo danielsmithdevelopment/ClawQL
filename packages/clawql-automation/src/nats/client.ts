@@ -10,6 +10,7 @@ import {
   type JetStreamClient,
   type NatsConnection,
 } from "nats";
+import { onProcessStop } from "clawql-core";
 import { Effect } from "effect";
 import {
   natsAllowInsecure,
@@ -41,6 +42,7 @@ const sc = StringCodec();
 let connectionPromise: Promise<NatsConnection> | undefined;
 let jetStreamClient: JetStreamClient | undefined;
 let streamsEnsured = false;
+let removeStopTask: (() => void) | undefined;
 
 /** Audit 5.02: require credentials + TLS unless CLAWQL_NATS_ALLOW_INSECURE=1. */
 export function buildNatsConnectOptions(url: string): ConnectionOptions {
@@ -83,6 +85,7 @@ async function getConnection(): Promise<NatsConnection> {
     const url = natsUrl();
     if (!url) throw new Error("CLAWQL_NATS_URL is not set");
     connectionPromise = connect(buildNatsConnectOptions(url));
+    removeStopTask ??= onProcessStop("close", "workflow event connection", stopNatsClient);
   }
   return connectionPromise;
 }
@@ -390,6 +393,8 @@ export function stopNatsClientEffect(): Effect.Effect<void, AutomationError> {
     }
     connectionPromise = undefined;
     jetStreamClient = undefined;
+    removeStopTask?.();
+    removeStopTask = undefined;
   });
 }
 

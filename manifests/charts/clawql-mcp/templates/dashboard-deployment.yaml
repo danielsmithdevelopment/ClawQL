@@ -283,6 +283,8 @@ spec:
             # Image defaults to 127.0.0.1; pods need all interfaces for Service/probes (audit 8.04).
             - name: HOSTNAME
               value: "0.0.0.0"
+            - name: CLAWQL_SHUTDOWN_GRACE_SECONDS
+              value: {{ .Values.dashboard.terminationGracePeriodSeconds | default 120 | int | quote }}
             {{- $ingressHosts := list }}
             {{- range (.Values.dashboard.ingress.hosts | default list) }}
             {{- if .host }}{{- $ingressHosts = append $ingressHosts .host }}{{- end }}

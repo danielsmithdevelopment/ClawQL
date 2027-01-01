@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { getMcpRequestContext } from "clawql-core";
+import { finishBeforeProcessStop, getMcpRequestContext } from "clawql-core";
 import type { DeliverableEvent, DeliveryOutcome } from "./types.js";
 import { Effect } from "effect";
 
@@ -47,9 +47,11 @@ export function emitMcpEventBestEffort(
   const emitter = processEmitter;
   if (!emitter) return;
   const event = stamp(partial);
-  void Promise.resolve()
-    .then(() => emitter(event))
-    .catch(() => undefined);
+  void finishBeforeProcessStop(
+    Promise.resolve()
+      .then(() => emitter(event))
+      .catch(() => undefined)
+  );
 }
 
 /** Awaitable emit for tests / producers that need delivery outcomes. */

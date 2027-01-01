@@ -10,6 +10,7 @@ import {
   type LoadedSpec,
   type LoadSpecFn,
 } from "clawql-api";
+import { onProcessStopOrSignal } from "clawql-core";
 import { Effect } from "effect";
 import { composeHorizontalPluginLayersDynamicEffect } from "./compose-horizontal-plugin-layers-dynamic.js";
 import { attachActiveOtelParent, makeEffectOtelTracerLayer } from "./effect-otel-bridge.js";
@@ -196,15 +197,11 @@ export function resetClawqlApiForTests(): void {
   ensureApiPromise = undefined;
 }
 
-/** Register SIGINT/SIGTERM → {@link disposeClawqlApi} once per process. */
+/** Run {@link disposeClawqlApi} when the process stops. Registers once per process. */
 export function registerClawqlApiShutdownHooks(): void {
   if (shutdownHooksRegistered) return;
   shutdownHooksRegistered = true;
-  const once = (): void => {
-    void disposeClawqlApi().catch(() => undefined);
-  };
-  process.once("SIGINT", once);
-  process.once("SIGTERM", once);
+  onProcessStopOrSignal("close", "ClawQL API and audit trail", disposeClawqlApi);
 }
 
 /** Run HookRegistry pre-execute hooks (Panguard, capability lifecycle, x402, …). */

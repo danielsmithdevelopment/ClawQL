@@ -3,6 +3,7 @@
  * config/validate gate → Label Studio import HTTP → NATS publish hook.
  */
 
+import { finishBeforeProcessStop } from "clawql-core";
 import { Effect } from "effect";
 import {
   getHitlLabelStudioRestConfig,
@@ -75,12 +76,14 @@ export function executeHitlEnqueueLabelStudioEffect(
       : undefined;
 
     yield* automationFromPromise(async () => {
-      void publishHitlEnqueuedEvent({
-        correlation_id: params.correlation_id?.trim(),
-        workflow_ref: workflowRef,
-        project_id: params.project_id,
-        task_count: payload.length,
-      });
+      void finishBeforeProcessStop(
+        publishHitlEnqueuedEvent({
+          correlation_id: params.correlation_id?.trim(),
+          workflow_ref: workflowRef,
+          project_id: params.project_id,
+          task_count: payload.length,
+        })
+      );
     });
 
     return mcpJson({

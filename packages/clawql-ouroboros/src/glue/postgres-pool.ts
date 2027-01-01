@@ -5,6 +5,7 @@
 
 import { surviveLostPgConnections } from "clawql-core";
 import pg from "pg";
+import { onProcessStopOrSignal } from "clawql-core";
 import { runOuroborosPostgresMigrations } from "./postgres-migrations.js";
 import { Effect } from "effect";
 
@@ -117,11 +118,7 @@ export async function closeOuroborosPgPool(): Promise<void> {
 export function registerOuroborosPoolShutdownHooks(): void {
   if (shutdownHooksRegistered) return;
   shutdownHooksRegistered = true;
-  const onSignal = (): void => {
-    void closeOuroborosPgPool().catch(() => {});
-  };
-  process.once("SIGINT", onSignal);
-  process.once("SIGTERM", onSignal);
+  onProcessStopOrSignal("close", "Ouroboros database", closeOuroborosPgPool);
 }
 
 export const __testUtils = {

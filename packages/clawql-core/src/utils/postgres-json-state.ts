@@ -19,6 +19,7 @@ import { Context, Data, Effect, Layer } from "effect";
 import pg from "pg";
 
 import { HASH_CHAIN_GENESIS } from "../hash-chain/index.js";
+import { onProcessStop } from "./process-stop.js";
 
 const { Pool } = pg;
 
@@ -58,6 +59,7 @@ let systemPool: PgPool | null = null;
 let systemPoolUrl: string | null = null;
 let schemaReady = false;
 let schemaApply: Promise<void> | null = null;
+let removeStopTask: (() => void) | undefined;
 
 /** Session lock so two processes cannot run schema DDL at the same time. */
 const SCHEMA_LOCK_KEY = 8729142901;
@@ -404,7 +406,7 @@ function resolveStatePoolMax(env: NodeJS.ProcessEnv = process.env): number {
 }
 
 function makePool(url: string, env: NodeJS.ProcessEnv = process.env): PgPool {
-  return surviveLostPgConnections(
+  const next = surviveLostPgConnections(
     new Pool({
       connectionString: url,
       max: resolveStatePoolMax(env),
@@ -412,6 +414,8 @@ function makePool(url: string, env: NodeJS.ProcessEnv = process.env): PgPool {
     }),
     "state"
   );
+  removeStopTask ??= onProcessStop("close", "state database", closeStatePostgresPools);
+  return next;
 }
 
 function getPool(env: NodeJS.ProcessEnv = process.env): PgPool {
@@ -1966,7 +1970,9 @@ export async function queryStateAsRoleForTests(input: {
   }
 }
 
-export async function resetStatePostgresPoolForTests(): Promise<void> {
+export async function closeStatePostgresPools(): Promise<void> {
+  removeStopTask?.();
+  removeStopTask = undefined;
   verifiedLoginRoles.clear();
   if (pool) {
     await pool.end().catch(() => undefined);
@@ -1981,6 +1987,8 @@ export async function resetStatePostgresPoolForTests(): Promise<void> {
     systemPoolUrl = null;
   }
 }
+
+export const resetStatePostgresPoolForTests = closeStatePostgresPools;
 
 async function withAdminLock<T>(
   env: NodeJS.ProcessEnv,

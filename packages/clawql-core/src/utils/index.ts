@@ -1,6 +1,17 @@
 export * from "./sha256.js";
 export { readJsonObjectFileShared } from "./shared-json-read.js";
 export {
+  finishBeforeProcessStop,
+  onProcessStop,
+  onProcessStopOrSignal,
+  processStopLimits,
+  resetProcessStopForTests,
+  runProcessStopPhaseEffect,
+  takeOverProcessStop,
+  type ProcessStopLimits,
+  type ProcessStopPhase,
+} from "./process-stop.js";
+export {
   deleteJsonObjectFile,
   jsonObjectFileReadCountForTests,
   readJsonObjectFile,

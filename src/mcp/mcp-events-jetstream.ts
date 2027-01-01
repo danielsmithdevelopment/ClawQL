@@ -5,6 +5,7 @@
 
 import { Effect } from "effect";
 import { buildNatsConnectOptions } from "clawql-automation/nats/client";
+import { onProcessStop } from "clawql-core";
 import {
   CLAWQL_EVENTS_NATS_ROOT,
   eventsJetStreamRequiredEffect,
@@ -159,5 +160,6 @@ export const wireMcpEventsJetStreamPublisherEffect = (options?: {
       )
     );
     if (!connected) return undefined;
+    onProcessStop("close", "event stream connection", connected.close);
     return makeNatsJetStreamEventPublisher(connected.js);
   });
