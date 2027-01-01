@@ -250,7 +250,9 @@ describe("website walk nightly failures", () => {
     );
     // GitHub matches workflows by this name, so a rename must change both files.
     // Prettier may wrap the list onto the next line once it grows past one line.
-    const watched = JSON.parse(/workflows:\s*(\[[\s\S]*?\])/m.exec(reporter)[1]);
+    const watched = [.../workflows:\s*\[([\s\S]*?)\]/m.exec(reporter)[1].matchAll(/"([^"]+)"/g)].map(
+      (match) => match[1]
+    );
     assert.ok(watched.includes(name), `nightly-failure-issue.yml does not watch "${name}"`);
   });
 });

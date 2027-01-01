@@ -111,6 +111,8 @@ test("a failed nightly check of npm opens an issue", () => {
   const workflows = join(here, "../../.github/workflows");
   const name = readFileSync(join(workflows, "npm-latest-check.yml"), "utf8").match(/^name: (.+)$/m)[1];
   const reporter = readFileSync(join(workflows, "nightly-failure-issue.yml"), "utf8");
-  const watched = JSON.parse(reporter.match(/workflows: (\[.+\])/)[1]);
+  const watched = [...reporter.match(/workflows:\s*\[([\s\S]*?)\]/)[1].matchAll(/"([^"]+)"/g)].map(
+    (match) => match[1]
+  );
   assert.ok(watched.includes(name), `nightly-failure-issue.yml does not watch "${name}"`);
 });

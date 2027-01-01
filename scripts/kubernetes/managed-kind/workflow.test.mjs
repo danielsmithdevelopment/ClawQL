@@ -84,7 +84,9 @@ describe("managed kind nightly failures", () => {
       join(dirname(workflowPath), "nightly-failure-issue.yml"),
       "utf8"
     );
-    const watched = JSON.parse(/workflows:\s*(\[[\s\S]*?\])/.exec(reporter)[1]);
+    const watched = [.../workflows:\s*\[([\s\S]*?)\]/.exec(reporter)[1].matchAll(/"([^"]+)"/g)].map(
+      (match) => match[1]
+    );
     assert.ok(watched.includes(name), `nightly-failure-issue.yml does not watch "${name}"`);
   });
 });
