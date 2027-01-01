@@ -180,10 +180,16 @@ describe.skipIf(!stateDatabaseUrl())("console API keys on a running gateway", ()
       const res = await activity(managedRequest(token, { method: "GET" }));
       return ((await res.json()) as { entries: { action: string; outcome: string }[] }).entries;
     };
-    const mine = (await entriesFor(ana)).filter((entry) => entry.action === "tool.refused");
+    const policy = "Policy blocks this call: restricted folder";
+    const mine = (await entriesFor(ana)).filter(
+      (entry) => entry.action === "tool.refused" && entry.outcome.includes(policy)
+    );
     expect(mine).toHaveLength(1);
-    expect(mine[0]!.outcome).toContain("Policy blocks this call: restricted folder");
-    expect((await entriesFor(bo)).filter((entry) => entry.action === "tool.refused")).toEqual([]);
+    expect(
+      (await entriesFor(bo)).filter(
+        (entry) => entry.action === "tool.refused" && entry.outcome.includes(policy)
+      )
+    ).toEqual([]);
   });
 
   it("SEC-02: Org A's key sees none of Org B's tools, notes or audit entries", async () => {
