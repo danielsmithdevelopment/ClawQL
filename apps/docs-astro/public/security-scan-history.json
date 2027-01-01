@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2027-01-01T06:41:56.674Z",
+  "updatedAt": "2027-01-01T19:45:55.797Z",
   "latestRelease": {
     "version": "8.0.0",
     "published": "2027-01-01",
-    "commit": "2b1f23dda47dca77cc7cec36d72574e448d8f401",
+    "commit": "1f32c56c18e2f587fad95097d79f6e6360586909",
     "sbomFormat": "cyclonedx-json",
     "sbomArtifactName": "sbom-cyclonedx-repository",
-    "sbomArtifactUrl": "https://github.com/danielsmithdevelopment/ClawQL/actions/runs/53093794800#artifacts",
+    "sbomArtifactUrl": "https://github.com/danielsmithdevelopment/ClawQL/actions/runs/53142133524#artifacts",
     "image": {
       "repository": "ghcr.io/danielsmithdevelopment/clawql-mcp",
       "digest": null,
@@ -15,6 +15,32 @@
     }
   },
   "runs": [
+    {
+      "runId": "53142133524",
+      "timestamp": "2027-01-01T13:05:13.810Z",
+      "commit": "1f32c56c18e2f587fad95097d79f6e6360586909",
+      "branch": "main",
+      "scanners": {
+        "trivy": {
+          "result": "pass"
+        },
+        "osv": {
+          "result": "pass"
+        }
+      },
+      "sbom": {
+        "generated": true,
+        "format": "cyclonedx-json",
+        "artifactUrl": "https://github.com/danielsmithdevelopment/ClawQL/actions/runs/53142133524#artifacts",
+        "artifactName": "sbom-cyclonedx-repository"
+      },
+      "signing": {
+        "signed": false,
+        "imageDigest": null
+      },
+      "overallResult": "merged",
+      "ciRunUrl": "https://github.com/danielsmithdevelopment/ClawQL/actions/runs/53142133524"
+    },
     {
       "runId": "53093794800",
       "timestamp": "2027-01-01T05:23:58.873Z",
@@ -836,32 +862,6 @@
       },
       "overallResult": "merged",
       "ciRunUrl": "https://github.com/danielsmithdevelopment/ClawQL/actions/runs/52156385691"
-    },
-    {
-      "runId": "52136542821",
-      "timestamp": "2026-12-27T16:21:35.556Z",
-      "commit": "1ccede20aff826666e1350c2df4eabfc13625afe",
-      "branch": "main",
-      "scanners": {
-        "trivy": {
-          "result": "pass"
-        },
-        "osv": {
-          "result": "pass"
-        }
-      },
-      "sbom": {
-        "generated": true,
-        "format": "cyclonedx-json",
-        "artifactUrl": "https://github.com/danielsmithdevelopment/ClawQL/actions/runs/52136542821#artifacts",
-        "artifactName": "sbom-cyclonedx-repository"
-      },
-      "signing": {
-        "signed": false,
-        "imageDigest": null
-      },
-      "overallResult": "merged",
-      "ciRunUrl": "https://github.com/danielsmithdevelopment/ClawQL/actions/runs/52136542821"
     }
   ]
 }
