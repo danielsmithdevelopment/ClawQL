@@ -1,0 +1,82 @@
+[
+  {
+    "id": "cg-01",
+    "repo": "clawql",
+    "root": "/agent/repos/ClawQL",
+    "type": "locate",
+    "question": "Which source file defines the vault path helper getObsidianVaultPath?",
+    "must_include": ["config.ts"]
+  },
+  {
+    "id": "cg-02",
+    "repo": "clawql",
+    "root": "/agent/repos/ClawQL",
+    "type": "callers",
+    "question": "Which production source file in clawql-inference calls runMemoryRecall?",
+    "must_include": ["service.ts"]
+  },
+  {
+    "id": "cg-03",
+    "repo": "clawql",
+    "root": "/agent/repos/ClawQL",
+    "type": "impact",
+    "question": "If the default memory-recall minimum score changed, which Effect file currently reads CLAWQL_MEMORY_RECALL_MIN_SCORE?",
+    "must_include": ["memory-recall-effect.ts"]
+  },
+  {
+    "id": "cg-04",
+    "repo": "clawql",
+    "root": "/agent/repos/ClawQL",
+    "type": "callers",
+    "question": "Which memory-plugin source file calls runMemoryRecall when the MCP tool runs?",
+    "must_include": ["memory-plugin.ts"]
+  },
+  {
+    "id": "cg-05",
+    "repo": "clawql",
+    "root": "/agent/repos/ClawQL",
+    "type": "locate",
+    "question": "Where is splitMarkdownSections exported from in the memory package source?",
+    "must_include": ["read-around.ts"]
+  },
+  {
+    "id": "cg-06",
+    "repo": "postgres",
+    "root": "/tmp/retest/postgres",
+    "type": "locate",
+    "question": "In which C file is heap_insert defined?",
+    "must_include": ["heapam.c"]
+  },
+  {
+    "id": "cg-07",
+    "repo": "postgres",
+    "root": "/tmp/retest/postgres",
+    "type": "callers",
+    "question": "Name one C file other than heapam.c that calls heap_insert.",
+    "must_include": ["heapam_handler.c"]
+  },
+  {
+    "id": "cg-08",
+    "repo": "postgres",
+    "root": "/tmp/retest/postgres",
+    "type": "wrong-links",
+    "question": "The name palloc is used in many places. Where is the palloc function itself defined?",
+    "must_include": ["mcxt.c"]
+  },
+  {
+    "id": "cg-09",
+    "repo": "postgres",
+    "root": "/tmp/retest/postgres",
+    "type": "impact",
+    "question": "RelationGetDescr is a macro. Which header defines it?",
+    "must_include": ["rel.h"]
+  },
+  {
+    "id": "cg-10",
+    "repo": "postgres",
+    "root": "/tmp/retest/postgres",
+    "type": "callers",
+    "question": "Which toast internals file calls heap_insert when writing toast rows?",
+    "must_include": ["toast_internals.c"]
+  }
+]

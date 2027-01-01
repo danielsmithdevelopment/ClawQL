@@ -1,0 +1,16 @@
+{
+  "input": "irs-p17-2025-scan.pdf",
+  "input_pages": 142,
+  "input_text_layer": false,
+  "tool": "ocrmypdf --force-ocr --jobs 4 -l eng",
+  "model_loaded": false,
+  "output": "irs-p17-2025-scan-ocr.pdf",
+  "output_pages": 142,
+  "searchable": true,
+  "evidence": {
+    "pdftotext_finds_standard_deduction": true,
+    "pdftotext_finds_15750": true,
+    "fonts_present": true
+  },
+  "docling_note": "Docling RapidOCR failed on this VM because torch 2.16 rejected the RapidOCR checkpoint. The searchable PDF was produced with OCRmyPDF and Tesseract, with the language model stopped."
+}

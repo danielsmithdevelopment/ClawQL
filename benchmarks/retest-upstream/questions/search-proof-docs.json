@@ -1,0 +1,32 @@
+[
+  {
+    "id": "proof-irs-standard-deduction",
+    "doc": "irs-p17-2025",
+    "query": "standard deduction amount for 2025",
+    "must_contain_any": ["Standard Deduction", "standard deduction"]
+  },
+  {
+    "id": "proof-nist-ac2",
+    "doc": "nist-sp-800-53r5",
+    "query": "account management control AC-2",
+    "must_contain_any": ["AC-2", "ACCOUNT MANAGEMENT"]
+  },
+  {
+    "id": "proof-p100-purpose",
+    "doc": "gsa-p100-2024",
+    "query": "purpose of the facilities standards",
+    "must_contain_any": ["PURPOSE OF THE FACILITIES STANDARDS", "Facilities Standards"]
+  },
+  {
+    "id": "proof-far-bid-guarantee",
+    "doc": "far",
+    "query": "what a bid guarantee is",
+    "must_contain_any": ["Bid guarantee", "bid guarantee"]
+  },
+  {
+    "id": "proof-ufc-runway",
+    "doc": "ufc-3-260-01",
+    "query": "fixed-wing runway chapter",
+    "must_contain_any": ["Runway", "runway"]
+  }
+]
