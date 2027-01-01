@@ -20,7 +20,10 @@ import type { ManagedUsageSnapshot } from "@/lib/managed/live/usage";
 import { managedFetch as fetch } from "@/lib/managed/managed-fetch";
 
 async function getJson<T>(url: string): Promise<T> {
-  const res = await fetch(url, { cache: "no-store" });
+  // A browser's own text for this ("Failed to fetch") tells a customer nothing.
+  const res = await fetch(url, { cache: "no-store" }).catch(() => {
+    throw new Error("The server did not answer.");
+  });
   if (!res.ok) {
     throw new Error(`Request failed (${res.status})`);
   }
@@ -198,6 +201,18 @@ export async function issueManagedKey(input: {
     throw new Error(body.error || `Issue failed (${res.status})`);
   }
   return { key: body.key, secret: body.secret, source: "live" };
+}
+
+export async function revokeManagedKey(input: { readonly keyId: string }): Promise<void> {
+  const res = await fetch("/api/managed/keys", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "revoke", keyId: input.keyId }),
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(body.error || `Revoke failed (${res.status})`);
+  }
 }
 
 export async function fetchManagedUsage(): Promise<{
@@ -1803,7 +1818,7 @@ export async function fetchManagedTeam(): Promise<{
     used: number;
     pendingInvites: number;
     limit: number | null;
-    planId: string;
+    planName: string;
     unlimited: boolean;
   };
   source: "live" | "fixture";

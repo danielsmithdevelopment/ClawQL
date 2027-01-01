@@ -138,7 +138,7 @@ export function LocalInferenceDevicesPage() {
       </p>
       {loading ? (
         <PageLoadingState label="Loading devices…" testId="devices-loading" />
-      ) : devices.length === 0 ? (
+      ) : error && devices.length === 0 ? null : devices.length === 0 ? (
         <p className="text-sm text-muted-foreground" data-testid="devices-empty">
           No device has reported yet. Open this page from a browser or phone on the mesh after the
           endpoint is registered.

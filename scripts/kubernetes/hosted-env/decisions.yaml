@@ -45,6 +45,13 @@ missing:
     affects: console
     effect: >-
       Customers cannot connect Slack or Microsoft by signing in.
+  - names: CLAWQL_OAUTH_GOOGLE CLAWQL_OAUTH_MICROSOFT CLAWQL_OAUTH_SLACK
+    pods: gateway
+    effect: >-
+      The gateway builds the client id and secret names from these prefixes. The chart
+      does not set the prefixes or the client id and secret, so an expired Google,
+      Microsoft or Slack access token cannot be refreshed and the next tool call fails
+      until the customer connects the account again.
   - names: CLAWQL_AGENT_CHAT_GITHUB_WEBHOOK_SECRET
     affects: console
     effect: >-
@@ -211,7 +218,7 @@ not_needed:
       CLAWQL_CONNECTION_SECRETS_KEY_ID CLAWQL_CONNECTION_SECRETS_KEY_STRICT
       CLAWQL_EMAIL_PLUS_NORMALIZE CLAWQL_EVENTS_RETRY_WINDOW_MS
       CLAWQL_EXTRA_BLOCKED_EMAIL_DOMAINS
-      CLAWQL_INFERENCE_TLS_KEY CLAWQL_INFERENCE_TOKEN_BUDGET CLAWQL_MEMORY_GIT_AUTHOR_EMAIL
+      CLAWQL_INFERENCE_PROVIDER_TIMEOUT_MS CLAWQL_INFERENCE_TLS_KEY CLAWQL_INFERENCE_TOKEN_BUDGET CLAWQL_MEMORY_GIT_AUTHOR_EMAIL
       CLAWQL_PASSKEY_ENABLED CLAWQL_PASSKEY_ORIGIN CLAWQL_PASSKEY_RECOVERY_HOLD_MS
       CLAWQL_PASSWORD_EMAIL_SLOWDOWN_BASE_MS CLAWQL_PASSWORD_EMAIL_SLOWDOWN_MAX_MS
       CLAWQL_PASSWORD_EMAIL_SLOWDOWN_THRESHOLD CLAWQL_PASSWORD_THROTTLE_BASE_SEC

@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { recordNativeGraphqlExecute, resetNativeProtocolMetricsForTests } from "clawql-api";
 import { resetMemoryDbArtifactCachesForTests } from "clawql-memory";
 import { syncMemoryDbFromDocuments } from "clawql-memory/db/memory-db";
@@ -982,6 +982,72 @@ describe("server-http", { timeout: STREAMABLE_HTTP_TEST_TIMEOUT_MS }, () => {
     },
     STREAMABLE_HTTP_TEST_TIMEOUT_MS
   );
+
+  it(
+    "GW-11: a burst over the limit gets 429 with Retry-After for that key only, and the key works again after the wait",
+    async () => {
+      vi.stubEnv("CLAWQL_AUTH_MODE", "noAuth");
+      vi.stubEnv("CLAWQL_MCP_TOOL_RATE_LIMIT_PER_MIN", "3");
+      resetSpecCache();
+      resetSchemaFieldCache();
+      try {
+        await withHttpServer(async (base) => {
+          const discover = (key: string) =>
+            fetch(`${base}/mcp`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+              body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "server/discover" }),
+            });
+          const burst = await Promise.all(Array.from({ length: 5 }, () => discover("busy")));
+          const statuses = burst.map((res) => res.status).sort();
+          expect(statuses).toEqual([200, 200, 200, 429, 429]);
+          const limited = burst.find((res) => res.status === 429)!;
+          const retryAfter = Number(limited.headers.get("retry-after"));
+          expect(retryAfter).toBeGreaterThan(0);
+          expect(retryAfter).toBeLessThanOrEqual(60);
+          expect(await limited.json()).toMatchObject({
+            error: { message: "Rate limit exceeded", retryAfterSeconds: retryAfter },
+          });
+          expect((await discover("quiet")).status).toBe(200);
+
+          const now = Date.now();
+          const clock = vi.spyOn(Date, "now").mockImplementation(() => now + retryAfter * 1000 + 1);
+          try {
+            expect((await discover("busy")).status).toBe(200);
+          } finally {
+            clock.mockRestore();
+          }
+        }, FAST_HTTP_APP_OPTS);
+      } finally {
+        vi.unstubAllEnvs();
+        resetSpecCache();
+        resetSchemaFieldCache();
+      }
+    },
+    STREAMABLE_HTTP_TEST_TIMEOUT_MS
+  );
+
+  it("answers 404 for a session it does not have, so clients start a new one", async () => {
+    await withHttpServer(async (base) => {
+      const sessionId = "00000000-0000-4000-8000-000000000000";
+      for (const method of ["POST", "GET", "DELETE"]) {
+        const res = await fetch(`${base}/mcp`, {
+          method,
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json, text/event-stream",
+            "mcp-session-id": sessionId,
+          },
+          body:
+            method === "POST"
+              ? JSON.stringify({ jsonrpc: "2.0", id: 7, method: "tools/list" })
+              : undefined,
+        });
+        expect(res.status, method).toBe(404);
+        expect(await res.json()).toMatchObject({ error: { code: -32001 } });
+      }
+    }, FAST_HTTP_APP_OPTS);
+  });
 
   it(
     "POST /mcp accepts valid API key when CLAWQL_AUTH_MODE=apiKey",

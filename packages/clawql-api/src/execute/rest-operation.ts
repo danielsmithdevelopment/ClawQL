@@ -9,7 +9,11 @@ import { safeSourceFetch, type SafeSourceFetchInit } from "clawql-core";
 import baseFetch from "node-fetch";
 import { isHostedGatewayMode } from "../config/hosted-gateway-mode.js";
 import type { RequestInit as FetchRequestInit, Response } from "node-fetch";
-import { mergedAuthHeadersEffect } from "../auth/auth-headers.js";
+import {
+  connectionCredentialRefusal,
+  mergedAuthHeadersEffect,
+  reportConnectionUpstreamStatus,
+} from "../auth/auth-headers.js";
 import { isAwsSpecLabelEffect } from "../auth/aws-auth.js";
 import { maybeSignAwsRequestEffect, normalizeAwsExecuteUrlEffect } from "../auth/aws-sigv4.js";
 import type { Operation } from "../spec/operation-types.js";
@@ -204,6 +208,9 @@ async function executeRestOperationImpl(
   openapi: OpenAPIDoc,
   options?: ExecuteRestOptions
 ): Promise<{ ok: true; data: unknown } | { ok: false; error: string }> {
+  const refusal = connectionCredentialRefusal(op.specLabel);
+  if (refusal) return { ok: false, error: refusal };
+
   let baseUrl: string;
   try {
     baseUrl = resolveApiBaseUrlForOperation(openapi, op);
@@ -388,6 +395,9 @@ async function executeRestOperationImpl(
     const originalMethod = String(init.method ?? "GET").toUpperCase();
     const isWrite =
       originalMethod !== "GET" && originalMethod !== "HEAD" && originalMethod !== "OPTIONS";
+    // Credentials are dropped on a cross-origin redirect, so only the first
+    // origin's answer says anything about them.
+    const requestOrigin = url.origin;
     let res = await fetchImpl(url.toString(), init);
     let hops = 0;
     while (hops < 5 && res.status >= 300 && res.status < 400) {
@@ -435,6 +445,9 @@ async function executeRestOperationImpl(
     }
     if (res.status >= 300 && res.status < 400) {
       return { ok: false, error: `REST HTTP ${res.status}: redirect limit exceeded` };
+    }
+    if (url.origin === requestOrigin) {
+      await reportConnectionUpstreamStatus(op.specLabel, res.status);
     }
     // Optional chaining: unit-test fetch stubs often omit Headers.
     const contentType = res.headers?.get?.("content-type") ?? "";

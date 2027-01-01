@@ -1,9 +1,10 @@
 /**
  * Baseline browser / HTTP security headers for MCP HTTP and related Express surfaces.
- * Opt-out: CLAWQL_SECURITY_HEADERS=0. HSTS only when CLAWQL_HSTS=1 (TLS terminators).
+ * Opt-out: CLAWQL_SECURITY_HEADERS=0. HSTS is on in hosted mode; CLAWQL_HSTS=1 or 0 overrides.
  */
 import { Context, Effect, Layer } from "effect";
 import type { NextFunction, Request, Response } from "express";
+import { isManagedMultiTenant } from "clawql-auth/provider";
 
 export type SecurityHeaderMap = Readonly<Record<string, string>>;
 
@@ -62,8 +63,11 @@ export function securityHeadersEnabled(env: NodeJS.ProcessEnv = process.env): bo
   return true;
 }
 
+/** `CLAWQL_HSTS` decides when set. Unset, it is on for hosted mode, which is HTTPS only. */
 export function hstsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.CLAWQL_HSTS?.trim() === "1";
+  const explicit = env.CLAWQL_HSTS?.trim();
+  if (explicit) return explicit === "1";
+  return isManagedMultiTenant(env);
 }
 
 export const CLAWQL_SECURITY_HEADERS_TAG = "clawql/SecurityHeaders" as const;

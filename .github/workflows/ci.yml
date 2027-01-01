@@ -192,7 +192,7 @@ jobs:
           if match '^(packages/clawql-audit/|packages/clawql-merkle/)'; then audit_wedge=true; fi
           if match '^benchmarks/openbench/'; then openbench=true; fi
           if match '^(packages/clawql-api/|packages/clawql-core/|packages/clawql-audit/|packages/clawql-merkle/|package\.json$|package-lock\.json$)'; then pg_pending=true; fi
-          if match '^(packages/clawql-core/|packages/clawql-auth/|packages/clawql-payments/|packages/clawql-audit/|packages/clawql-api/|packages/clawql-memory/|packages/clawql-agents/|packages/clawql-supabase/|packages/clawql-inference/|packages/clawql-network/|src/http/|src/onboarding/|src/composition/|src/home-sync/|src/provider-vault/|apps/dashboard/src/lib/managed/|apps/dashboard/src/app/api/managed/memory/|apps/dashboard/package\.json$|apps/dashboard/package-lock\.json$|package\.json$|package-lock\.json$)'; then pg_state=true; fi
+          if match '^(packages/clawql-core/|packages/clawql-auth/|packages/clawql-payments/|packages/clawql-audit/|packages/clawql-api/|packages/clawql-memory/|packages/clawql-agents/|packages/clawql-supabase/|packages/clawql-inference/|packages/clawql-network/|src/http/|src/onboarding/|src/composition/|src/home-sync/|src/provider-vault/|src/mcp/|apps/dashboard/src/lib/managed/|apps/dashboard/src/app/api/managed/|apps/dashboard/test-utils/|manifests/vault/|apps/dashboard/package\.json$|apps/dashboard/package-lock\.json$|package\.json$|package-lock\.json$)'; then pg_state=true; fi
           if match '^(packages/clawql-audit/|packages/clawql-merkle/|package\.json$|package-lock\.json$)'; then pg_worm=true; fi
           if match '^(src/|packages/|apps/|bin/|scripts/|formal/|vitest\.config|eslint\.config|tsconfig|turbo\.json|package\.json$|package-lock\.json$)'; then code=true; fi
 
@@ -1329,7 +1329,25 @@ jobs:
         if: steps.dash-nm-cache.outputs.cache-hit != 'true'
         run: npm ci --prefix apps/dashboard
 
+      # Same version as scripts/ops/check-vault-audit-policies.sh. Host networking lets
+      # Vault reach the test's Kubernetes token check and audit listener on loopback.
+      - name: Start Vault for the connection tests
+        run: |
+          docker run -d --name clawql-test-vault --network host --cap-add IPC_LOCK \
+            -e VAULT_DEV_ROOT_TOKEN_ID=clawql-ci-root \
+            -e VAULT_DEV_LISTEN_ADDRESS=127.0.0.1:8200 \
+            hashicorp/vault:1.17
+          for _ in $(seq 1 60); do
+            curl -sf http://127.0.0.1:8200/v1/sys/health >/dev/null && exit 0
+            sleep 0.5
+          done
+          docker logs clawql-test-vault
+          exit 1
+
       - name: Run JSON state Postgres helper tests
+        env:
+          CLAWQL_TEST_VAULT_ADDR: http://127.0.0.1:8200
+          CLAWQL_TEST_VAULT_TOKEN: clawql-ci-root
         run: |
           npx vitest run --no-file-parallelism \
             packages/clawql-core/src/utils/postgres-json-state.integration.test.ts \
@@ -1362,7 +1380,9 @@ jobs:
               src/lib/managed/live/audit-crypto-shred.postgres.integration.test.ts \
               src/lib/managed/live/t29-stores.postgres.integration.test.ts \
               src/app/api/managed/memory/erase-records.postgres.integration.test.ts \
-              src/lib/managed/live/t35-org-delete-canary.postgres.integration.test.ts
+              src/lib/managed/live/t35-org-delete-canary.postgres.integration.test.ts \
+              src/app/api/managed/connections/connections-vault.postgres.integration.test.ts \
+              src/app/api/managed/keys/keys-gateway.postgres.integration.test.ts
           )
 
   worm-postgres-least-privilege:

@@ -4,9 +4,16 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { PageChrome } from "@/components/managed/PageChrome";
-import { PageErrorState, PageLoadingState } from "@/components/managed/PageState";
+import {
+  PageEmptyState,
+  PageErrorState,
+  PageLoadingState,
+  formatActionableError,
+  type PageSource,
+} from "@/components/managed/PageState";
 import { StatusDot } from "@/components/managed/StatusDot";
 import { TabBar } from "@/components/managed/TabBar";
+import { buttonVariants } from "@/components/ui/button";
 import { fetchManagedSessions } from "@/lib/managed/client";
 import type { ManagedSessionRow } from "@/lib/managed/live/sessions";
 import { cn } from "@/lib/utils";
@@ -17,7 +24,7 @@ export function SessionsPage() {
   const [filter, setFilter] = useState<Filter>("all");
   const [query, setQuery] = useState("");
   const [sessions, setSessions] = useState<ManagedSessionRow[]>([]);
-  const [source, setSource] = useState<"live" | "fixture" | "loading">("loading");
+  const [source, setSource] = useState<PageSource>("loading");
   const [loadError, setLoadError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
@@ -40,11 +47,9 @@ export function SessionsPage() {
       .catch((err: unknown) => {
         if (cancelled) return;
         setSessions([]);
-        setSource("live");
+        setSource("failed");
         setSelectedId(null);
-        setLoadError(
-          err instanceof Error ? err.message : "Could not load sessions for this organization."
-        );
+        setLoadError(formatActionableError("Could not load sessions.", err));
       });
     return () => {
       cancelled = true;
@@ -81,7 +86,13 @@ export function SessionsPage() {
     >
       <p className="mb-3 text-xs text-slate-500" data-testid="sessions-data-source">
         Sessions source:{" "}
-        {source === "loading" ? "…" : source === "live" ? "Org session store" : "Sample data"}
+        {source === "loading"
+          ? "…"
+          : source === "failed"
+            ? "not loaded"
+            : source === "live"
+              ? "Org session store"
+              : "Sample data"}
       </p>
       {loadError ? (
         <PageErrorState
@@ -98,10 +109,18 @@ export function SessionsPage() {
         value={filter}
         onChange={setFilter}
         tabs={[
-          { id: "all", label: "All", count: counts.all },
-          { id: "active", label: "Active", count: counts.active },
-          { id: "waiting", label: "Waiting on a person", count: counts.waiting },
-          { id: "blocked", label: "Blocked calls", count: counts.blocked },
+          { id: "all", label: "All", count: source === "failed" ? undefined : counts.all },
+          { id: "active", label: "Active", count: source === "failed" ? undefined : counts.active },
+          {
+            id: "waiting",
+            label: "Waiting on a person",
+            count: source === "failed" ? undefined : counts.waiting,
+          },
+          {
+            id: "blocked",
+            label: "Blocked calls",
+            count: source === "failed" ? undefined : counts.blocked,
+          },
         ]}
       />
 
@@ -124,15 +143,26 @@ export function SessionsPage() {
 
       {source === "loading" ? (
         <PageLoadingState label="Loading sessions…" testId="sessions-loading" />
-      ) : filtered.length === 0 ? (
-        <p
-          className="rounded-xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-sm text-slate-500"
-          data-testid="sessions-empty"
-        >
-          {sessions.length > 0
-            ? "No sessions match this filter."
-            : "No sessions yet for this org. Sessions appear when someone starts Agent Chat."}
-        </p>
+      ) : source === "failed" ? null : filtered.length === 0 ? (
+        <PageEmptyState
+          testId="sessions-empty"
+          title={sessions.length > 0 ? "No sessions match this filter." : "No sessions yet"}
+          description={
+            sessions.length > 0
+              ? undefined
+              : "A session appears here when someone in your organization starts a chat."
+          }
+          action={
+            sessions.length > 0 ? undefined : (
+              <Link
+                href="/agent-chat"
+                className={cn(buttonVariants({ variant: "outline" }), "min-h-11")}
+              >
+                Start a chat
+              </Link>
+            )
+          }
+        />
       ) : (
         <div className="grid gap-4 lg:grid-cols-[minmax(16rem,22rem)_1fr]">
           <ul className="space-y-2">

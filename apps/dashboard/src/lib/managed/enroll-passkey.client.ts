@@ -27,8 +27,10 @@ async function postSecurityKeys(body: Record<string, unknown>): Promise<{
 }
 
 export async function listManagedSecurityKeys(): Promise<EnrolledKeySummary[]> {
-  const res = await managedFetch("/api/managed/security-keys", { cache: "no-store" });
-  if (!res.ok) return [];
+  const res = await managedFetch("/api/managed/security-keys", { cache: "no-store" }).catch(() => {
+    throw new Error("The server did not answer.");
+  });
+  if (!res.ok) throw new Error(`Request failed (${res.status}).`);
   const body = (await res.json().catch(() => ({}))) as { keys?: EnrolledKeySummary[] };
   return Array.isArray(body.keys) ? body.keys : [];
 }
@@ -93,10 +95,7 @@ export async function enrollManagedPasskey(input: { label?: string }): Promise<E
   return verified.json.key as EnrolledKeySummary;
 }
 
-function revokeFailureMessage(
-  json: Record<string, unknown>,
-  fallback: string,
-): string {
+function revokeFailureMessage(json: Record<string, unknown>, fallback: string): string {
   if (typeof json.explanation === "string" && json.explanation.trim()) {
     return json.explanation.trim();
   }
@@ -147,8 +146,8 @@ export async function revokeManagedPasskey(input: {
       throw new Error(
         revokeFailureMessage(
           challenge.json,
-          "Add a replacement key first, then remove the lost one",
-        ),
+          "Add a replacement key first, then remove the lost one"
+        )
       );
     }
     // Fall through to revoke_verify with fresh sign-in only.
@@ -156,8 +155,8 @@ export async function revokeManagedPasskey(input: {
     throw new Error(
       revokeFailureMessage(
         challenge.json,
-        `Could not start revoke confirmation (${challenge.status})`,
-      ),
+        `Could not start revoke confirmation (${challenge.status})`
+      )
     );
   }
 
@@ -168,14 +167,10 @@ export async function revokeManagedPasskey(input: {
   });
   if (!verified.ok || !verified.json.revoked) {
     throw new Error(
-      revokeFailureMessage(
-        verified.json,
-        `Revoke verification failed (${verified.status})`,
-      ),
+      revokeFailureMessage(verified.json, `Revoke verification failed (${verified.status})`)
     );
   }
   const revoked = verified.json.revoked as { id: string; label: string };
-  const gate =
-    verified.json.gate === "fresh_sign_in" ? "fresh_sign_in" : "other_passkey";
+  const gate = verified.json.gate === "fresh_sign_in" ? "fresh_sign_in" : "other_passkey";
   return { id: revoked.id, label: revoked.label, gate };
 }

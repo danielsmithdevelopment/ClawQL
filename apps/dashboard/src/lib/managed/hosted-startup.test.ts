@@ -13,6 +13,18 @@ const VALID_HOSTED_ENV = {
 };
 
 describe("hosted console startup", () => {
+  // The chart's managed profile always sets CLAWQL_HOSTED_BILLING=1 and refuses an override.
+  it.each(["CLAWQL_MANAGED_MULTI_TENANT", "CLAWQL_CONSOLE_ORIGIN", "CLAWQL_PASSKEY_RP_ID"])(
+    "OPS-03: with the production profile's settings minus %s, refuses to start and names it",
+    (setting) => {
+      const profile = { ...VALID_HOSTED_ENV, CLAWQL_HOSTED_BILLING: "1" };
+      expect(() => assertHostedConsoleStartup(profile)).not.toThrow();
+      expect(() => assertHostedConsoleStartup({ ...profile, [setting]: undefined })).toThrow(
+        setting
+      );
+    }
+  );
+
   it("refuses to start hosted mode without CLAWQL_CONSOLE_ORIGIN", () => {
     expect(() =>
       assertHostedConsoleStartup({

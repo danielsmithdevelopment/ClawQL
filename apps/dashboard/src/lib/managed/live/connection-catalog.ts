@@ -115,6 +115,11 @@ const PROVIDER_VAULT_MAP: Readonly<
     envKey: "NEXTCLOUD_APP_PASSWORD",
     label: "Nextcloud",
   },
+  gemini: {
+    vaultProperty: "geminiApiKey",
+    envKey: "GEMINI_API_KEY",
+    label: "Google Gemini",
+  },
   coneshare: {
     vaultProperty: "coneshareApiToken",
     envKey: "CONESHARE_API_TOKEN",
@@ -162,6 +167,7 @@ export function listConnectionCatalog(): readonly ConnectionCatalogEntry[] {
   const preferred = [
     "openai",
     "anthropic",
+    "gemini",
     "xai",
     "github",
     "slack",

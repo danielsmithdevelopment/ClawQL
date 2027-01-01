@@ -2043,6 +2043,42 @@ describe.skipIf(!dbUrl)("T31 two-server Postgres state (separate disks, one Post
     }
   }, 45_000);
 
+  it("OPS-12: two servers make 1,000 changes to one store at the same time and none is lost", async () => {
+    await withTwoServers(async ({ serverA, serverB }) => {
+      const orgId = "org_two_srv_thousand";
+      await serverA.call({
+        op: "provisionOrg",
+        orgId,
+        adminUserId: "admin-thousand",
+        adminEmail: "admin@thousand.test",
+        memberUserId: "member-thousand",
+        memberEmail: "member@thousand.test",
+      });
+      const issue = async (server: typeof serverA, label: string) => {
+        let next = 0;
+        const worker = async () => {
+          while (next < 500) {
+            const name = `${label}-${next++}`;
+            await server.call({ op: "issueApiKey", orgId, subjectId: "admin", name, scope: ["search"] });
+          }
+        };
+        await Promise.all(Array.from({ length: 5 }, worker));
+      };
+      await Promise.all([issue(serverA, "a"), issue(serverB, "b")]);
+
+      const expected = ["a", "b"].flatMap((label) =>
+        Array.from({ length: 500 }, (_, index) => `${label}-${index}`)
+      );
+      for (const server of [serverA, serverB]) {
+        const { keys } = await server.call<{ keys: { name: string }[] }>({
+          op: "listApiKeys",
+          orgId,
+        });
+        expect(keys.map((key) => key.name).sort()).toEqual([...expected].sort());
+      }
+    });
+  }, 180_000);
+
   it("delivers encrypted live preview frames across two servers via UNLOGGED clawql_preview_frames, deletes on close, enforces owner/org RLS, and expires after 30s (T42d)", async () => {
     await withTwoServers(async ({ serverA, serverB, homeA, homeB, clusterKey }) => {
       const orgA = "org_two_srv_preview_a";

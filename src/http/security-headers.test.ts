@@ -41,4 +41,10 @@ describe("security headers", () => {
     process.env.CLAWQL_HSTS = "1";
     expect(hstsEnabled()).toBe(true);
   });
+
+  it("turns HSTS on for hosted mode unless CLAWQL_HSTS=0", () => {
+    expect(hstsEnabled({})).toBe(false);
+    expect(hstsEnabled({ CLAWQL_MANAGED_MULTI_TENANT: "1" })).toBe(true);
+    expect(hstsEnabled({ CLAWQL_MANAGED_MULTI_TENANT: "1", CLAWQL_HSTS: "0" })).toBe(false);
+  });
 });
