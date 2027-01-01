@@ -431,8 +431,9 @@ describe("every way a call is refused or held", () => {
       orgId: "org-a",
     });
     // Agents cannot pass the approval themselves. The host does.
+    const requestContext = session();
     const run = () =>
-      runWithMcpRequestContext(session(), () =>
+      runWithMcpRequestContext(requestContext, () =>
         getClawqlApi().run(
           Effect.gen(function* () {
             const execute = yield* ExecuteService;
@@ -440,6 +441,7 @@ describe("every way a call is refused or held", () => {
               ...input,
               approvedExecutionId: executionId,
               sessionId: "host",
+              requestContext,
             });
           })
         )

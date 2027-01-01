@@ -30,6 +30,7 @@ import {
   resumeToolZodShape,
   ExecuteService,
   recordToolCallAllowed,
+  requesterFromContext,
   getPackageRoot,
   loadSpec,
   resolveBundledProvider,
@@ -297,6 +298,7 @@ export async function handleClawqlExecuteToolInput(
         ...params,
         ...(sessionId ? { sessionId } : {}),
         ...(tenantId ? { tenantId } : {}),
+        requester: requesterFromContext(requestContext),
         requestContext: requestContext ?? {},
       });
       return { content: [...content] };

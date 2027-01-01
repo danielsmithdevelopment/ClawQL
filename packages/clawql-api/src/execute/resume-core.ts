@@ -25,6 +25,8 @@ import type { McpTextContent } from "./types.js";
 export type ResumeExecuteParams = {
   readonly executionId: string;
   readonly decision?: "approve" | "decline";
+  /** With a decline: also refuse the same call for the rest of the agent's session. */
+  readonly blockSession?: boolean;
   /**
    * Who is deciding. Required for approve (`kind: "operator"`).
    * MCP agents must not supply an operator principal.
@@ -100,6 +102,8 @@ export function resumeClawqlExecutionEffect(
       orgId,
       context: requestContext,
       approvedBy: params.approvedBy,
+      // An agent can withdraw its own request, but a block is a person's decision.
+      blockSession: params.blockSession === true && channel !== "mcp",
     };
 
     if (decision === "decline") {

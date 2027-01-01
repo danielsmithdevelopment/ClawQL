@@ -161,6 +161,8 @@ export const AUDIT_ACTION_NAMES = [
   // Review & gateway policy
   "review.change_approve",
   "review.change_decline",
+  "review.change_decline_block",
+  "review.change_unblock",
   "review.change_mark_applied",
   "review.change_mark_not_applied",
   "review.change_retry_with_key",

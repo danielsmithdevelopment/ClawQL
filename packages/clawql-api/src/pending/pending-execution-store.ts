@@ -5,16 +5,18 @@
  * file (legacy JSON+lockfile). See pending-store-backend.ts.
  */
 
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { chmod, mkdir, readFile, readdir, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Effect } from "effect";
 import { withWxFileLock, type McpRequestContext } from "clawql-core";
 import { resolveClawqlHome } from "../spec/custom-sources-store.js";
 import { pendingStoreBackend } from "./pending-store-backend.js";
+import { answerRepeatedCall, type RepeatedCall } from "./repeated-call.js";
 import {
-  decideOncePostgresEffect,
+  changeOncePostgresEffect,
   deletePendingPostgresEffect,
+  holdOncePostgresEffect,
   listPendingPostgresIdsEffect,
   readPendingPostgresEffect,
   tryClaimOutcomeUnknownRedrivePostgresEffect,
@@ -25,6 +27,7 @@ import {
 import {
   deletePendingSqliteEffect,
   listPendingSqliteIdsEffect,
+  listSameCallSqliteEffect,
   readPendingSqliteEffect,
   tryClaimOutcomeUnknownRedriveSqliteEffect,
   tryConsumeApprovedSqliteEffect,
@@ -33,8 +36,9 @@ import {
   type TryConsumeApprovedInput as SqliteConsumeInput,
 } from "./pending-execution-sqlite.js";
 import {
+  blocksSession,
   claimOutcomeUnknownRedrive,
-  type DecideOnceInput,
+  type ChangeOnceInput,
   type PendingExecutionRecord,
   type PendingExecutionStatus,
 } from "./pending-execution-types.js";
@@ -282,28 +286,28 @@ export const updatePendingStatusEffect = (
 };
 
 /** SQLite and file stores are used by one machine, so a lock file gives the same guarantee. */
-const decideOnceUnderLock = (
+const changeOnceUnderLock = (
   executionId: string,
-  input: DecideOnceInput,
+  input: ChangeOnceInput,
   home: string,
   orgId: string | undefined,
   context?: McpRequestContext
 ): Effect.Effect<PendingExecutionRecord | null, Error> =>
   Effect.tryPromise({
-    try: async () => {
-      const path = recordPath(executionId, home);
-      await mkdir(getPendingExecutionsDir(home), { recursive: true, mode: DIR_MODE });
-      return withWxFileLock(
-        path,
+    try: () =>
+      withWxFileLock(
+        recordPath(executionId, home),
         async () => {
+          const { from } = input;
           const existing = await Effect.runPromise(
             readPendingExecutionEffect(executionId, home, orgId, context)
           );
           const expired = Date.parse(existing?.expiresAt ?? "") <= Date.now();
           if (
-            existing?.status !== "pending" ||
+            existing?.status !== from.status ||
             existing.argsHash !== input.argsHash ||
-            expired !== (input.patch.status === "expired")
+            (from.expired !== undefined && expired !== from.expired) ||
+            (from.blocking && !blocksSession(existing))
           ) {
             return null;
           }
@@ -313,22 +317,84 @@ const decideOnceUnderLock = (
           return next;
         },
         { timeoutMs: DECISION_LOCK_TIMEOUT_MS, label: `decision ${executionId}` }
-      );
-    },
+      ),
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   });
 
-/** Decide a pending call once. Null means that another decision or the expiry came first. */
-export const decideOnceEffect = (
+/** Change a held call once. Null means that something else changed it first. */
+export const changeOnceEffect = (
   executionId: string,
-  input: DecideOnceInput,
+  input: ChangeOnceInput,
   home = resolveClawqlHome(),
   orgId?: string,
   context?: McpRequestContext
 ): Effect.Effect<PendingExecutionRecord | null, Error> =>
   pendingStoreBackend() === "postgres"
-    ? decideOncePostgresEffect(executionId, input, process.env, { home, orgId, context })
-    : decideOnceUnderLock(executionId, input, home, orgId, context);
+    ? changeOncePostgresEffect(executionId, input, process.env, { home, orgId, context })
+    : changeOnceUnderLock(executionId, input, home, orgId, context);
+
+const listSameCallEffect = (
+  argsHash: string,
+  home: string,
+  orgId: string | undefined,
+  context?: McpRequestContext
+): Effect.Effect<readonly PendingExecutionRecord[], Error> =>
+  pendingStoreBackend() === "sqlite"
+    ? listSameCallSqliteEffect(argsHash, home, orgId)
+    : Effect.gen(function* () {
+        const ids = yield* listPendingExecutionIdsEffect(home, orgId);
+        const records = yield* Effect.forEach(ids, (id) => readFilePending(id, home));
+        return records.flatMap((record) =>
+          record?.argsHash === argsHash && (record.orgId ?? "") === (orgId ?? "") ? [record] : []
+        );
+      });
+
+const holdOnceUnderLock = (
+  record: PendingExecutionRecord,
+  home: string,
+  orgId: string | undefined,
+  context?: McpRequestContext
+): Effect.Effect<RepeatedCall, Error> =>
+  Effect.tryPromise({
+    try: () => {
+      const session = record.requester?.scope;
+      const key = createHash("sha256")
+        .update(JSON.stringify([orgId ?? "", session, record.argsHash]))
+        .digest("hex");
+      return withWxFileLock(
+        join(getPendingExecutionsDir(home), `hold-${key.slice(0, 32)}`),
+        () =>
+          Effect.runPromise(
+            Effect.gen(function* () {
+              const same = yield* listSameCallEffect(record.argsHash, home, orgId, context);
+              const answer = answerRepeatedCall(
+                same.filter((earlier) => earlier.requester?.scope === session),
+                Date.now()
+              );
+              if (answer.kind === "new") yield* writePendingExecutionEffect(record, home, orgId, context);
+              if (answer.kind === "ended") {
+                const reportedAt = new Date().toISOString();
+                yield* writePendingExecutionEffect({ ...answer.record, reportedAt }, home, orgId, context);
+              }
+              return answer;
+            })
+          ),
+        { timeoutMs: DECISION_LOCK_TIMEOUT_MS, label: "hold a call" }
+      );
+    },
+    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+  });
+
+/** Save a new held call, unless an earlier one from the same session answers it. */
+export const holdOnceEffect = (
+  record: PendingExecutionRecord,
+  home = resolveClawqlHome(),
+  orgId?: string,
+  context?: McpRequestContext
+): Effect.Effect<RepeatedCall, Error> =>
+  pendingStoreBackend() === "postgres"
+    ? holdOncePostgresEffect(record, process.env, { home, orgId, context })
+    : holdOnceUnderLock(record, home, orgId, context);
 
 /**
  * Atomic consume in the shared store.

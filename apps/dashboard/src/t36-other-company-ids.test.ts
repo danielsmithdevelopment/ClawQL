@@ -11,10 +11,14 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION } from "clawql-agents";
-import { parkMandateExecute, resetPendingSqliteCacheForTests } from "clawql-api";
+import {
+  decidePendingExecution,
+  parkMandateExecute,
+  resetPendingSqliteCacheForTests,
+} from "clawql-api";
 import { mintAgentChatTurnTokenEffect } from "clawql-auth";
 import { Effect } from "effect";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 
 import { AGENT_CHAT_POST_ACTIONS } from "@/lib/managed/agent-chat-actions";
@@ -112,7 +116,8 @@ let seq = 0;
 async function parkedChange(w: TwoCompanyWorld): Promise<string> {
   const change = await parkMandateExecute({
     operationId: `op_${ALPHA}`,
-    args: { id: ALPHA },
+    // Every case holds its own call: the same one again would be answered by the earlier request.
+    args: { id: ALPHA, case: randomUUID() },
     risk: { level: "HIGH", policy: "mandate", source: "spec-default", reason: "t36" },
     home: join(w.home, "orgs", ORG_A),
     orgId: ORG_A,
@@ -1100,6 +1105,24 @@ const COVERAGE: Readonly<Record<string, Coverage>> = {
         name: "decline a change",
         request: async (w) =>
           post({ id: await parkedChange(w), kind: "change", decision: "decline" }),
+      },
+      {
+        name: "deny and block a change",
+        request: async (w) =>
+          post({ id: await parkedChange(w), kind: "change", decision: "decline_block" }),
+      },
+      {
+        name: "lift a block",
+        request: async (w) => {
+          const id = await parkedChange(w);
+          await decidePendingExecution(id, "decline", {
+            home: join(w.home, "orgs", ORG_A),
+            orgId: ORG_A,
+            approvedBy: { kind: "operator", id: "a" },
+            blockSession: true,
+          });
+          return post({ id, kind: "change", decision: "unblock" });
+        },
       },
       {
         name: "ask for an approval challenge",

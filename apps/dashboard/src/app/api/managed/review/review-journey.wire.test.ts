@@ -20,7 +20,7 @@ import { handleMemoryIngestToolInput } from "clawql-memory/plugin";
 import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import type { ApprovalPolicyRow, ReviewItem } from "@/lib/managed/fixtures-ops";
+import type { ApprovalPolicyRow, ReviewBlock, ReviewItem } from "@/lib/managed/fixtures-ops";
 import { decideManagedReviewEffect } from "@/lib/managed/live/review";
 import {
   enrollWirePasskey,
@@ -96,12 +96,13 @@ describe("Review journey", () => {
 
   async function review(person: WirePerson): Promise<{
     items: ReviewItem[];
+    blocks: ReviewBlock[];
     policies: ApprovalPolicyRow[];
   }> {
     const { GET } = await import("./route");
     const res = await GET(wireRequest(person, "/api/managed/review"));
     expect(res.status).toBe(200);
-    return (await res.json()) as { items: ReviewItem[]; policies: ApprovalPolicyRow[] };
+    return (await res.json()) as Awaited<ReturnType<typeof review>>;
   }
 
   async function notesHolding(word: string): Promise<string[]> {
@@ -110,10 +111,11 @@ describe("Review journey", () => {
     return ((await res.json()) as { results: { id: string }[] }).results.map((r) => r.id);
   }
 
-  async function decide(id: string, decision: "approve" | "decline"): Promise<Response> {
+  type Decision = "approve" | "decline" | "decline_block" | "unblock";
+  async function decide(id: string, decision: Decision, person = ana): Promise<Response> {
     const { POST } = await import("./route");
     const body = { id, kind: "change", decision };
-    if (decision === "decline") return POST(wireJson(ana, "/api/managed/review", body));
+    if (decision !== "approve") return POST(wireJson(person, "/api/managed/review", body));
     const challenge = await POST(
       wireJson(ana, "/api/managed/review", { ...body, action: "approve_challenge" })
     );
@@ -294,6 +296,56 @@ describe("Review journey", () => {
       "call refused",
     ]);
     expect(await consoleAudit("review.change_decline")).toHaveLength(1);
+  }, 40_000);
+
+  it("deny once: the agent hears it, and asking again puts a new request in Review", async () => {
+    const { executionId } = await agentSaves(NOTE);
+    expect((await agentSaves(NOTE)).executionId).toBe(executionId);
+    expect((await review(ana)).items.map((item) => item.id)).toEqual([executionId]);
+    expect((await decide(executionId!, "decline")).status).toBe(200);
+
+    expect(await agentSaves(NOTE)).toMatchObject({ status: "declined", executionId });
+    expect((await review(ana)).items).toEqual([]);
+
+    const again = await agentSaves(NOTE);
+    expect(again.status).toBe("mandate_required");
+    expect((await review(ana)).items.map((item) => item.id)).toEqual([again.executionId]);
+    expect(await notesHolding("supplierapprovalword")).toEqual([]);
+  }, 40_000);
+
+  it("deny and block: the same call is refused without a new request until an approver lifts it", async () => {
+    const { executionId } = await agentSaves(NOTE);
+    expect((await decide(executionId!, "decline_block", max)).status).toBe(403);
+    expect((await decide(executionId!, "decline_block")).status).toBe(200);
+
+    for (let i = 0; i < 2; i += 1) {
+      const reply = await agentSaves(NOTE);
+      expect(reply).toMatchObject({ ok: false, status: "blocked", executionId });
+      expect(reply.reason).toContain("Only a person can lift the block");
+    }
+    const blocked = await review(ana);
+    expect(blocked.items).toEqual([]);
+    expect(blocked.blocks).toMatchObject([{ id: executionId, title: "native.memory_ingest" }]);
+    expect((await review(max)).blocks[0]!.change.argumentsJson).toBeNull();
+    expect((await agentSaves({ ...NOTE, title: "Other terms" })).status).toBe("mandate_required");
+
+    expect((await decide(executionId!, "unblock", max)).status).toBe(403);
+    expect((await decide(executionId!, "unblock")).status).toBe(200);
+    expect((await decide(executionId!, "unblock")).status).toBe(400);
+    expect((await review(ana)).blocks).toEqual([]);
+    expect((await agentSaves(NOTE)).status).toBe("mandate_required");
+
+    const actors = async (action: string) => (await consoleAudit(action)).map((e) => e.actor);
+    expect(await actors("review.change_decline")).toEqual([]);
+    expect(await actors("review.change_decline_block")).toEqual([ana.userId]);
+    expect(await actors("review.change_unblock")).toEqual([ana.userId]);
+    const decisions = (await gatewayAudit(executionId!)).filter((row) =>
+      ["HUMAN_REJECTION", "HUMAN_BLOCK_LIFTED"].includes(row.type)
+    );
+    expect(decisions.map((row) => [row.type, row.metadata?.blocksSession])).toEqual([
+      ["HUMAN_REJECTION", true],
+      ["HUMAN_BLOCK_LIFTED", undefined],
+    ]);
   }, 40_000);
 
   it("REV-04: a passkey that was revoked can no longer approve", async () => {

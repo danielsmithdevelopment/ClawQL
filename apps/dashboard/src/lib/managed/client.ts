@@ -1,7 +1,7 @@
 "use client";
 
 import type { ApiKeyItem, ConnectionItem } from "@/lib/managed/fixtures";
-import type { ApprovalPolicyRow, ReviewItem } from "@/lib/managed/fixtures-ops";
+import type { ApprovalPolicyRow, ReviewBlock, ReviewItem } from "@/lib/managed/fixtures-ops";
 import type { ManagedAutomationsBundle } from "@/lib/managed/live/automations";
 import type { ManagedGatewayBundle } from "@/lib/managed/live/gateway";
 import type { ManagedMemoryResult, ManagedMemoryUpload } from "@/lib/managed/live/memory";
@@ -2261,6 +2261,7 @@ export async function enrollManagedSecurityKey(label?: string): Promise<{
 
 export async function fetchManagedReview(): Promise<{
   items: ReviewItem[];
+  blocks: ReviewBlock[];
   policies: ApprovalPolicyRow[];
   source: "live" | "fixture";
 }> {
@@ -2296,10 +2297,20 @@ async function webauthnApproveAssertion(input: {
   return { method: "webauthn", response };
 }
 
+/** `decline` is "Deny once". */
+export type ManagedReviewDecision =
+  | "approve"
+  | "decline"
+  | "decline_block"
+  | "unblock"
+  | "mark_applied"
+  | "mark_not_applied"
+  | "retry_with_key";
+
 export async function decideManagedReview(input: {
   id: string;
   kind: "change" | "source";
-  decision: "approve" | "decline" | "mark_applied" | "mark_not_applied" | "retry_with_key";
+  decision: ManagedReviewDecision;
 }): Promise<{ ok: true; id: string; status: string }> {
   let approvalProof: { method: "webauthn"; response: unknown } | undefined;
   if (input.decision === "approve" || input.decision === "retry_with_key") {

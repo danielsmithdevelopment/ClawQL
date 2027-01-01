@@ -34,11 +34,15 @@ const GATE_MECHANISM_RULE: Record<string, string> = {
   resume_consume_failed: "native-tool-gate.resume_consume_failed",
   resume_operation_mismatch: "native-tool-gate.resume_operation_mismatch",
   policy_path: "native-tool-gate.policy_path",
+  declined_by_person: "native-tool-gate.declined_by_person",
+  blocked_by_person: "native-tool-gate.blocked_by_person",
 };
+
+const GATE_BLOCK_STATUSES = ["blocked", "declined", "mandate_required"] as const;
 
 export type NativeToolGateBlockShape = {
   readonly ok: false;
-  readonly status: "blocked" | "mandate_required";
+  readonly status: (typeof GATE_BLOCK_STATUSES)[number];
   readonly reason: string;
   readonly toolName: string;
   readonly mechanism: string;
@@ -210,13 +214,14 @@ export function parseNativeToolGateBlockFromText(detail: string): NativeToolGate
     try {
       const parsed = JSON.parse(raw) as Record<string, unknown>;
       if (parsed.ok !== false) continue;
-      if (parsed.status !== "blocked" && parsed.status !== "mandate_required") continue;
+      const status = GATE_BLOCK_STATUSES.find((known) => known === parsed.status);
+      if (!status) continue;
       if (typeof parsed.toolName !== "string" || !parsed.toolName.trim()) continue;
       if (typeof parsed.mechanism !== "string" || !parsed.mechanism.trim()) continue;
       if (typeof parsed.reason !== "string") continue;
       return {
         ok: false,
-        status: parsed.status,
+        status,
         reason: parsed.reason,
         toolName: parsed.toolName.trim(),
         mechanism: parsed.mechanism.trim(),

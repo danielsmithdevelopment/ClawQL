@@ -16,7 +16,8 @@ import {
 import { resolveClawqlHome } from "../spec/custom-sources-store.js";
 import { hashPendingArgsEffect } from "./args-hash.js";
 import {
-  decideOnceEffect,
+  changeOnceEffect,
+  holdOnceEffect,
   newExecutionIdEffect,
   pendingTtlHours,
   readPendingExecutionEffect,
@@ -26,12 +27,16 @@ import {
   writePendingExecutionEffect,
 } from "./pending-execution-store.js";
 import {
+  blocksSession,
   mandateIdempotencyKey,
-  type DecideOnceInput,
+  type ChangeOnceInput,
+  type HoldAnswer,
   type OutcomeUnknownResolve,
   type ParkExecuteResult,
   type PendingExecutionRecord,
+  type PendingRequester,
 } from "./pending-execution-types.js";
+import { requesterFromContext } from "./requester.js";
 import { resolvePendingOrgId } from "./pending-org.js";
 
 export type ParkInput = {
@@ -42,8 +47,11 @@ export type ParkInput = {
   readonly risk: OperationRisk;
   readonly home?: string;
   readonly orgId?: string;
+  readonly context?: DecidePendingOptions["context"];
   /** Override: connector honors Idempotency-Key (Stripe, etc.). */
   readonly idempotencyCapable?: boolean;
+  /** From the verified session. Pass it when the request context may be lost on the way here. */
+  readonly requester?: PendingRequester;
 };
 
 export type ResumeDecision = "approve" | "decline";
@@ -63,6 +71,16 @@ export type DecidePendingOptions = {
    * saved. If it rejects, the call stays pending.
    */
   readonly record?: () => Promise<void>;
+  /** With a decline: also refuse the same call for the rest of the agent's session. */
+  readonly blockSession?: boolean;
+};
+
+export type LiftBlockOptions = {
+  readonly home?: string;
+  readonly orgId?: string;
+  readonly liftedBy: SourceProposalPrincipal;
+  /** As in {@link DecidePendingOptions}. */
+  readonly record?: () => Promise<void>;
 };
 
 export type ConsumeApprovedInput = {
@@ -78,7 +96,8 @@ export type ConsumeApprovedInput = {
 export class PendingExecutionService extends Context.Service<
   PendingExecutionService,
   {
-    readonly park: (input: ParkInput) => Effect.Effect<ParkExecuteResult, Error>;
+    /** Hold a call, or answer it from an earlier request for the same call in this session. */
+    readonly park: (input: ParkInput) => Effect.Effect<HoldAnswer, Error>;
     readonly load: (
       executionId: string,
       home?: string,
@@ -89,6 +108,11 @@ export class PendingExecutionService extends Context.Service<
       executionId: string,
       decision: ResumeDecision,
       options?: DecidePendingOptions
+    ) => Effect.Effect<PendingExecutionRecord, Error>;
+    /** End a "Deny and block". The same call then makes a new request again. */
+    readonly liftBlock: (
+      executionId: string,
+      options: LiftBlockOptions
     ) => Effect.Effect<PendingExecutionRecord, Error>;
     /** Atomic one-shot consume. Null = refuse (already consumed, mismatch, expired). */
     readonly tryConsume: (
@@ -139,6 +163,48 @@ function defaultConsumedBy(): string {
   return `host:${hostname()}:pid:${process.pid}`;
 }
 
+function heldAnswer(record: PendingExecutionRecord, reason: string): ParkExecuteResult {
+  const { executionId } = record;
+  return {
+    ok: false,
+    status: "mandate_required",
+    parked: true,
+    denied: false,
+    reason,
+    operationId: record.operationId,
+    executionId,
+    argsHash: record.argsHash,
+    risk: record.risk,
+    approval: {
+      cli: `clawql resume ${executionId}`,
+      declineCli: `clawql resume --decline ${executionId}`,
+      declineTool: "resume",
+    },
+    expiresAt: record.expiresAt,
+  };
+}
+
+function repeatedAnswer(record: PendingExecutionRecord): HoldAnswer {
+  const { executionId, operationId, argsHash, risk } = record;
+  if (record.status !== "declined") {
+    return heldAnswer(record, "This call is already waiting for a person to approve it");
+  }
+  const blocked = blocksSession(record);
+  return {
+    ok: false,
+    status: blocked ? "blocked" : "declined",
+    parked: false,
+    denied: true,
+    reason: blocked
+      ? "A person blocked this action for this session. It did not run, and asking again does not reach them. Only a person can lift the block, in Review."
+      : "A person declined this action. It did not run. Do not ask for it again unless they tell you to. The same call would make a new request.",
+    operationId,
+    executionId,
+    argsHash,
+    risk,
+  };
+}
+
 export const PendingExecutionLive = Layer.succeed(
   PendingExecutionService,
   PendingExecutionService.of({
@@ -154,7 +220,7 @@ export const PendingExecutionLive = Layer.succeed(
         });
         const createdAt = new Date().toISOString();
         const expiresAt = new Date(Date.now() + pendingTtlHours() * 60 * 60 * 1000).toISOString();
-        const resolvedOrgId = resolvePendingOrgId({ home, orgId: input.orgId });
+        const resolvedOrgId = resolvePendingOrgId({ home, orgId: input.orgId, context: input.context });
         const record: PendingExecutionRecord = {
           version: 1,
           executionId,
@@ -176,11 +242,13 @@ export const PendingExecutionLive = Layer.succeed(
           idempotencyCapable: input.idempotencyCapable === true,
           redriveClaimedAt: null,
           redriveClaimedBy: null,
+          requester: input.requester ?? requesterFromContext(input.context ?? getMcpRequestContext()),
         };
-        yield* writePendingExecutionEffect(record, home, resolvedOrgId || undefined);
+        const answer = yield* holdOnceEffect(record, home, resolvedOrgId || undefined, input.context);
+        if (answer.kind !== "new") return repeatedAnswer(answer.record);
         // D6 G4 / gRPC-T1: stamp verified ALS claims so wire suites can assert
         // tenant + subject survived Session message rebinding.
-        const mcpCtx = getMcpRequestContext();
+        const mcpCtx = input.context ?? getMcpRequestContext();
         const tenantId = mcpCtx?.tenantId?.trim() || undefined;
         const sub = mcpCtx?.sub?.trim() || mcpCtx?.agentId?.trim() || undefined;
         const sessionId =
@@ -205,23 +273,7 @@ export const PendingExecutionLive = Layer.succeed(
             ...(sub ? { sub } : {}),
           },
         });
-        return {
-          ok: false as const,
-          status: "mandate_required" as const,
-          parked: true as const,
-          denied: false as const,
-          reason: "Operation risk policy requires a mandate before execute",
-          operationId: input.operationId,
-          executionId,
-          argsHash,
-          risk: input.risk,
-          approval: {
-            cli: `clawql resume ${executionId}`,
-            declineCli: `clawql resume --decline ${executionId}`,
-            declineTool: "resume" as const,
-          },
-          expiresAt,
-        };
+        return heldAnswer(record, "Operation risk policy requires a mandate before execute");
       }),
 
     load: (executionId, home, orgId, context) =>
@@ -255,13 +307,14 @@ export const PendingExecutionLive = Layer.succeed(
 
         const { argsHash } = record;
         const decideOnce = (
-          patch: DecideOnceInput["patch"],
+          patch: ChangeOnceInput["patch"],
           beforeCommit?: () => Promise<void>
         ): Effect.Effect<PendingExecutionRecord, Error> =>
           Effect.gen(function* () {
-            const decided = yield* decideOnceEffect(
+            const from = { status: "pending", expired: patch.status === "expired" } as const;
+            const decided = yield* changeOnceEffect(
               executionId,
-              { argsHash, patch, beforeCommit },
+              { argsHash, from, patch, beforeCommit },
               home,
               orgId,
               context
@@ -302,11 +355,28 @@ export const PendingExecutionLive = Layer.succeed(
           const declinedBy = options?.approvedBy
             ? yield* formatSourceProposalPrincipalEffect(options.approvedBy)
             : undefined;
+          if (options?.blockSession && !record.requester) {
+            return yield* Effect.fail(
+              new Error(
+                `${executionId} does not say which session asked, so it can only be denied once`
+              )
+            );
+          }
           // The console writes its own review entry for a decision made there.
           const calledOverMcp = Boolean(getMcpRequestContext());
+          const block = options?.blockSession
+            ? { block: { at: now, by: declinedBy ?? "unknown" } }
+            : {};
           let unsaved: Error | undefined;
           const declined = yield* decideOnce(
-            { status: "declined", approvedAt: null, completedAt: now },
+            {
+              status: "declined",
+              approvedAt: null,
+              completedAt: now,
+              // An agent that withdraws its own request knows how it ended.
+              reportedAt: calledOverMcp ? now : null,
+              ...block,
+            },
             async () => {
               await options?.record?.();
               if (calledOverMcp) {
@@ -319,7 +389,11 @@ export const PendingExecutionLive = Layer.succeed(
                 appendProcessWormLazyEffect({
                   type: "HUMAN_REJECTION",
                   ...entry,
-                  metadata: { ...entry.metadata, ...(declinedBy ? { declinedBy } : {}) },
+                  metadata: {
+                    ...entry.metadata,
+                    ...(declinedBy ? { declinedBy } : {}),
+                    ...(options?.blockSession ? { blocksSession: true } : {}),
+                  },
                 })
               ).catch((cause: unknown) => {
                 unsaved = cause instanceof Error ? cause : new Error(String(cause));
@@ -350,6 +424,49 @@ export const PendingExecutionLive = Layer.succeed(
             })
           );
         });
+      }),
+
+    liftBlock: (executionId, options) =>
+      Effect.gen(function* () {
+        const home = options.home ?? resolveClawqlHome();
+        const record = yield* readPendingExecutionEffect(executionId, home, options.orgId);
+        const { block } = record ?? {};
+        const notBlocked = Effect.fail(new Error(`${executionId} does not block anything`));
+        if (!record || !block || !blocksSession(record)) return yield* notBlocked;
+        const liftedAt = new Date().toISOString();
+        const liftedBy = yield* formatSourceProposalPrincipalEffect(options.liftedBy);
+        const lifted = yield* changeOnceEffect(
+          executionId,
+          {
+            argsHash: record.argsHash,
+            from: { status: "declined", blocking: true },
+            patch: {
+              status: "declined",
+              block: { ...block, liftedAt, liftedBy },
+              reportedAt: liftedAt,
+            },
+            beforeCommit: async () => {
+              await options.record?.();
+              await Effect.runPromise(
+                appendProcessWormLazyEffect({
+                  type: "HUMAN_BLOCK_LIFTED",
+                  timestamp: liftedAt,
+                  sessionId: decisionSessionId(),
+                  metadata: {
+                    ...companyAndPerson(record),
+                    executionId,
+                    operationId: record.operationId,
+                    argsHash: record.argsHash,
+                    liftedBy,
+                  },
+                })
+              );
+            },
+          },
+          home,
+          options.orgId
+        );
+        return lifted ?? (yield* notBlocked);
       }),
 
     tryConsume: (input) =>
@@ -527,7 +644,7 @@ export const PendingExecutionLive = Layer.succeed(
 );
 
 /** Host façade for execute-core park path. */
-export async function parkMandateExecute(input: ParkInput): Promise<ParkExecuteResult> {
+export async function parkMandateExecute(input: ParkInput): Promise<HoldAnswer> {
   return Effect.runPromise(
     Effect.gen(function* () {
       const svc = yield* PendingExecutionService;
@@ -547,6 +664,18 @@ export async function decidePendingExecution(
     Effect.gen(function* () {
       const svc = yield* PendingExecutionService;
       return yield* svc.decide(executionId, decision, options);
+    }).pipe(Effect.provide(PendingExecutionLive))
+  );
+}
+
+export async function liftPendingBlock(
+  executionId: string,
+  options: LiftBlockOptions
+): Promise<PendingExecutionRecord> {
+  return Effect.runPromise(
+    Effect.gen(function* () {
+      const svc = yield* PendingExecutionService;
+      return yield* svc.liftBlock(executionId, options);
     }).pipe(Effect.provide(PendingExecutionLive))
   );
 }
@@ -586,11 +715,18 @@ export async function explainUnusableMandate(input: {
   readonly home?: string;
   readonly orgId?: string;
   readonly context?: DecidePendingOptions["context"];
-}): Promise<{ readonly status: "declined" | "mandate_required"; readonly reason: string }> {
+}): Promise<{
+  readonly status: "declined" | "blocked" | "mandate_required";
+  readonly reason: string;
+}> {
   const id = input.executionId;
   const record = await loadPendingExecution(id, input.home, input.orgId, input.context);
   const refusal = (reason: string) => ({ status: "mandate_required" as const, reason });
   if (!record) return refusal(`No approval request ${id} exists`);
+  if (blocksSession(record)) {
+    const { status, reason } = repeatedAnswer(record);
+    return { status, reason };
+  }
   if (record.status === "declined") {
     return {
       status: "declined",

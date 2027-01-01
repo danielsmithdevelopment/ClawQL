@@ -40,9 +40,10 @@ export function makeExecuteLive(loadSpecFn: LoadSpecFn = loadSpec): Layer.Layer<
               approvedExecutionId: input.approvedExecutionId,
               sessionId,
               tenantId,
-              requestContext,
+              requester: input.requester,
               // Regulated / CLAWQL_WORM_REQUIRED: rejects when the entry cannot be saved.
               beforeRun: () => recordToolCallAllowed(call),
+              requestContext,
             },
             loadSpecFn
           ).pipe(
