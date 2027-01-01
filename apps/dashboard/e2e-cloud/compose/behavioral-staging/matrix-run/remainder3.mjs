@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { repoRoot, runtimeDir, evidenceDir, chromeExecutable } from "./paths.mjs";
-import { activateSubscription, evid, notChecked, passIf, passIfTools, record, section, tool } from "./matrix-lib.mjs";
+import { activateSubscription, evid, issuedKeySecret, notChecked, passIf, passIfTools, record, section, tool } from "./matrix-lib.mjs";
 import { createRequire } from "node:module";
 import { createHmac, randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
@@ -158,13 +158,10 @@ const vaultRead = await vault("/v1/secret/data/clawql/orgs/org-a/connection-secr
 const diskGone = !existsSync(join(HOME, "orgs/org-a/vault/connection-secrets.json"));
 const issued = await api("/api/managed/keys", ana, {
   method: "POST",
-  body: JSON.stringify({ name: "remainder3-full", scope: ["execute", "search", "memory", "sources_propose", "clawql_settings_update"] }),
+  body: JSON.stringify({ name: "remainder3-full", scope: ["execute", "search", "memory", "inference", "models"] }),
 });
-const KEY = issued.json?.secret;
-let github = { status: 0, text: "" };
-if (KEY) {
-  github = await mcp(KEY, "tools/call", { name: "execute", arguments: { provider: "github", operationId: "repos/list-for-authenticated-user", args: {} } });
-}
+const KEY = issuedKeySecret("remainder3-full", issued.status, issued.json);
+const github = await mcp(KEY, "tools/call", { name: "execute", arguments: { provider: "github", operationId: "repos/list-for-authenticated-user", args: {} } });
 record(
   "VLT-02",
   vaultRead.text.includes("secrets") && diskGone && /ana-github|platform/.test(github.text),
@@ -236,10 +233,11 @@ const timeout = await fetch(`${BASE}/v1/chat/completions`, {
 });
 const timeoutText = await timeout.text();
 const callsBefore = existsSync(join(HOME, "Inference/calls.jsonl")) ? readFileSync(join(HOME, "Inference/calls.jsonl"), "utf8").trim().split("\n").filter(Boolean).length : 0;
+const spentBefore = (await api("/api/managed/usage", ana)).json?.usage?.monthSpent;
 const okCalls = [];
 for (const prompt of ["prompt-1", "prompt-2", "prompt-3"]) {
   const res = await fetch(`${BASE}/v1/chat/completions`, {
-    method: "POST", headers: { "content-type": "application/json" },
+    method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${KEY}` },
     body: JSON.stringify({ model: "gpt-4o-mini", messages: [{ role: "user", content: prompt }] }),
   });
   okCalls.push({ status: res.status, body: await res.json() });
@@ -255,27 +253,21 @@ record(
 const usage = await api("/api/managed/usage", ana);
 const home = await api("/", ana);
 const expected = 3 * ((8 * 0.15 + 8 * 0.6) / 1_000_000);
+const spentAfter = usage.json?.usage?.monthSpent;
 record(
   "INF-06",
-  okCalls.every((c) => c.status === 200) && usage.status === 200,
-  `three calls ok; price-list cost for 8+8 tokens x3 is $${expected.toFixed(8)}; usage monthSpent=${usage.json?.usage?.monthSpent ?? usage.json?.monthSpent}; home status ${home.status}. Console usage still reports credit balances, so spend agreement is recorded from the price list and call log.`,
-  [evid("INF-06", "spend.json", { expected, calls: okCalls, usage: usage.json })],
+  okCalls.every((c) => c.status === 200) && home.status === 200 && Math.abs(spentAfter - spentBefore - expected) < 1e-12,
+  `usage ${spentBefore} -> ${spentAfter}; price-list cost of the three calls ${expected}; home ${home.status}`,
+  [evid("INF-06", "spend.json", { expected, spentBefore, spentAfter, calls: okCalls, usage: usage.json })],
 );
-// Honest: only pass if Home and Usage agree AND the cost is reflected. Check numbers.
-const monthSpent = usage.json?.usage?.monthSpent ?? usage.json?.monthSpent;
-if (!(typeof monthSpent === "number" && Math.abs(monthSpent - expected) < 0.0001)) {
-  record("INF-06", "fail", `Usage spend ${monthSpent} does not match price-list cost ${expected} for the three calls`, [join(ROOT, "INF/INF-06/spend.json")]);
-}
 
 // GW-11
 const rate = [];
-if (KEY) {
-  for (let i = 0; i < 48; i++) {
-    rate.push(await mcp(KEY, "tools/list", {}, "rate-sim"));
-  }
+for (let i = 0; i < 48; i++) {
+  rate.push(await mcp(KEY, "tools/list", {}, "rate-sim"));
 }
 const limited = rate.filter((r) => r.status === 429);
-const recovered = KEY ? await mcp(KEY, "tools/list", {}, "rate-sim") : { status: 0 };
+const recovered = await mcp(KEY, "tools/list", {}, "rate-sim");
 record(
   "GW-11",
   limited.length > 0 && limited.every((r) => r.retryAfter),
@@ -526,9 +518,7 @@ await section(() => withPage(async (page) => {
     [evid("PK-04", "revoke.json", { challenge, revoke, keysAfter })],
   );
 
-  if (KEY) {
-    await mcp(KEY, "tools/call", { name: "clawql_settings_update", arguments: { set: { approvalTimeoutMinutes: 20 } } }, "chatgpt-sim");
-  }
+  await mcp(KEY, "tools/call", { name: "clawql_settings_update", arguments: { set: { approvalTimeoutMinutes: 20 } } }, "chatgpt-sim");
   const review = await page.evaluate(async () => (await fetch("/api/managed/review")).json());
   const pending = (review.items || []).find((i) => i.kind === "change");
   let approve = { status: 0, body: {} };
@@ -609,9 +599,7 @@ if (!unsealKey) {
   let sealedCall = { status: 0, text: "" };
   try {
     await new Promise((r) => setTimeout(r, 16000));
-    if (KEY) {
-      sealedCall = await mcp(KEY, "tools/call", { name: "execute", arguments: { provider: "github", operationId: "repos/list-for-authenticated-user", args: {} } });
-    }
+    sealedCall = await mcp(KEY, "tools/call", { name: "execute", arguments: { provider: "github", operationId: "repos/list-for-authenticated-user", args: {} } });
   } finally {
     await vault("/v1/sys/unseal", { method: "PUT", body: JSON.stringify({ key: unsealKey }) });
   }

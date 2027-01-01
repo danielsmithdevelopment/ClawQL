@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { repoRoot, runtimeDir, evidenceDir, chromeExecutable } from "./paths.mjs";
-import { evid, notChecked, passIf, passIfTools, record, section, staleToken } from "./matrix-lib.mjs";
+import { evid, issuedKeySecret, notChecked, passIf, passIfTools, record, section, staleToken } from "./matrix-lib.mjs";
 import { createRequire } from "node:module";
 import { createHmac, randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
@@ -249,10 +249,10 @@ record("PK-08", reuse.status >= 400, `reuse ${reuse.status} ${JSON.stringify(reu
 const login = await fetch(`${BASE}/api/auth/login`, { method: "POST", headers: { origin: BASE, "content-type": "application/json" }, body: JSON.stringify({ email: "ana@org-a.example", password: "throwaway-ana" }) });
 const cookies = typeof login.headers.getSetCookie === "function" ? login.headers.getSetCookie() : [];
 const cookie = cookies.map((c) => c.split(";")[0]).join("; ");
-const issued = await fetch(`${BASE}/api/managed/keys`, { method: "POST", headers: { cookie, origin: BASE, "content-type": "application/json" }, body: JSON.stringify({ name: "review6", scope: ["clawql_settings_update", "search"] }) });
+const issued = await fetch(`${BASE}/api/managed/keys`, { method: "POST", headers: { cookie, origin: BASE, "content-type": "application/json" }, body: JSON.stringify({ name: "review6", scope: ["execute", "search"] }) });
 const issuedJson = await issued.json();
-const KEY = issuedJson.secret;
-if (KEY) {
+const KEY = issuedKeySecret("review6", issued.status, issuedJson);
+{
   const headers = { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${KEY}`, "mcp-protocol-version": "2024-11-05" };
   const init = await fetch("http://127.0.0.1:18080/mcp", { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "chatgpt-sim", version: "0" } } }) });
   const sid = init.headers.get("mcp-session-id");

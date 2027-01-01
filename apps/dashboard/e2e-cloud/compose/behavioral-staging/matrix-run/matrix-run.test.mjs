@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { report } from "./diff-baseline.mjs";
 import { maskText } from "./mask-results.mjs";
-import { rowsInSource } from "./matrix-lib.mjs";
+import { issuedKeySecret, rowsInSource } from "./matrix-lib.mjs";
 import { SCRIPTS, unreachedRows } from "./run-scripts.mjs";
 
 const here = import.meta.dirname;
@@ -137,6 +137,23 @@ test("a reason with pipes and backslashes stays in one table cell", () => {
     problems: [],
   });
   assert.ok(markdown.includes(String.raw`| A-1 | pass | fail | a\|b\\\|c |`), markdown);
+});
+
+test("a script that needs an API key stops when it cannot get one", () => {
+  assert.equal(issuedKeySecret("k", 200, { key: { id: "cqk_1" }, secret: "cqk_1_s" }), "cqk_1_s");
+  assert.throws(
+    () => issuedKeySecret("k", 400, { error: "permission refused" }),
+    /could not issue the API key "k": 400 permission refused/,
+  );
+  // `key` describes the key. Sent as a bearer token it becomes "[object Object]".
+  assert.throws(() => issuedKeySecret("k", 200, { key: { id: "cqk_1" } }), /has no secret/);
+
+  for (const name of SCRIPTS) {
+    const source = readFileSync(join(here, name), "utf8");
+    const issues = [...source.matchAll(/body: JSON\.stringify\(\{\s*name: [^}]*?scope: \[/g)].length;
+    if (!issues || name === "run-matrix.mjs") continue;
+    assert.match(source, /issuedKeySecret\(/, `${name} issues a key without checking it got one`);
+  }
 });
 
 test("token shapes are masked", () => {

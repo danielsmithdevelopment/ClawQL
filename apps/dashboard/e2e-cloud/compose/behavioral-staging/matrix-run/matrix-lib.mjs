@@ -125,6 +125,20 @@ export function passIfTools(id, tools, condition, notes, evidence_paths) {
   else passIf(id, condition, notes, evidence_paths);
 }
 
+/**
+ * The secret from a key-issue response, which is shown only once. A script that
+ * needs a key stops here without one, so its rows cannot be scored on calls it
+ * never made. `body.key` describes the key and is not the secret.
+ */
+export function issuedKeySecret(name, status, body) {
+  const secret = body?.secret;
+  if (status !== 200 || typeof secret !== "string" || !secret) {
+    const reason = body?.error ?? "the response has no secret";
+    throw new Error(`could not issue the API key "${name}": ${status} ${reason}`);
+  }
+  return secret;
+}
+
 /** Row ids that a piece of script source can score, read from its record calls. */
 export function rowsInSource(source) {
   const calls =

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { repoRoot, runtimeDir, evidenceDir, chromeExecutable } from "./paths.mjs";
-import { activateSubscription, evid, notChecked, passIf, passIfTools, record, section, tool } from "./matrix-lib.mjs";
+import { activateSubscription, evid, issuedKeySecret, notChecked, passIf, passIfTools, record, section, tool } from "./matrix-lib.mjs";
 import { createRequire } from "node:module";
 import { createHmac } from "node:crypto";
 import { mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync } from "node:fs";
@@ -60,13 +60,16 @@ const ana = await loginCookies("ana@org-a.example", "throwaway-ana");
 const del = await api("/account/delete", ana, { method: "POST", body: "{}" });
 record("DEL-10", del.status === 409 && /transfer/i.test(del.text), `account delete ${del.status} ${del.text.slice(0, 200)}`, [evid("DEL-10", "delete.json", { status: del.status, body: del.json ?? del.text })]);
 
+const issued = await api("/api/managed/keys", ana, { method: "POST", body: JSON.stringify({ name: "remainder4", scope: ["execute", "search", "inference", "models"] }) });
+const KEY = issuedKeySecret("remainder4", issued.status, issued.json);
+
 // INF-06: three new calls, usage delta equals price-list cost, Home uses the same usage numbers.
 const beforeUsage = await api("/api/managed/usage", ana);
 const beforeSpent = beforeUsage.json?.usage?.monthSpent ?? 0;
 const callCosts = [];
 for (const prompt of ["inf06-a", "inf06-b", "inf06-c"]) {
   const res = await fetch(`${BASE}/v1/chat/completions`, {
-    method: "POST", headers: { "content-type": "application/json" },
+    method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${KEY}` },
     body: JSON.stringify({ model: "gpt-4o-mini", messages: [{ role: "user", content: prompt }] }),
   });
   const body = await res.json();
@@ -220,16 +223,12 @@ receiverB.close();
 });
 
 // rate limit recovery
-const issued = await api("/api/managed/keys", ana, { method: "POST", body: JSON.stringify({ name: "rate4", scope: ["search"] }) });
-const KEY = issued.json?.secret;
 const hits = [];
-if (KEY) {
-  for (let i = 0; i < 45; i++) hits.push(await mcp(KEY, "tools/list", {}));
-}
+for (let i = 0; i < 45; i++) hits.push(await mcp(KEY, "tools/list", {}));
 const limited = hits.filter((h) => h.status === 429);
 const waitSec = Number(limited[0]?.retryAfter || 60);
 await new Promise((r) => setTimeout(r, (waitSec + 1) * 1000));
-const after = KEY ? await mcp(KEY, "tools/list", {}) : { status: 0 };
+const after = await mcp(KEY, "tools/list", {});
 record("GW-11", limited.length > 0 && Boolean(limited[0]?.retryAfter) && after.status === 200, `429=${limited.length} retry=${limited[0]?.retryAfter} after wait ${after.status}`, [evid("GW-11", "rate.json", { limited: limited.length, retry: limited[0]?.retryAfter, after: after.status })]);
 
 await section(async () => {
@@ -300,9 +299,7 @@ const keysAfter = await page.evaluate(async () => (await fetch("/api/managed/sec
 record("PK-04", ids.length >= 3 && revoke.status === 200 && !(keysAfter.keys || []).some((k) => k.id === target), `keys ${ids.length} challenge ${challenge.status} revoke ${revoke.status} ${JSON.stringify(revoke.body).slice(0, 120)} errors=${enrollErrors.filter(Boolean).join("|")}`, [evid("PK-04", "revoke.json", { challenge, revoke, keysAfter })]);
 record("PK-08", reuse.status >= 400, `reuse ${reuse.status} ${JSON.stringify(reuse.body).slice(0, 140)}`, [evid("PK-08", "reuse.json", { revoke, reuse })]);
 
-if (KEY) {
-  await mcp(KEY, "tools/call", { name: "clawql_settings_update", arguments: { set: { evidenceDetail: "summary" } } });
-}
+await mcp(KEY, "tools/call", { name: "clawql_settings_update", arguments: { set: { evidenceDetail: "summary" } } });
 const review = await page.evaluate(async () => (await fetch("/api/managed/review")).json());
 const pending = (review.items || []).find((i) => i.kind === "change");
 let approve = { status: 0, body: {} };

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { repoRoot, runtimeDir, evidenceDir, dashboardPackageJson, chromeExecutable } from "../paths.mjs";
-import { listenerPid } from "../matrix-lib.mjs";
+import { issuedKeySecret, listenerPid } from "../matrix-lib.mjs";
 /**
  * Live witness for GW-10 / INF-12 / SEC-11. Does not print API keys.
  */
@@ -161,7 +161,7 @@ async function main() {
     method: "POST",
     body: JSON.stringify({ name: "policy-ifc-witness", scope: ["execute", "search", "memory", "inference"] }),
   });
-  const key = issued.json?.secret || issued.json?.key;
+  const key = issuedKeySecret("policy-ifc-witness", issued.status, issued.json);
   evid("GW", "GW-10", "key-issue.json", {
     login: loginOk,
     issueStatus: issued.status,
@@ -169,13 +169,6 @@ async function main() {
     responseKeys: Object.keys(issued.json || {}),
     prefix: typeof key === "string" ? key.slice(0, 4) : null,
   });
-
-  if (!key) {
-    const report = { error: "could not issue org A key", issueStatus: issued.status };
-    writeFileSync(`${evidenceDir + '/witness-reports'}/policy-ifc/report.json`, JSON.stringify(report, null, 2));
-    console.log(JSON.stringify(report));
-    return;
-  }
 
   const sessA = await mcpSession(key, "gw10-clean");
   const tools = await sessA.list();
