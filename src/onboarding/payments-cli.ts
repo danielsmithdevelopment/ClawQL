@@ -1111,6 +1111,7 @@ function orgCliOpts(options: PaymentsCliOptions) {
     memberEmails: options.memberEmails,
     month: options.month,
     overageUnits: options.overageUnits,
+    idempotencyKey: options.idempotencyKey,
   };
 }
 

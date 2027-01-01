@@ -74,6 +74,8 @@ export type CreditHold = {
   readonly correlationId?: string;
   readonly resource?: string;
   readonly note?: string;
+  /** What was asked for, when the hold may be smaller than that. See {@link holdUpToCredits}. */
+  readonly requestedCents?: number;
 };
 
 export type CreditLedgerEntry = {
@@ -782,6 +784,13 @@ export async function getCreditAccount(
   return Effect.runPromise(getCreditAccountEffect(tenantId, env));
 }
 
+/** Two equal requests without a key cannot be told apart from one request that was sent twice. */
+export function requireIdempotencyKey(key: string | undefined): string {
+  const trimmed = key?.trim();
+  if (!trimmed) throw new Error("idempotencyKey is required, so that a repeat counts once");
+  return trimmed;
+}
+
 function newId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -989,7 +998,8 @@ async function holdCreditsImpl(
     resource?: string;
     note?: string;
   },
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  upTo = false
 ): Promise<HoldResult> {
   return withTenantLedgerLock(input.tenantId, () =>
     mutateTenantLedger(env, input.tenantId, async (file, stored) => {
@@ -1000,8 +1010,12 @@ async function holdCreditsImpl(
         throw new Error("amountCents must be > 0");
       }
 
+      const requestedCents = Math.round(input.amountCents);
       const existing = account.holds.find((h) => h.idempotencyKey === key);
       if (existing) {
+        if (existing.requestedCents !== undefined && existing.requestedCents !== requestedCents) {
+          throw new Error(`Hold ${existing.id} was made for a different amount`);
+        }
         const entry = await requireLedgerEntry(
           env,
           input.tenantId,
@@ -1018,15 +1032,15 @@ async function holdCreditsImpl(
       }
 
       const now = new Date();
-      const { grants, allocations } = applyWaterfallDeduct(
-        account.grants,
-        Math.round(input.amountCents),
-        now
-      );
+      const amountCents = upTo
+        ? Math.min(requestedCents, sumGrants(account.grants, now))
+        : requestedCents;
+      const { grants, allocations } = applyWaterfallDeduct(account.grants, amountCents, now);
       const hold: CreditHold = {
         id: newId("hold"),
         idempotencyKey: key,
-        amountCents: Math.round(input.amountCents),
+        amountCents,
+        ...(upTo ? { requestedCents } : {}),
         status: "held",
         allocations,
         createdAt: now.toISOString(),
@@ -1040,7 +1054,7 @@ async function holdCreditsImpl(
         ts: now.toISOString(),
         tenantId: account.tenantId,
         kind: "hold",
-        deltaCents: -hold.amountCents,
+        deltaCents: 0 - hold.amountCents,
         balanceAfterCents: sumGrants(grants, now),
         correlationId: input.correlationId,
         note: input.note ?? input.resource,
@@ -1096,6 +1110,17 @@ export async function holdCredits(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<HoldResult> {
   return Effect.runPromise(holdCreditsEffect(input, env));
+}
+
+/**
+ * Holds as much of the amount as the account has, which can be nothing. The first call with a key
+ * decides the amount, and every repeat gets that same hold.
+ */
+export async function holdUpToCredits(
+  input: Parameters<typeof holdCredits>[0],
+  env: NodeJS.ProcessEnv = process.env
+): Promise<HoldResult> {
+  return holdCreditsImpl(input, env, true);
 }
 
 export type CaptureResult = {
@@ -1526,13 +1551,14 @@ function transferMatchesRequest(
   request: {
     fromTenantId: string;
     toTenantId: string;
-    amountCents: number;
+    amountCents: number | "all";
     key?: string;
   }
 ): boolean {
   if (record.fromTenantId !== request.fromTenantId) return false;
   if (record.toTenantId !== request.toTenantId) return false;
-  if (record.amountCents !== request.amountCents) return false;
+  // "all" is whatever the first call found.
+  if (request.amountCents !== "all" && record.amountCents !== request.amountCents) return false;
   const savedKey = record.idempotencyKey?.trim() || record.fromEntry.idempotencyKey?.trim() || "";
   const requestKey = request.key?.trim() || "";
   return savedKey === requestKey;
@@ -1715,7 +1741,7 @@ async function transferCreditsImpl(
   input: {
     fromTenantId: string;
     toTenantId: string;
-    amountCents: number;
+    amountCents: number | "all";
     idempotencyKey?: string;
     correlationId?: string;
     note?: string;
@@ -1730,15 +1756,16 @@ async function transferCreditsImpl(
   if (fromTenantId === toTenantId) {
     throw new Error("Cannot transfer credits to the same tenant");
   }
-  const amountCents = Math.round(input.amountCents);
-  if (!Number.isFinite(amountCents) || amountCents <= 0) {
+  const requested: number | "all" =
+    input.amountCents === "all" ? "all" : Math.round(input.amountCents);
+  if (requested !== "all" && (!Number.isFinite(requested) || requested <= 0)) {
     throw new Error("amountCents must be > 0");
   }
 
   const first = fromTenantId < toTenantId ? fromTenantId : toTenantId;
   const second = fromTenantId < toTenantId ? toTenantId : fromTenantId;
   const key = input.idempotencyKey?.trim();
-  const request = { fromTenantId, toTenantId, amountCents, key };
+  const request = { fromTenantId, toTenantId, amountCents: requested, key };
 
   return withTenantLedgerLock(first, () =>
     withTenantLedgerLock(second, () =>
@@ -1778,6 +1805,7 @@ async function transferCreditsImpl(
             const from = await loadTenantBalance(env, fromTenantId);
             const to = await loadTenantBalance(env, toTenantId);
             const now = new Date();
+            const amountCents = requested === "all" ? sumGrants(from.grants, now) : requested;
             const { grants: fromGrants } = applyWaterfallDeduct(from.grants, amountCents, now);
             const toGrants: CreditGrant[] = [
               ...to.grants,
@@ -1821,7 +1849,8 @@ async function transferCreditsImpl(
               toTenantId,
               amountCents,
               ...(key ? { idempotencyKey: key } : {}),
-              state: "started",
+              // Nothing to move is also an answer, and a repeat must get the same one.
+              state: amountCents === 0 ? "done" : "started",
               fromEntry,
               toEntry,
               fromGrants,
@@ -1855,6 +1884,31 @@ async function transferCreditsImpl(
       })()
     )
   );
+}
+
+/**
+ * Moves the whole balance, which can be nothing. The first call with a key decides the amount, and
+ * every repeat gets that same answer, also when credits have arrived since.
+ */
+export async function transferAllCredits(
+  input: Omit<Parameters<typeof transferCredits>[0], "amountCents"> & { idempotencyKey: string },
+  env: NodeJS.ProcessEnv = process.env
+): Promise<CreditTransferResult> {
+  requireIdempotencyKey(input.idempotencyKey);
+  return transferCreditsImpl({ ...input, amountCents: "all" }, env);
+}
+
+/** True when a transfer with this key was already saved. */
+export async function hasKeyedTransfer(
+  input: { fromTenantId: string; toTenantId: string; idempotencyKey: string },
+  env: NodeJS.ProcessEnv = process.env
+): Promise<boolean> {
+  const id = keyedTransferId(
+    input.fromTenantId.trim(),
+    input.toTenantId.trim(),
+    input.idempotencyKey.trim()
+  );
+  return (await readSavedTransfer(env, id)) !== null;
 }
 
 async function listTransferRecordPaths(env: NodeJS.ProcessEnv): Promise<string[]> {

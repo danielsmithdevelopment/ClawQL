@@ -64,6 +64,8 @@ export class CreditsService extends Context.Service<
     readonly debit: (input: {
       tenantId: string;
       amountCents: number;
+      /** The same key again counts once. */
+      idempotencyKey: string;
       resource?: string;
       correlationId?: string;
       note?: string;
@@ -149,6 +151,7 @@ export function creditsLiveLayer(
       const debit = (input: {
         tenantId: string;
         amountCents: number;
+        idempotencyKey: string;
         resource?: string;
         correlationId?: string;
         note?: string;
@@ -162,20 +165,19 @@ export function creditsLiveLayer(
           if (!Number.isFinite(input.amountCents) || input.amountCents <= 0) {
             return yield* Effect.fail(new CreditsError({ reason: "amountCents must be > 0" }));
           }
-          const entry = yield* ledger
-            .appendEntry({
-              tenantId: input.tenantId,
-              kind: "debit",
-              deltaCents: -Math.round(input.amountCents),
-              correlationId: input.correlationId,
-              note: input.note ?? input.resource,
-            })
+          const amountCents = Math.round(input.amountCents);
+          const { entry } = yield* ledger
+            .hold({ ...input, amountCents })
             .pipe(Effect.mapError(toCreditsError));
+          const captured = yield* ledger
+            .capture({ tenantId: input.tenantId, idempotencyKey: input.idempotencyKey })
+            .pipe(Effect.mapError(toCreditsError));
+          if (captured.alreadyCaptured) return entry;
           yield* audit
             .appendEntry(
               buildCreditDebitedEntry({
                 tenantId: input.tenantId,
-                amountUsd: Math.round(input.amountCents) / 100,
+                amountUsd: amountCents / 100,
                 balanceUsd: entry.balanceAfterCents / 100,
                 resource: input.resource,
                 correlationId: input.correlationId,
