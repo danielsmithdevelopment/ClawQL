@@ -7,16 +7,15 @@
  * cbor/qrcode/raptorq/S3.
  */
 
-function wormEnabledFromEnvSync(env: NodeJS.ProcessEnv): boolean {
-  const raw = env.CLAWQL_WORM_ENABLED?.trim().toLowerCase();
-  if (!raw) return true;
-  if (raw === "0" || raw === "false" || raw === "off" || raw === "no") return false;
-  return true;
-}
-
 import { createRequire } from "node:module";
-import { createConsoleAuditEncryptedEntriesChecker, readableErrorText } from "clawql-core";
+import {
+  createConsoleAuditEncryptedEntriesChecker,
+  getMcpRequestContext,
+  readableErrorText,
+} from "clawql-core";
 import { Effect } from "effect";
+
+import { processWormEnabledFromEnv } from "./worm-enabled.js";
 
 const requireFromHere = createRequire(import.meta.url);
 
@@ -53,7 +52,7 @@ export function ensureProcessWormHostBootedEffect(
       yield* applyRegulatedProfileEnvEffect(env);
     }
 
-    if (!wormEnabledFromEnvSync(env)) {
+    if (!processWormEnabledFromEnv(env)) {
       process.stderr.write(
         "[clawql] WARNING: process WORM disabled (CLAWQL_WORM_ENABLED=0). " +
           "Hash-chained audit trail is off for this process.\n"
@@ -79,6 +78,10 @@ export function ensureProcessWormHostBootedEffect(
       return;
     }
     const audit = yield* Effect.promise(() => loadAudit());
+    audit.setProcessWormCallerResolver?.(() => {
+      const ctx = getMcpRequestContext();
+      return ctx ? { orgId: ctx.orgId ?? ctx.tenantId, actor: ctx.sub } : undefined;
+    });
     const svc = yield* audit
       .bootProcessWormFromEnvEffect(env, {
         orgCrypto: {

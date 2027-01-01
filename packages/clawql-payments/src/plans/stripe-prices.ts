@@ -88,6 +88,14 @@ export function stripePricePlan(
   return plan;
 }
 
+/** The plan's name as customers see it. Unknown and nameless plans show their id. */
+export function planDisplayName(planId: string, env: NodeJS.ProcessEnv = process.env): string {
+  const id = planId.trim();
+  const catalog = loadStripePrices(env);
+  const named = catalog.plans.find((plan) => plan.id === id)?.name?.trim();
+  return named || id.charAt(0).toUpperCase() + id.slice(1);
+}
+
 export function planIdFromStripePriceId(
   priceId: string,
   env: NodeJS.ProcessEnv = process.env

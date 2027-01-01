@@ -14,6 +14,7 @@ import {
   withReviewBadge,
   type ManagedNavItem,
 } from "@/lib/managed/nav";
+import { BrandWordmark } from "@/components/BrandWordmark";
 import { cn } from "@/lib/utils";
 
 export const MANAGED_REVIEW_CHANGED = "clawql-managed-review-changed";
@@ -59,7 +60,7 @@ function NavLink({
       )}
     >
       <span className="flex items-center gap-2">
-        {active ? <span className="size-1.5 rounded-full bg-orange-400" aria-hidden /> : null}
+        {active ? <span className="size-1.5 rounded-full bg-copper-400" aria-hidden /> : null}
         {item.label}
       </span>
       {item.badge != null && item.badge > 0 ? (
@@ -142,14 +143,7 @@ export function ManagedSidebar({ onNavigate }: { readonly onNavigate?: () => voi
           className="flex min-h-11 items-center gap-2"
           aria-label="Ontologiql Cloud home"
         >
-          <img
-            src="/brand/clawql-wordmark-dark.png"
-            srcSet="/brand/clawql-wordmark-dark.png 1x, /brand/clawql-wordmark-dark@2x.png 2x"
-            alt=""
-            width={117}
-            height={40}
-            className="h-7 w-auto"
-          />
+          <BrandWordmark tone="dark" alt="" className="h-7 w-auto" />
           <span className="text-sm font-normal text-slate-300">Cloud</span>
         </Link>
         <div

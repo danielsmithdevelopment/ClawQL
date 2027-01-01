@@ -91,6 +91,66 @@ describe("attachProvisioningRoutes", () => {
     });
   });
 
+  it("BILL-19: nobody creates an org without paying, or picks the internal plan", async () => {
+    env.CLAWQL_SELF_SERVE_CHECKOUT = "1";
+    await withApp(env, async (base) => {
+      const post = (path: string, body: unknown, token?: string) =>
+        fetch(`${base}/payments${path}`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            ...(token ? { authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify(body),
+        });
+      const org = {
+        orgName: "Free Co",
+        orgId: "freeco",
+        ownerEmail: "owner@free.co",
+        planId: "internal",
+        createdVia: "self_serve",
+        billingMode: "stripe_checkout",
+      };
+      const session = {
+        id: "cs_forged",
+        customer: "cus_forged",
+        subscription: "sub_forged",
+        mode: "subscription",
+        payment_status: "paid",
+        metadata: {
+          clawql_provision_org: "1",
+          clawql_org_name: "Free Co",
+          clawql_org_id: "freeco",
+          clawql_plan: "internal",
+        },
+        customer_email: "owner@free.co",
+      };
+      const receipt = { platform: "apple", productId: "any", receipt: "any", orgId: "freeco" };
+      for (const token of [undefined, "not-the-token"]) {
+        for (const [path, body] of [
+          ["/provision-org", org],
+          ["/provision-org-from-checkout", { session }],
+          ["/store/verify", receipt],
+        ] as const) {
+          const res = await post(path, body, token);
+          expect([401, 403], `${path} with ${token}`).toContain(res.status);
+        }
+      }
+      for (const plan of ["internal", "free", "", undefined]) {
+        const res = await post("/checkout/session", {
+          plan,
+          orgName: "Free Co",
+          ownerEmail: "owner@free.co",
+          successUrl: "https://app.test/ok",
+          cancelUrl: "https://app.test/no",
+        });
+        expect(res.status, `plan ${plan}`).toBe(400);
+        expect((await res.json()).error).toMatch(/plan must be/);
+      }
+      expect(await getOrg("freeco", process.env)).toBeUndefined();
+    });
+  });
+
   it("provisions org via HTTP", async () => {
     await withApp(env, async (base) => {
       const res = await fetch(`${base}/payments/provision-org`, {

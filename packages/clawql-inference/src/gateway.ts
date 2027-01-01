@@ -10,6 +10,7 @@ import type { FallbackAttempt } from "./fallback/types.js";
 import { parseModelId } from "./providers/parse-model-id.js";
 import { createProviderRegistry, getProviderAdapter } from "./providers/registry.js";
 import type { InferenceProviderPlugin, ProviderRegistry } from "./providers/types.js";
+import { withProviderTimeout } from "./providers/timeout.js";
 import { composeDefaultProviderPlugins } from "./plugin/compose.js";
 import { withInferenceStore } from "./observability/observed-gateway.js";
 import { withInferenceTracing } from "./observability/traced-gateway.js";
@@ -47,6 +48,8 @@ export interface InferenceRequest {
   orgId?: string;
   userId?: string;
   virtualKeyId?: string;
+  /** Id of the org API key that made the call, when it was not a virtual key. */
+  apiKeyId?: string;
   /** Layer 5 — read vs write cache safety (`auto` infers from message text). */
   cacheIntent?: CacheIntent;
   /** Never read from or write to semantic cache when true (private/local-only content). */
@@ -146,10 +149,13 @@ export class ConfiguredInferenceGateway implements InferenceGateway {
       throw new Error(`No provider adapter registered for "${provider}"`);
     }
 
-    const response = await adapter.complete(model, request.messages, {
-      promptCacheEnabled: request.promptCacheEnabled,
-      maxTokens: request.maxTokens,
-    });
+    const response = await withProviderTimeout(this.env, (signal) =>
+      adapter.complete(model, request.messages, {
+        promptCacheEnabled: request.promptCacheEnabled,
+        maxTokens: request.maxTokens,
+        signal,
+      })
+    );
     // X5: prefer provider-qualified id for downstream billing when response is bare.
     const responseModel = response.model?.trim();
     const qualified =

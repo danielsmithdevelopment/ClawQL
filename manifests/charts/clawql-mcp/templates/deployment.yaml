@@ -551,6 +551,10 @@ spec:
               value: {{ $vaultK8s.mount | default "kubernetes" | quote }}
             {{- end }}
             {{- if $managedOn }}
+            - name: CLAWQL_CONSOLE_SURFACE
+              value: "managed"
+            - name: CLAWQL_AGENT_CHAT_CONSOLE_URL
+              value: {{ trim ($dashManaged.consoleOrigin | default "") | quote }}
             - name: CLAWQL_MANAGED_MULTI_TENANT
               value: "1"
             - name: CLAWQL_HOME
@@ -600,6 +604,8 @@ spec:
             {{- end }}
             {{- include "clawql-mcp.connectionSecretsKeyEnv" . | nindent 12 }}
             {{- include "clawql-mcp.mcpOAuthSigningSecretEnv" . | nindent 12 }}
+            {{- include "clawql-mcp.managedOAuthClientEnv" . | nindent 12 }}
+            {{- include "clawql-mcp.managedWormRemoteEnv" . | nindent 12 }}
             - name: CLAWQL_HOSTED_BILLING
               value: "1"
             {{- $gwNatsUrl := trim ($dashManaged.natsUrl | default "") }}

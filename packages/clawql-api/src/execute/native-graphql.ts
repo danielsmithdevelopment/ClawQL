@@ -6,7 +6,11 @@ import { Effect } from "effect";
 import fetch from "node-fetch";
 import { isHostedGatewayMode } from "../config/hosted-gateway-mode.js";
 import { customSourceFetch } from "./rest-operation.js";
-import { mergedAuthHeadersEffect } from "../auth/auth-headers.js";
+import {
+  connectionCredentialRefusal,
+  mergedAuthHeadersEffect,
+  reportConnectionUpstreamStatus,
+} from "../auth/auth-headers.js";
 import { recordNativeGraphqlExecute } from "../spec/native-protocol-metrics.js";
 import { getGraphQLSource } from "../spec/native-protocol-registry.js";
 import type { Operation } from "../spec/operation-types.js";
@@ -27,6 +31,12 @@ async function executeNativeGraphQLImpl(
     const r = { ok: false as const, error: `Unknown GraphQL source: ${meta.sourceLabel}` };
     recordNativeGraphqlExecute(false, meta.sourceLabel);
     return r;
+  }
+
+  const refusal = connectionCredentialRefusal(meta.sourceLabel);
+  if (refusal) {
+    recordNativeGraphqlExecute(false, meta.sourceLabel);
+    return { ok: false, error: refusal };
   }
 
   const headers = {
@@ -70,6 +80,8 @@ async function executeNativeGraphQLImpl(
     },
     body: JSON.stringify(body),
   });
+
+  await reportConnectionUpstreamStatus(meta.sourceLabel, res.status);
 
   const json = (await res.json()) as {
     data?: unknown;

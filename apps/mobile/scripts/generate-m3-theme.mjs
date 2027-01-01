@@ -1,11 +1,11 @@
 /**
  * Regenerate M3 light scheme tokens for PhoneApprove.
  *
- * Visual reference: ClawQL Cloud console + brand (navy chrome, orange Q accent).
+ * Visual reference: Ontologiql console + brand (ink chrome, copper mark).
  *
- * - Primary / surfaces / secondary: MCU from console navy `#12182b`
+ * - Primary / surfaces / secondary: MCU from console ink `#131719`
  *   (`themeFromSourceColor` — Material Theme Builder algorithm)
- * - Accent (actions): tonal roles from brand orange `#FF5636`
+ * - Accent (actions): tonal roles from brand copper `#CC8955`
  *   → filled CTAs, not chrome / surfaces / icon defaults
  *
  *   node scripts/generate-m3-theme.mjs
@@ -16,9 +16,9 @@ const { argbFromHex, hexFromArgb, themeFromSourceColor, TonalPalette } =
   require("@material/material-color-utilities");
 
 /** Matches `apps/dashboard` managed `--primary` / sidebar. */
-const BLUE = "#12182b";
-/** ClawQL brand orange — action accent only. */
-const ORANGE = "#FF5636";
+const BLUE = "#131719";
+/** Brand copper — action accent only. */
+const ORANGE = "#CC8955";
 
 const theme = themeFromSourceColor(argbFromHex(BLUE));
 const light = theme.schemes.light;

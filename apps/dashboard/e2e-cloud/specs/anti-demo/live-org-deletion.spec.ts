@@ -48,6 +48,7 @@ test("an admin deletes the org with a passkey, sees what stays and which compute
   const { code } = (await issued.json()) as { code: string };
   const paired = await page.request.post("/api/runner/v1/pair", {
     data: { code, label: "Ana's laptop", platform: "darwin", runnerVersion: "8.0.0" },
+    headers: { origin: live.origin },
   });
   expect(paired.ok(), await paired.text()).toBe(true);
   const runner = (await paired.json()) as { runnerId: string; token: string };

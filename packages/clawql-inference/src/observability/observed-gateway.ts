@@ -60,7 +60,9 @@ function appendInferenceCallWorm(
     tier: request.routing?.tier,
     team: request.team,
     tenantId: request.tenantId,
-    virtualKeyId: request.virtualKeyId,
+    orgId: request.orgId,
+    actor: request.userId,
+    virtualKeyId: request.virtualKeyId ?? request.apiKeyId,
     messageCount: request.messages.length,
     cacheIntent: request.cacheIntent,
   }).pipe(
@@ -72,10 +74,14 @@ function appendInferenceCallWorm(
   return write.pipe(Effect.catch(() => Effect.void));
 }
 
-function appendInferenceResultWorm(
+export function appendInferenceResultWorm(
   input: {
-    request: InferenceRequest;
-    response?: InferenceResponse;
+    request: Pick<
+      InferenceRequest,
+      "orgId" | "userId" | "virtualKeyId" | "apiKeyId" | "correlationId" | "routing"
+    >;
+    response?: Pick<InferenceResponse, "model" | "usage" | "cacheHit"> &
+      Partial<Pick<InferenceResponse, "routing" | "correlationId">>;
     modelId: string;
     provider: string;
     ok: boolean;
@@ -89,7 +95,9 @@ function appendInferenceResultWorm(
     modelId: input.response?.model ?? input.modelId,
     provider: input.provider,
     tier: input.request.routing?.tier ?? input.response?.routing?.tier,
-    virtualKeyId: input.request.virtualKeyId,
+    orgId: input.request.orgId,
+    actor: input.request.userId,
+    virtualKeyId: input.request.virtualKeyId ?? input.request.apiKeyId,
     ok: input.ok,
     latencyMs: input.latencyMs,
     cacheHit: input.response?.cacheHit,

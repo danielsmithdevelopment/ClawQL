@@ -120,7 +120,7 @@ export function ProfilePage() {
         const res = await fetch("/session/enforce", {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ person: session.displayName || "Dana Reyes" }),
+          body: JSON.stringify({ person: session.displayName }),
         });
         if (cancelled) return;
         // Ended / revoked device sessions fail closed with 401.
@@ -287,7 +287,7 @@ export function ProfilePage() {
                 testId="profile-keys-loading"
                 className="mt-3"
               />
-            ) : keys.length === 0 ? (
+            ) : keysLoadError ? null : keys.length === 0 ? (
               <p className="mt-3 text-sm text-slate-600" data-testid="profile-keys-empty">
                 No passkeys yet. Add a key after a fresh sign-in.
               </p>
@@ -419,7 +419,7 @@ export function ProfilePage() {
                     const res = await fetch("/session/end-others", {
                       method: "POST",
                       headers: { "content-type": "application/json" },
-                      body: JSON.stringify({ person: session.displayName || "Dana Reyes" }),
+                      body: JSON.stringify({ person: session.displayName }),
                     });
                     if (!res.ok) return;
                     const body = (await res.json()) as {

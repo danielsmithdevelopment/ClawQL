@@ -242,6 +242,18 @@ function jsonRpcError(res: import("express").Response, message: string, code = -
 }
 
 /**
+ * MCP Streamable HTTP: a request for a session the server no longer has gets 404,
+ * which is what tells a client to initialize again (after a restart, for example).
+ */
+function sessionNotFoundError(res: import("express").Response, id: unknown = null): void {
+  res.status(404).json({
+    jsonrpc: "2.0",
+    error: { code: -32001, message: "Session not found. Start a new session with initialize." },
+    id: id ?? null,
+  });
+}
+
+/**
  * Same defaults as {@link createMcpExpressApp} from the MCP SDK, but with a higher
  * `express.json()` limit so `execute` can carry base64-encoded PDFs (SDK default is ~100kb).
  */
@@ -1185,10 +1197,13 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
           () => transport?.sessionId,
           billingClaims
         );
+      } else if (sessionId) {
+        sessionNotFoundError(res, (req.body as { id?: unknown } | undefined)?.id);
+        return;
       } else {
         jsonRpcError(
           res,
-          "Bad Request: missing/invalid mcp-session-id, or initialize request required. For MCP 2026-07-28 send mcp-protocol-version: 2026-07-28."
+          "Bad Request: missing mcp-session-id, or initialize request required. For MCP 2026-07-28 send mcp-protocol-version: 2026-07-28."
         );
         return;
       }
@@ -1349,7 +1364,7 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
       return;
     }
     if (!transport) {
-      jsonRpcError(res, "Bad Request: invalid mcp-session-id.");
+      sessionNotFoundError(res);
       return;
     }
     if (
@@ -1403,7 +1418,7 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
     }
     const transport = transports.get(sessionId);
     if (!transport) {
-      jsonRpcError(res, "Bad Request: invalid mcp-session-id.");
+      sessionNotFoundError(res);
       return;
     }
     if (!sessionOwners.allows(sessionId, deleteClaims)) {

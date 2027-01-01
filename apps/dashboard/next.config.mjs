@@ -5,7 +5,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 /**
  * Browser security headers for the managed dashboard.
- * Opt-out: CLAWQL_SECURITY_HEADERS=0. HSTS only when CLAWQL_HSTS=1 (TLS terminators).
+ * Opt-out: CLAWQL_SECURITY_HEADERS=0. HSTS is set per request in src/middleware.ts.
  * CSP is app-shaped (Next needs self + inline for styles); MCP HTTP uses a stricter default-src none.
  * @see docs/security/http-security-headers.md
  */
@@ -13,10 +13,6 @@ function securityHeadersEnabled() {
   const v = process.env.CLAWQL_SECURITY_HEADERS?.trim().toLowerCase();
   if (v === "0" || v === "false" || v === "off") return false;
   return true;
-}
-
-function hstsEnabled() {
-  return process.env.CLAWQL_HSTS?.trim() === "1";
 }
 
 /** Dashboard CSP — tighter than open, looser than MCP JSON APIs. */
@@ -37,6 +33,7 @@ const DASHBOARD_CSP = [
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
+  poweredByHeader: false,
   /** Allow local agents/browsers that hit 127.0.0.1 while Next advertises localhost. */
   allowedDevOrigins: ["127.0.0.1", "localhost"],
   /** Electron desktop bundles `.next/standalone` (see `apps/desktop/`). */
@@ -77,12 +74,6 @@ const nextConfig = {
       },
       { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
     ];
-    if (hstsEnabled()) {
-      headers.push({
-        key: "Strict-Transport-Security",
-        value: "max-age=63072000; includeSubDomains; preload",
-      });
-    }
     return [{ source: "/:path*", headers }];
   },
 };

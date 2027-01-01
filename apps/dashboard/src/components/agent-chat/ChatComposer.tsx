@@ -17,7 +17,7 @@ export function ChatComposer({
   onSend: () => void
 }) {
   return (
-    <div className="shrink-0 border-t border-white/10 bg-zinc-950 p-3 sm:p-4">
+    <div className="shrink-0 border-t border-white/10 bg-claw-bg p-3 sm:p-4">
       <div className="mx-auto flex max-w-4xl flex-col gap-2">
         <div className="flex gap-2 rounded-xl border border-white/10 bg-zinc-900/80 p-2 shadow-inner">
           <Input
@@ -36,7 +36,7 @@ export function ChatComposer({
           <Button
             type="button"
             size="icon"
-            className="shrink-0 bg-orange-500 text-zinc-950 hover:bg-orange-400"
+            className="shrink-0 bg-copper-500 text-zinc-950 hover:bg-copper-400"
             disabled={sending || !input.trim()}
             onClick={onSend}
             aria-label="Send"

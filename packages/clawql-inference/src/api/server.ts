@@ -12,7 +12,11 @@ import type { ProviderRegistry } from "../providers/types.js";
 import { createVirtualKeyAuthMiddleware } from "./auth.js";
 import { createInferenceCorsMiddleware } from "./cors.js";
 import { loadInferenceTlsMaterial, resolveInferenceTlsConfig } from "./tls.js";
-import { createOpenAiCompatRouter } from "./openai-compat.js";
+import {
+  createInferenceBodyErrorHandler,
+  createOpenAiCompatRouter,
+  INFERENCE_BODY_LIMIT,
+} from "./openai-compat.js";
 import { createDecisionRouter } from "../decision/router.js";
 import { createMemoryRouter } from "../memory/router.js";
 import { createEventsRouter } from "../events/router.js";
@@ -49,7 +53,7 @@ export function createInferenceHttpApp(options: CreateInferenceHttpAppOptions = 
       express.raw({ type: "*/*", limit: "256kb" })(req, res, next);
       return;
     }
-    express.json({ limit: "2mb" })(req, res, next);
+    express.json({ limit: INFERENCE_BODY_LIMIT })(req, res, next);
   });
   app.get("/healthz", (_req, res) => {
     res.json({ status: "ok", service: "clawql-inference" });
@@ -85,6 +89,7 @@ export function createInferenceHttpApp(options: CreateInferenceHttpAppOptions = 
   app.use(createDecisionRouter({ env }));
   app.use(createMemoryRouter({ env }));
   app.use(createEventsRouter({ env }));
+  app.use(createInferenceBodyErrorHandler(env));
   return app;
 }
 

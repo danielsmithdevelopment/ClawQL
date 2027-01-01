@@ -14,7 +14,7 @@ function AgentStatusBadge({ status }: { status: 'running' | 'queued' | 'done' })
     <span
       className={cn(
         'inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[10px] uppercase',
-        status === 'running' && 'bg-orange-500/15 text-orange-400',
+        status === 'running' && 'bg-copper-500/15 text-copper-400',
         status === 'queued' && 'bg-zinc-800 text-zinc-500',
         status === 'done' && 'bg-zinc-800 text-zinc-400',
       )}
@@ -22,8 +22,8 @@ function AgentStatusBadge({ status }: { status: 'running' | 'queued' | 'done' })
       {status === 'running' ? (
         <>
           <span className="relative flex size-2">
-            <span className="absolute inline-flex size-full animate-ping rounded-full bg-orange-400 opacity-60" />
-            <span className="relative inline-flex size-2 rounded-full bg-orange-500" />
+            <span className="absolute inline-flex size-full animate-ping rounded-full bg-copper-400 opacity-60" />
+            <span className="relative inline-flex size-2 rounded-full bg-copper-500" />
           </span>
           streaming
         </>
@@ -56,8 +56,8 @@ export function ChatMessageRow({ message }: { message: ChatMessage }) {
   return (
     <Message align="start" className="max-w-[min(100%,42rem)]">
       <MessageAvatar>
-        <Avatar className="size-8 border border-orange-500/30 bg-orange-500/15">
-          <AvatarFallback className="bg-transparent text-[10px] font-bold text-orange-400">C</AvatarFallback>
+        <Avatar className="size-8 border border-copper-500/30 bg-copper-500/15">
+          <AvatarFallback className="bg-transparent text-[10px] font-bold text-copper-400">C</AvatarFallback>
         </Avatar>
       </MessageAvatar>
       <MessageContent>

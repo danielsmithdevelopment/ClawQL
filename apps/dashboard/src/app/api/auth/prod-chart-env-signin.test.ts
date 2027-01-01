@@ -170,6 +170,8 @@ describe("production Helm chart rendered env -> startup + sign-in", { timeout: 6
         "--set",
         "dashboard.managed.mcpOAuthSigningSecretExistingSecret.name=prod-console-secrets",
         "--set",
+        "dashboard.managed.localInferencePairingSecretExistingSecret.name=prod-console-secrets",
+        "--set",
         "dashboard.managed.natsExistingSecret.name=prod-console-secrets",
         "--set",
         "wormPostgresUrlExistingSecret.name=prod-console-secrets",
@@ -187,6 +189,7 @@ describe("production Helm chart rendered env -> startup + sign-in", { timeout: 6
       rateLimitHmacSecret: "prod-rendered-hmac-secret-9f8e7d6c5b4a39281706f5e4d3c2b1a0",
       connectionSecretsKey: "c".repeat(64),
       mcpOAuthSigningSecret: "prod-rendered-signing-secret-1a2b3c4d5e6f708192a3b4c5d6e7f809",
+      localInferencePairingSecret: "prod-rendered-pairing-secret-9f8e7d6c5b4a",
       natsUser: "clawql-console",
       natsPass: "nats-prod-pass",
       wormPostgresUrl: "postgresql://worm:pw@pg.internal:5432/clawql",
@@ -206,11 +209,17 @@ describe("production Helm chart rendered env -> startup + sign-in", { timeout: 6
     }
 
     // Confirm the HMAC secret is dedicated: its own secretKeyRef, and no other secret it could fall back to.
-    expect(
-      secretRefs.some((r) => r.envName === "CLAWQL_RATE_LIMIT_HMAC_SECRET")
-    ).toBe(true);
+    expect(secretRefs.some((r) => r.envName === "CLAWQL_RATE_LIMIT_HMAC_SECRET")).toBe(true);
     expect(renderedEnv.CLAWQL_CONNECTION_SECRETS_KEY).toBe(secretFixtureByKey.connectionSecretsKey);
-    expect(renderedEnv.CLAWQL_MCP_OAUTH_SIGNING_SECRET).toBe(secretFixtureByKey.mcpOAuthSigningSecret);
+    expect(renderedEnv.CLAWQL_MCP_OAUTH_SIGNING_SECRET).toBe(
+      secretFixtureByKey.mcpOAuthSigningSecret
+    );
+    expect(renderedEnv.CLAWQL_LOCAL_INFERENCE_PAIRING_SECRET).toBe(
+      secretFixtureByKey.localInferencePairingSecret
+    );
+    expect(renderedEnv.CLAWQL_LOCAL_INFERENCE_PAIRING_SECRET).not.toBe(
+      renderedEnv.CLAWQL_MCP_OAUTH_SIGNING_SECRET
+    );
     expect(renderedEnv.CLAWQL_RATE_LIMIT_HMAC_SECRET).not.toBe(
       renderedEnv.CLAWQL_CONNECTION_SECRETS_KEY
     );
@@ -232,7 +241,10 @@ describe("production Helm chart rendered env -> startup + sign-in", { timeout: 6
     globalThis.fetch = vi.fn(async (url, init) => {
       const u = String(url);
       if (u === "https://prod-stub.supabase.test/auth/v1/token?grant_type=password") {
-        const body = JSON.parse(String(init?.body ?? "{}")) as { email?: string; password?: string };
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          email?: string;
+          password?: string;
+        };
         if (body.password === "ProdPassword123!") {
           return new Response(
             JSON.stringify({

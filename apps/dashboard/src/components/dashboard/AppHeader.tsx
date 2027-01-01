@@ -16,14 +16,14 @@ export function AppHeader({ className }: { className?: string }) {
   return (
     <header
       className={cn(
-        'flex h-14 shrink-0 items-center justify-between gap-4 border-b border-white/10 bg-zinc-950/90 px-4 backdrop-blur sm:px-6',
+        'flex h-14 shrink-0 items-center justify-between gap-4 border-b border-white/10 bg-claw-bg/90 px-4 backdrop-blur sm:px-6',
         className,
       )}
     >
       <div className="flex min-w-0 items-center gap-3">
         <Logo />
         {desktopMode ? (
-          <span className="hidden rounded-full border border-orange-500/30 bg-orange-500/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-orange-400 sm:inline">
+          <span className="hidden rounded-full border border-copper-500/30 bg-copper-500/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-copper-400 sm:inline">
             Desktop
           </span>
         ) : null}

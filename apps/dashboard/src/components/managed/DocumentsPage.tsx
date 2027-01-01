@@ -73,6 +73,7 @@ export function DocumentsPage() {
   const [visibility, setVisibility] = useState<"org" | "private">("org");
   const [localOnly, setLocalOnly] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [listFailed, setListFailed] = useState(false);
   const [rejectedFiles, setRejectedFiles] = useState<
     ReadonlyArray<{ readonly filename: string; readonly error: string }>
   >([]);
@@ -89,6 +90,8 @@ export function DocumentsPage() {
       const res = await managedFetch(`/api/managed/documents?${qs.toString()}`, {
         credentials: "same-origin",
         cache: "no-store",
+      }).catch(() => {
+        throw new Error("Could not load documents. The server did not answer.");
       });
       if (!res.ok) {
         throw new Error(`Could not load documents (${res.status}).`);
@@ -104,11 +107,13 @@ export function DocumentsPage() {
       .then((res) => {
         if (!cancelled) {
           setData(res);
+          setListFailed(false);
           setErrorMessage(null);
         }
       })
       .catch((err: unknown) => {
         if (!cancelled) {
+          setListFailed(true);
           setErrorMessage(err instanceof Error ? err.message : String(err));
         }
       })
@@ -157,6 +162,7 @@ export function DocumentsPage() {
     try {
       const next = await fetchDocuments({ q: appliedQuery, status: statusFilter, off: offset });
       setData(next);
+      setListFailed(false);
       setErrorMessage(null);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
@@ -483,16 +489,18 @@ export function DocumentsPage() {
             Search
           </Button>
           <span className="ml-auto text-xs text-slate-500" data-testid="documents-total-count">
-            {data.total === 0
-              ? "0 documents"
-              : `Showing ${startRow}–${endRow} of ${data.total.toLocaleString()}`}
+            {listFailed
+              ? "Not loaded"
+              : data.total === 0
+                ? "0 documents"
+                : `Showing ${startRow}–${endRow} of ${data.total.toLocaleString()}`}
           </span>
         </form>
 
         {/* Table / Empty state */}
         {loading ? (
           <PageLoadingState label="Loading documents…" testId="documents-loading" />
-        ) : data.documents.length === 0 ? (
+        ) : listFailed ? null : data.documents.length === 0 ? (
           <div
             className="rounded-xl border border-slate-200 bg-white p-8 text-center"
             data-testid="documents-empty-state"

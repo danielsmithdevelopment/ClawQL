@@ -4,7 +4,11 @@
  * root — so REST execute does not evaluate inbound OAuth / SIWE.
  */
 export {
+  connectionCredentialRefusal,
+  reportConnectionUpstreamStatus,
+  setConnectionCredentialHooks,
   setConnectionSecretsEnvLookup,
+  type ConnectionCredentialHooks,
   type ConnectionSecretsEnvLookup,
   isManagedMultiTenant,
   trimProviderCredentialEnv,

@@ -42,7 +42,7 @@ function stepTitle(step: ChatToolStep): string {
 
 function StepGlyph({ state }: { state: ChatToolStep['state'] }) {
   if (state === 'done') return <CircleCheckIcon className="text-emerald-500" />
-  if (state === 'active') return <Loader2Icon className="animate-spin text-orange-500" />
+  if (state === 'active') return <Loader2Icon className="animate-spin text-copper-500" />
   return <CircleDashedIcon />
 }
 
@@ -121,7 +121,7 @@ export function ToolStepsPanel({
       <div className="mb-2 flex items-center gap-2 text-[10px] font-semibold uppercase tracking-wide text-zinc-500">
         <BrainIcon className="size-3.5" aria-hidden />
         <span>Agent activity</span>
-        <span className={active ? 'ms-auto text-orange-400' : 'ms-auto text-zinc-600'}>
+        <span className={active ? 'ms-auto text-copper-400' : 'ms-auto text-zinc-600'}>
           {active ? 'running' : 'idle'}
         </span>
       </div>
