@@ -10,8 +10,10 @@
  * Allowing through without consume would re-use a single-use approval.
  */
 
+import { getMcpRequestContext } from "clawql-core";
 import { Effect } from "effect";
 import type { Operation } from "../spec/operation-types.js";
+import { decideAtrToolScope } from "./atr-tool-scope.js";
 import {
   accumulateSessionIfcReadSync,
   checkSessionIfcWriteSync,
@@ -375,8 +377,9 @@ export function classifyNativeTool(toolName: string): {
 }
 
 /**
- * Wrap a native MCP handler with the same gate as `wrapRegisteredMcpToolHandler`
- * (for registrars that cannot import the root wrap, e.g. ChatGPT extensions).
+ * Wrap a native MCP handler with the same key permission check and gate as
+ * `wrapRegisteredMcpToolHandler` (for registrars that cannot import the root
+ * wrap, e.g. ChatGPT extensions). A refused call is never parked or run.
  */
 export function governNativeHandler<TArgs extends unknown[], TResult>(
   toolName: string,
@@ -384,6 +387,13 @@ export function governNativeHandler<TArgs extends unknown[], TResult>(
   opts?: { readonly sessionId?: string; readonly env?: NodeJS.ProcessEnv }
 ): (...args: TArgs) => Promise<TResult> {
   return async (...args: TArgs): Promise<TResult> => {
+    const scope = decideAtrToolScope(toolName, getMcpRequestContext()?.atrScopeTokens);
+    if (!scope.allow) {
+      return {
+        content: [{ type: "text" as const, text: scope.reason }],
+        isError: true,
+      } as TResult;
+    }
     const decision = await gateNativeToolBeforeInvoke({
       toolName,
       args: args[0],

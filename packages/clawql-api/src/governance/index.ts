@@ -1,4 +1,9 @@
 export {
+  atrScopeFamilyForTool,
+  decideAtrToolScope,
+  type AtrToolScopeDecision,
+} from "./atr-tool-scope.js";
+export {
   EXECUTE_PATH_TOOL_NAMES,
   NATIVE_TOOL_GOVERNANCE_MODULE_ID,
   NATIVE_TOOL_POLICY,

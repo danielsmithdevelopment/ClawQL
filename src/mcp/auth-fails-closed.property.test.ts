@@ -22,6 +22,12 @@ const TOOLS = [
   "read_around",
   "cache",
   "resume",
+  "clawql_settings_update",
+  "clawql_settings_read",
+  "clawql_mentions_search",
+  "clawql_evidence",
+  "clawql_open_file",
+  "clawql_console",
 ] as const;
 
 const SCOPE_TOKENS = [
