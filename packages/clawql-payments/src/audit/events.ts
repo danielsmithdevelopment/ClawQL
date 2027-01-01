@@ -85,6 +85,8 @@ export type PaymentWormPayload = {
   provider: PaymentProvider;
   amount_usd?: number;
   amount_usdc?: number;
+  /** How much of a payout came back in total. Not in `amount_usd`, because reports add that up. */
+  amount_reversed_usd?: number;
   tenant_id: string;
   plan?: string;
   resource?: string;
@@ -666,6 +668,7 @@ export function buildPayoutFailedEntry(input: {
   tenantId: string;
   payoutId?: string;
   reason: string;
+  amountReversedUsd?: number;
   correlationId?: string;
 }): PaymentWormEntry {
   return buildPaymentWormEntry({
@@ -674,6 +677,7 @@ export function buildPayoutFailedEntry(input: {
     correlationId: input.correlationId,
     payload: {
       provider: "payouts",
+      amount_reversed_usd: input.amountReversedUsd,
       tenant_id: input.tenantId,
       resource: input.payoutId,
     },

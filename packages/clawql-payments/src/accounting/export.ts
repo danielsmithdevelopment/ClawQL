@@ -3,7 +3,8 @@ import { dirname } from "node:path";
 import { Context, Data, Effect, Layer } from "effect";
 import type { PaymentWormEntry } from "../audit/events.js";
 import { listPaymentAuditEntries, verifyPaymentAuditLog } from "../audit/worm.js";
-import { entryHasMonetaryAmount, resolveEntryAccounting } from "./classify.js";
+import { bookEntries } from "./book-payouts.js";
+import { entryHasMonetaryAmount } from "./classify.js";
 import { loadAccountingMap, resolveGlCode } from "./map.js";
 import type {
   AccountingExportFormat,
@@ -23,15 +24,15 @@ function parseBound(isoOrDate: string, endOfDay: boolean): number {
   return ms;
 }
 
-export function filterEntriesByPeriod(
-  entries: PaymentWormEntry[],
+function filterByPeriod(
+  rows: AccountingExportRow[],
   from: string,
   to: string
-): PaymentWormEntry[] {
+): AccountingExportRow[] {
   const fromMs = parseBound(from, false);
   const toMs = parseBound(to, true);
-  return entries.filter((e) => {
-    const ts = new Date(e.ts).getTime();
+  return rows.filter((row) => {
+    const ts = new Date(row.date).getTime();
     return Number.isFinite(ts) && ts >= fromMs && ts <= toMs;
   });
 }
@@ -41,9 +42,8 @@ export function buildAccountingExportRows(
   map: Awaited<ReturnType<typeof loadAccountingMap>> = {}
 ): AccountingExportRow[] {
   const rows: AccountingExportRow[] = [];
-  for (const entry of entries) {
+  for (const { entry, accounting } of bookEntries(entries)) {
     if (!entryHasMonetaryAmount(entry)) continue;
-    const accounting = resolveEntryAccounting(entry);
     const usd = entry.payload.amount_usd;
     const usdc = entry.payload.amount_usdc;
     const pushRow = (amount: number, currency: "USD" | "USDC") => {
@@ -183,12 +183,9 @@ async function buildAccountingExportImpl(
   }
 
   const map = await loadAccountingMap(env);
-  const entries = filterEntriesByPeriod(
-    await listPaymentAuditEntries(options.limit ?? 100_000, env),
-    options.from,
-    options.to
-  );
-  const rows = buildAccountingExportRows(entries, map);
+  // Rows first: the entries of one payout can be in different periods.
+  const entries = await listPaymentAuditEntries(options.limit ?? 100_000, env);
+  const rows = filterByPeriod(buildAccountingExportRows(entries, map), options.from, options.to);
   return {
     from: options.from,
     to: options.to,
