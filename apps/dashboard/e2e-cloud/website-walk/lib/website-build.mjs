@@ -64,6 +64,8 @@ async function exists(path) {
  */
 export async function applySignupBrowserFixes(scratch, www) {
   if (await exists(join(www, "src/lib/public-env.ts"))) return "already-present";
+  const auth = await readFile(join(www, "src/lib/supabase-auth.ts"), "utf8").catch(() => "");
+  if (auth.includes("public-env")) return "already-present";
   const run = spawnSync("git", ["apply", SIGNUP_FIXES], {
     cwd: scratch,
     encoding: "utf8",
