@@ -340,9 +340,9 @@ const listSameCallEffect = (
   context?: McpRequestContext
 ): Effect.Effect<readonly PendingExecutionRecord[], Error> =>
   pendingStoreBackend() === "sqlite"
-    ? listSameCallSqliteEffect(argsHash, home, orgId)
+    ? listSameCallSqliteEffect(argsHash, home, orgId, context)
     : Effect.gen(function* () {
-        const ids = yield* listPendingExecutionIdsEffect(home, orgId);
+        const ids = yield* listPendingExecutionIdsEffect(home, orgId, context);
         const records = yield* Effect.forEach(ids, (id) => readFilePending(id, home));
         return records.flatMap((record) =>
           record?.argsHash === argsHash && (record.orgId ?? "") === (orgId ?? "") ? [record] : []
@@ -429,11 +429,14 @@ export const tryConsumeApprovedEffect = (
 
 export const listPendingExecutionIdsEffect = (
   home = resolveClawqlHome(),
-  orgId?: string
+  orgId?: string,
+  context?: McpRequestContext
 ): Effect.Effect<readonly string[], Error> => {
   const backend = pendingStoreBackend();
-  if (backend === "postgres") return listPendingPostgresIdsEffect(process.env, { home, orgId });
-  if (backend === "sqlite") return listPendingSqliteIdsEffect(home, orgId);
+  if (backend === "postgres") {
+    return listPendingPostgresIdsEffect(process.env, { home, orgId, context });
+  }
+  if (backend === "sqlite") return listPendingSqliteIdsEffect(home, orgId, context);
   return Effect.tryPromise({
     try: async () => {
       const dir = getPendingExecutionsDir(home);

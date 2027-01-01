@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -15,6 +15,7 @@ import {
   tryConsumeApprovedMandate,
 } from "clawql-api";
 import { getProcessWormService } from "clawql-audit";
+import { encryptConnectionSecret, setConnectionSecretsEnvLookup } from "clawql-auth";
 import { runWithMcpRequestContext } from "clawql-core";
 import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -24,15 +25,67 @@ import {
   resetClawqlApiForTests,
 } from "../composition/clawql-api-adapters.js";
 import { disposeProcessWormHost } from "../composition/process-worm-host.js";
+import {
+  invalidateOrgConnectionSecretsCache,
+  prefetchOrgConnectionSecrets,
+  registerOrgConnectionSecretsEnvLookup,
+} from "../provider-vault/org-connection-secrets.js";
 import { handleClawqlExecuteToolInput } from "./tools.js";
 
 const COMPANY_A = "org_hold_a";
 const COMPANY_B = "org_hold_b";
+const PROVIDER_KEY = {
+  [COMPANY_A]: "ghp_hold_company_a_AAAA",
+  [COMPANY_B]: "ghp_hold_company_b_BBBB",
+} as const;
+const SECRETS_KEY = "a".repeat(64);
+
+async function saveGithubKey(company: string, secret: string): Promise<void> {
+  const orgHome = join(home, "orgs", company);
+  const accountId = `acc_${company}`;
+  await mkdir(join(orgHome, "Connections"), { recursive: true });
+  await mkdir(join(orgHome, "vault"), { recursive: true });
+  await writeFile(
+    join(orgHome, "Connections", "accounts.json"),
+    JSON.stringify({
+      version: 1,
+      accounts: [
+        {
+          id: accountId,
+          connectionId: "github",
+          providerId: "github",
+          ownership: "org",
+          status: "connected",
+          authMethod: "api_key",
+          vaultProperty: "githubToken",
+          lastFour: secret.slice(-4),
+        },
+      ],
+    })
+  );
+  await writeFile(
+    join(orgHome, "vault", "connection-secrets.json"),
+    JSON.stringify({
+      version: 1,
+      secrets: {
+        [accountId]: encryptConnectionSecret(
+          secret,
+          { CLAWQL_CONNECTION_SECRETS_KEY: SECRETS_KEY, NODE_ENV: "test" },
+          { orgId: company, accountId }
+        ),
+      },
+    })
+  );
+  await writeFile(
+    join(orgHome, "Connections", "registry.json"),
+    JSON.stringify({ version: 1, providers: ["github"] })
+  );
+}
 
 let home: string;
 let service: Server;
 let received: string[];
-let writes: { key: string | undefined; name: string }[];
+let writes: { key: string | undefined; name: string; authorization: string | undefined }[];
 
 type Answer = { status?: string; executionId?: string; ok?: boolean; name?: string };
 
@@ -104,6 +157,8 @@ beforeEach(async () => {
             ? req.headers["idempotency-key"]
             : undefined,
         name: String(parsed.name ?? ""),
+        authorization:
+          typeof req.headers.authorization === "string" ? req.headers.authorization : undefined,
       });
       res.setHeader("content-type", "application/json");
       res.end(JSON.stringify({ ok: true, name: parsed.name ?? "first" }));
@@ -142,12 +197,22 @@ beforeEach(async () => {
   vi.stubEnv("CLAWQL_OPERATION_RISK_ENFORCE", "1");
   vi.stubEnv("CLAWQL_PENDING_STORE", "sqlite");
   vi.stubEnv("CLAWQL_WORM_ENABLED", "1");
+  vi.stubEnv("CLAWQL_PROVIDER", "github");
+  vi.stubEnv("CLAWQL_CONNECTION_SECRETS_KEY", SECRETS_KEY);
   resetSpecCache();
   await ensureClawqlApi();
+  invalidateOrgConnectionSecretsCache();
+  registerOrgConnectionSecretsEnvLookup();
+  for (const company of [COMPANY_A, COMPANY_B]) {
+    await saveGithubKey(company, PROVIDER_KEY[company]);
+    await prefetchOrgConnectionSecrets(company);
+  }
 });
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  invalidateOrgConnectionSecretsCache();
+  setConnectionSecretsEnvLookup(undefined);
   await disposeProcessWormHost();
   resetClawqlApiForTests();
   vi.unstubAllEnvs();
@@ -287,6 +352,7 @@ describe("an outside write on the hosted gateway", () => {
     for (const [i, company] of companies.entries()) {
       const write = writes.find((item) => item.name === company);
       expect(write?.key).toBe(`clawql-mandate:${ids[i]}`);
+      expect(write?.authorization).toBe(`Bearer ${PROVIDER_KEY[company]}`);
     }
   });
 
@@ -333,7 +399,22 @@ describe("an outside write on the hosted gateway", () => {
     for (const [i, company] of companies.entries()) {
       const write = writes.find((item) => item.name === company);
       expect(write?.key).toBe(`clawql-mandate:${ids[i]}`);
+      expect(write?.authorization).toBe(`Bearer ${PROVIDER_KEY[company]}`);
     }
+  });
+
+  it("allows a tenantId that matches the request tenant when the org id differs", async () => {
+    const result = await runWithMcpRequestContext(
+      { tenantId: "tenant_hold_a", orgId: COMPANY_A, sessionId: "session-1" },
+      () =>
+        executeClawqlOperation({
+          operationId: "createItem",
+          args: { name: "first" },
+          tenantId: "tenant_hold_a",
+        })
+    ).then((content) => answer(content));
+    expect(result.status).toBe("mandate_required");
+    expect(received).toEqual([]);
   });
 
   it("refuses a tenantId that is not this request's company", async () => {

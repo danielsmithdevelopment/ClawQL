@@ -157,8 +157,9 @@ export function executeClawqlOperationEffect(
   // Read once, before any wait. A later read can see another request's company.
   const seen = input.requestContext ?? getMcpRequestContext();
   const passed = input.tenantId?.trim();
-  const seenCompany = companyOf(seen);
-  if (passed && seenCompany && passed !== seenCompany) {
+  const seenOrg = seen?.orgId?.trim();
+  const seenTenant = seen?.tenantId?.trim();
+  if (passed && (seenOrg || seenTenant) && passed !== seenOrg && passed !== seenTenant) {
     return textContentEffect(
       JSON.stringify({
         ok: false,

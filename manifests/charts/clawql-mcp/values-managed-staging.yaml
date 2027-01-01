@@ -7,6 +7,7 @@
 # Secrets are Secret names only — never put database URLs, keys, or passwords here.
 # Fill dashboard.managed.supabaseUrl, natsUrl, vaultAddr, PVCs, and Secret names
 # in the staging GitHub Environment overlay (HELM_VALUES_YAML / HELM_VALUES_B64).
+terminationGracePeriodSeconds: 120
 dashboard:
   enabled: true
   allowSync: false

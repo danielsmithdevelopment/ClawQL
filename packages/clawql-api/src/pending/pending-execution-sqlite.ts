@@ -436,11 +436,12 @@ export const listPendingSqliteIdsEffect = (
 export const listSameCallSqliteEffect = (
   argsHash: string,
   home = resolveClawqlHome(),
-  orgId?: string
+  orgId?: string,
+  context?: McpRequestContext
 ): Effect.Effect<readonly PendingExecutionRecord[], Error> =>
   Effect.try({
     try: () => {
-      const scopeOrgId = resolvePendingOrgId({ home, orgId });
+      const scopeOrgId = resolvePendingOrgId({ home, orgId, context });
       const rows = openDb(home)
         .prepare(`SELECT payload_json FROM pending_executions WHERE org_id = ? AND args_hash = ?`)
         .all(scopeOrgId, argsHash) as { payload_json: string }[];
