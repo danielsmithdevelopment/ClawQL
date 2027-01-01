@@ -29,6 +29,7 @@ import { MemoryError } from "./memory-errors.js";
 import { EmbeddingService } from "./embedding-service.js";
 import { MemoryDbService } from "./memory-db-service.js";
 import { memoryFromPromise } from "./memory-effect-utils.js";
+import { memoryWormCompany } from "../okf/worm-events.js";
 import { VaultConfigService } from "./vault-config-service.js";
 import type { RecallDbArtifacts } from "../db/memory-db.js";
 import {
@@ -127,6 +128,7 @@ export function executeMemoryRecallCoreEffect(
   options?: MemoryRecallCoreOptions
 ): Effect.Effect<MemoryRecallResult, MemoryError, MemoryRecallServices> {
   return Effect.gen(function* () {
+    const company = memoryWormCompany();
     const requesterUserId =
       options?.requesterUserId === undefined
         ? requesterUserIdFromMcpContext()
@@ -780,6 +782,7 @@ export function executeMemoryRecallCoreEffect(
             hitCount: (result.hits ?? result.results ?? []).length,
             sourcesUsed,
           },
+          ...company,
         },
         { vaultRoot: vault }
       );

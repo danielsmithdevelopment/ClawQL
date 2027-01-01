@@ -327,7 +327,9 @@ export async function handleClawqlResumeToolInput(
 export async function handleSourcesProposeToolInput(
   raw: unknown
 ): Promise<{ content: { type: "text"; text: string }[] }> {
+  const requestContext = getMcpRequestContext();
   const orgId = companyOfThisRequest();
+  const actor = requestContext?.sub?.trim() || undefined;
   const sources = await loadSourcesMod();
   return getClawqlApi().run(
     Effect.gen(function* () {
@@ -369,6 +371,7 @@ export async function handleSourcesProposeToolInput(
         proposedBy,
         home,
         ...(orgId ? { orgId } : {}),
+        ...(actor ? { actor } : {}),
         ...(sourcesProposeFetchForTests
           ? { unsafeFetchForTests: sourcesProposeFetchForTests }
           : {}),
@@ -579,6 +582,7 @@ export async function handleExecuteProgramToolInput(
   // Read before the first await: later, another request's context can be current.
   const requestContext = getMcpRequestContext();
   const orgId = requestContext?.orgId?.trim() || requestContext?.tenantId?.trim() || undefined;
+  const actor = requestContext?.sub?.trim() || undefined;
   const program = await loadProgramMod();
   const host = await makeMcpProgramHost(requestContext);
   const o = (raw ?? {}) as Record<string, unknown>;
@@ -596,10 +600,11 @@ export async function handleExecuteProgramToolInput(
             timeoutMs,
             sessionId,
             orgId,
+            actor,
           },
           host
         )
-      : program.runProgramEffect({ source: source ?? "", timeoutMs, sessionId, orgId }, host)
+      : program.runProgramEffect({ source: source ?? "", timeoutMs, sessionId, orgId, actor }, host)
   );
   return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
 }
@@ -656,6 +661,7 @@ export async function handleSubmitProgramProposalsToolInput(
   // Read before the first await: later, another request's context can be current.
   const requestContext = getMcpRequestContext();
   const orgId = requestContext?.orgId?.trim() || requestContext?.tenantId?.trim() || undefined;
+  const actor = requestContext?.sub?.trim() || undefined;
   const program = await loadProgramMod();
   const host = await makeMcpProgramSubmitHost(requestContext);
   const o = (raw ?? {}) as Record<string, unknown>;
@@ -667,6 +673,7 @@ export async function handleSubmitProgramProposalsToolInput(
         sessionId:
           typeof o.sessionId === "string" ? o.sessionId : process.env.CLAWQL_SESSION_ID?.trim(),
         orgId,
+        actor,
       },
       host
     )

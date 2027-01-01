@@ -150,8 +150,6 @@ export {
   processWormRequiredFromEnv,
   recordProcessWormDisabledEffect,
   resetProcessWormForTests,
-  setProcessWormCallerResolver,
-  type ProcessWormCaller,
   stopProcessWorm,
   stopProcessWormEffect,
   withProcessWormDefaults,

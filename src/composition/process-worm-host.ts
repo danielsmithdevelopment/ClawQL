@@ -9,7 +9,7 @@
 
 import { createRequire } from "node:module";
 import { bootHostWormEffect } from "clawql-api";
-import { getMcpRequestContext, onProcessStop } from "clawql-core";
+import { onProcessStop } from "clawql-core";
 import { Effect } from "effect";
 
 const requireFromHere = createRequire(import.meta.url);
@@ -65,10 +65,6 @@ export function ensureProcessWormHostBootedEffect(
       return;
     }
     const audit = yield* Effect.promise(() => loadAudit());
-    audit.setProcessWormCallerResolver?.(() => {
-      const ctx = getMcpRequestContext();
-      return ctx ? { orgId: ctx.orgId ?? ctx.tenantId, actor: ctx.sub } : undefined;
-    });
     copyMemoryEvents(audit);
     removeStopTask = onProcessStop("flush", "audit entries for the remote store", () =>
       Effect.runPromise(audit.sendPendingProcessWormEntriesEffect())

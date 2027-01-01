@@ -145,14 +145,18 @@ function isExpired(record: PendingExecutionRecord, now = Date.now()): boolean {
   return Date.parse(record.expiresAt) <= now;
 }
 
-/** The company comes from the held call. The person is known when an agent session asked. */
+/** The company and the person come from the held call, saved before any wait. */
 function companyAndPerson(record: PendingExecutionRecord): Record<string, string> {
-  const sub = getMcpRequestContext()?.sub?.trim();
-  return { ...(record.orgId ? { orgId: record.orgId } : {}), ...(sub ? { sub } : {}) };
+  const sub = record.requester?.sub?.trim();
+  return {
+    ...(record.orgId ? { orgId: record.orgId } : {}),
+    ...(sub ? { sub, actor: sub } : {}),
+  };
 }
 
-function decisionSessionId(): string {
+function decisionSessionId(record?: PendingExecutionRecord): string {
   return (
+    record?.requester?.sessionId?.trim() ||
     tenantScopedSessionId(getMcpRequestContext()) ||
     process.env.CLAWQL_SESSION_ID?.trim() ||
     "pending-execute"
@@ -210,6 +214,8 @@ export const PendingExecutionLive = Layer.succeed(
   PendingExecutionService.of({
     park: (input) =>
       Effect.gen(function* () {
+        // Read before the first wait. After it, another request can be current.
+        const mcpCtx = input.context ?? getMcpRequestContext();
         const home = input.home ?? resolveClawqlHome();
         const executionId = yield* newExecutionIdEffect();
         const argsHash = yield* hashPendingArgsEffect({
@@ -246,8 +252,7 @@ export const PendingExecutionLive = Layer.succeed(
           idempotencyCapable: input.idempotencyCapable === true,
           redriveClaimedAt: null,
           redriveClaimedBy: null,
-          requester:
-            input.requester ?? requesterFromContext(input.context ?? getMcpRequestContext()),
+          requester: input.requester ?? requesterFromContext(mcpCtx),
         };
         const answer = yield* holdOnceEffect(
           record,
@@ -258,7 +263,6 @@ export const PendingExecutionLive = Layer.succeed(
         if (answer.kind !== "new") return repeatedAnswer(answer.record);
         // D6 G4 / gRPC-T1: stamp verified ALS claims so wire suites can assert
         // tenant + subject survived Session message rebinding.
-        const mcpCtx = input.context ?? getMcpRequestContext();
         const tenantId = mcpCtx?.tenantId?.trim() || undefined;
         const sub = mcpCtx?.sub?.trim() || mcpCtx?.agentId?.trim() || undefined;
         const sessionId =
@@ -280,7 +284,7 @@ export const PendingExecutionLive = Layer.succeed(
             idempotencyKey: mandateIdempotencyKey(executionId),
             ...(resolvedOrgId ? { orgId: resolvedOrgId } : {}),
             ...(tenantId ? { tenantId } : {}),
-            ...(sub ? { sub } : {}),
+            ...(sub ? { sub, actor: sub } : {}),
           },
         });
         return heldAnswer(record, "Operation risk policy requires a mandate before execute");
@@ -353,7 +357,7 @@ export const PendingExecutionLive = Layer.succeed(
         const now = new Date().toISOString();
         const entry = {
           timestamp: now,
-          sessionId: decisionSessionId(),
+          sessionId: decisionSessionId(record),
           metadata: {
             ...companyAndPerson(record),
             executionId,
@@ -461,7 +465,7 @@ export const PendingExecutionLive = Layer.succeed(
                 appendProcessWormLazyEffect({
                   type: "HUMAN_BLOCK_LIFTED",
                   timestamp: liftedAt,
-                  sessionId: decisionSessionId(),
+                  sessionId: decisionSessionId(record),
                   metadata: {
                     ...companyAndPerson(record),
                     executionId,
@@ -498,7 +502,7 @@ export const PendingExecutionLive = Layer.succeed(
         yield* appendProcessWormLazyEffect({
           type: "MANDATE_CONSUMED",
           timestamp: ts,
-          sessionId: decisionSessionId(),
+          sessionId: decisionSessionId(consumed),
           metadata: {
             ...companyAndPerson(consumed),
             executionId: consumed.executionId,
@@ -545,7 +549,7 @@ export const PendingExecutionLive = Layer.succeed(
         yield* appendProcessWormLazyEffect({
           type: "MANDATE_FINALIZED",
           timestamp: completedAt,
-          sessionId: decisionSessionId(),
+          sessionId: decisionSessionId(existing),
           metadata: {
             ...companyAndPerson(existing),
             executionId,
@@ -597,7 +601,7 @@ export const PendingExecutionLive = Layer.succeed(
           yield* appendProcessWormLazyEffect({
             type: "MANDATE_FINALIZED",
             timestamp: completedAt,
-            sessionId: decisionSessionId(),
+            sessionId: decisionSessionId(existing),
             metadata: {
               ...companyAndPerson(existing),
               executionId,
@@ -637,7 +641,7 @@ export const PendingExecutionLive = Layer.succeed(
         yield* appendProcessWormLazyEffect({
           type: "MANDATE_RETRY_AUTHORIZED",
           timestamp: now,
-          sessionId: decisionSessionId(),
+          sessionId: decisionSessionId(claimed),
           metadata: {
             ...companyAndPerson(claimed),
             executionId,

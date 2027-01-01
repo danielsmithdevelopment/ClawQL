@@ -8,6 +8,7 @@
 
 import {
   defineProviderPlugin,
+  getMcpRequestContext,
   type HookContext,
   type HookResult,
   type LifecycleHook,
@@ -40,16 +41,25 @@ function atrBlockHook(): LifecycleHook {
       Effect.gen(function* () {
         const toolName = ctx.toolName ?? "";
         const blocked = process.env.CLAWQL_PANGUARD_BLOCK_TOOLS?.trim();
+        // Read before the append waits. Another request can be current by then.
+        const request = getMcpRequestContext();
+        const orgId = request?.orgId?.trim() || request?.tenantId?.trim() || undefined;
+        const actor = request?.sub?.trim() || undefined;
 
         const recordAllow = Effect.gen(function* () {
           const audit = yield* loadClawqlAuditEffect();
-          const input = yield* audit.wormInputFromPanguardAllow({ toolName });
+          const input = yield* audit.wormInputFromPanguardAllow({ toolName, orgId, actor });
           yield* appendProcessWormGatedEffect(input);
         });
         const recordDeny = (reason: string) =>
           Effect.gen(function* () {
             const audit = yield* loadClawqlAuditEffect();
-            const input = yield* audit.wormInputFromPanguardDeny({ toolName, reason });
+            const input = yield* audit.wormInputFromPanguardDeny({
+              toolName,
+              reason,
+              orgId,
+              actor,
+            });
             // Deny decisions must be recorded when WORM is required (audit 3.02).
             yield* appendProcessWormGatedEffect(input);
           });

@@ -353,6 +353,8 @@ export function sealedMemoryWormMetadataJson(event: {
   correlationId?: string;
   wormRef?: string | null;
   detail?: Record<string, unknown>;
+  orgId?: string;
+  actor?: string;
 }): string {
   if (event.path && !event.pathId) {
     throw new Error("sealedMemoryWormMetadataJson: path without pathId");
@@ -363,6 +365,8 @@ export function sealedMemoryWormMetadataJson(event: {
     correlationId: event.correlationId,
     wormRef: event.wormRef ?? undefined,
     detail: event.detail,
+    ...(event.orgId ? { orgId: event.orgId } : {}),
+    ...(event.actor ? { actor: event.actor } : {}),
   };
   return JSON.stringify({
     type: event.kind,

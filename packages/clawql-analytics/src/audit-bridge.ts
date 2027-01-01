@@ -38,6 +38,7 @@ const appendGovernanceEvent = (event: AnalyticsGovernanceEvent): Effect.Effect<v
       targetSubjectId: event.targetSubjectId,
       scope: event.scope,
       detail: event.detail,
+      ...(event.actorId ? { actor: event.actorId } : {}),
     },
   }).pipe(
     Effect.asVoid,

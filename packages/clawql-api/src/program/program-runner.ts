@@ -123,6 +123,8 @@ export type ExecuteProgramInput = {
   readonly sessionId?: string;
   /** Read from the request when the program started. */
   readonly orgId?: string;
+  /** The person on that same request, read before the first wait. */
+  readonly actor?: string;
 };
 
 export type ProgramCallRecord = {
@@ -205,6 +207,8 @@ export type ProgramPlanRunInput<E> = {
   readonly sessionId?: string;
   /** The company of the request that started or resumed the program, read when it did. */
   readonly orgId?: string;
+  /** The person on that same request, read before the first wait. */
+  readonly actor?: string;
   /** Start of the attempt for `elapsedMs` (defaults to when the plan starts running). */
   readonly startedAtMs?: number;
   /** Replaces the v0 honesty line in diagnostics. */
@@ -429,6 +433,7 @@ export function runProgramEffect(
         maxOutputBytes: caps.maxOutputBytes,
         sessionId: input.sessionId,
         orgId: input.orgId,
+        actor: input.actor,
         startedAtMs: started,
         env,
       },
@@ -460,6 +465,7 @@ export function runProgramPlanEffect<E = never>(
         metadata: {
           ...entry.metadata,
           ...(input.orgId ? { orgId: input.orgId } : {}),
+          ...(input.actor ? { actor: input.actor } : {}),
         },
       });
 

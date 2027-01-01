@@ -46,7 +46,7 @@ import {
   sha256Hex,
   upsertPathMapEntry,
 } from "../crypto/shred.js";
-import { emitMemoryWormEventEffect } from "../okf/worm-events.js";
+import { emitMemoryWormEventEffect, memoryWormCompany } from "../okf/worm-events.js";
 import { memoryGitBackendEnabled } from "../vault/git-backend.js";
 
 export type MemoryEraseInput = {
@@ -422,6 +422,7 @@ export function executeMemoryEraseCoreEffect(
   input: MemoryEraseInput
 ): Effect.Effect<MemoryEraseResult> {
   return Effect.gen(function* () {
+    const company = memoryWormCompany();
     const vault = getObsidianVaultPath();
     if (!vault) {
       return { ok: false, error: "CLAWQL_OBSIDIAN_VAULT_PATH is not set" };
@@ -557,6 +558,7 @@ export function executeMemoryEraseCoreEffect(
             cryptoShredConfigured: memoryCryptoShredEnabled(),
             teamSyncTombstone: true,
           },
+          ...company,
         },
         { vaultRoot: vault }
       )

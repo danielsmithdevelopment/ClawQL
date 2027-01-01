@@ -495,6 +495,7 @@ function runAttemptEffect(
           journal: api.backend,
           ...metadata,
           ...(input.orgId ? { orgId: input.orgId } : {}),
+          ...(input.actor ? { actor: input.actor } : {}),
         },
       }).pipe(
         Effect.asVoid,
@@ -775,6 +776,7 @@ function runAttemptEffect(
         maxOutputBytes: ctx.caps.maxOutputBytes,
         sessionId: input.sessionId,
         orgId: input.orgId,
+        actor: input.actor,
         startedAtMs: ctx.startedAtMs,
         honesty: DURABLE_PROGRAM_HONESTY,
         auditMetadata: { durable: true, resumed: ctx.resumed, journal: api.backend },

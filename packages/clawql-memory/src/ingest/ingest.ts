@@ -22,6 +22,7 @@ import {
 } from "../okf/frontmatter.js";
 import { DEFAULT_OKF_MEMORY_TYPE } from "../okf/types.js";
 import { Effect } from "effect";
+import { memoryWormCompany } from "../okf/worm-events.js";
 import {
   canReadNoteMarkdown,
   defaultIngestAccess,
@@ -372,6 +373,7 @@ async function writeMemoryIngestPageImpl(
   effective: MemoryIngestInput,
   fileProvenance?: string
 ): Promise<MemoryIngestResult> {
+  const company = memoryWormCompany();
   const slug = slugifyTitle(title);
   const useCqk =
     Boolean(effective.wormRef?.trim()) ||
@@ -540,6 +542,7 @@ async function writeMemoryIngestPageUnderLock(
         pathId: mapped.pathId,
         correlationId: effective.correlationId,
         wormRef: sealedWormRef,
+        ...company,
       },
       { vaultRoot: vault }
     );
@@ -578,6 +581,7 @@ async function writeMemoryIngestPageUnderLock(
       correlationId: effective.correlationId,
       wormRef: sealedWormRef,
       detail: { append: true },
+      ...company,
     },
     { vaultRoot: vault }
   );

@@ -8,7 +8,11 @@ import { getSessionLabelsSync, isWormEnabled, resolveSessionLabelKey } from "cla
 import { getMcpRequestContext, tenantScopedSessionId } from "clawql-core";
 import { keyedWormHashRef, sha256Hex, upsertPathMapEntryEffect } from "../crypto/shred.js";
 import { parseVaultFrontmatter } from "../okf/frontmatter.js";
-import { emitMemoryWormEventEffect, emitMemoryWormEventStrictEffect } from "../okf/worm-events.js";
+import {
+  emitMemoryWormEventEffect,
+  emitMemoryWormEventStrictEffect,
+  memoryWormCompany,
+} from "../okf/worm-events.js";
 import {
   readVaultTextFileEffect,
   withVaultWriteLockEffect,
@@ -117,6 +121,7 @@ export function executeMemoryEditEffect(
   env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<MemoryEditResult, Error, VaultConfigService> {
   return Effect.gen(function* () {
+    const company = memoryWormCompany();
     const cfg = yield* VaultConfigService;
     const vault = cfg.getObsidianVaultPath();
     if (!vault) {
@@ -322,6 +327,7 @@ export function executeMemoryEditEffect(
           // Client-facing content seal stays plain sha256; WORM detail uses keyed hashes.
           wormRef: afterHash,
           detail: wormDetail,
+          ...company,
         };
 
         const emitOpts = { vaultRoot: vault, env };

@@ -14,7 +14,7 @@ import {
   resumeClawqlExecution,
   tryConsumeApprovedMandate,
 } from "clawql-api";
-import { getProcessWormService } from "clawql-audit";
+import { appendProcessWormEffect, getProcessWormService } from "clawql-audit";
 import { encryptConnectionSecret, setConnectionSecretsEnvLookup } from "clawql-auth";
 import { runWithMcpRequestContext, writeJsonObjectFileAtomic } from "clawql-core";
 import { Effect } from "effect";
@@ -93,7 +93,11 @@ const agentWrites = (
   name = "first"
 ) =>
   runWithMcpRequestContext(
-    { sessionId: "session-1", ...(company ? { tenantId: company, orgId: company } : {}) },
+    {
+      sessionId: "session-1",
+      sub: "person-a",
+      ...(company ? { tenantId: company, orgId: company } : {}),
+    },
     async () =>
       answer(
         (
@@ -229,6 +233,46 @@ describe("an outside write on the hosted gateway", () => {
       args: { name: "first" },
     });
     expect(await held(result.executionId!, COMPANY_B)).toBeNull();
+  });
+
+  it("keeps the person who asked on the held write", async () => {
+    const result = await agentWrites(COMPANY_A);
+    expect(result.status).toBe("mandate_required");
+    const requested = (await Effect.runPromise(getProcessWormService()!.query({}))).find(
+      (entry) =>
+        entry.type === "HUMAN_DECISION_REQUESTED" &&
+        entry.metadata?.executionId === result.executionId
+    );
+    expect(requested?.metadata?.orgId).toBe(COMPANY_A);
+    expect(requested?.metadata?.actor).toBe("person-a");
+  });
+
+  it("does not file an entry with no company in the company whose request is current", async () => {
+    await runWithMcpRequestContext(
+      { sessionId: "session-b", tenantId: COMPANY_B, orgId: COMPANY_B, sub: "person-b" },
+      () =>
+        Effect.runPromise(
+          appendProcessWormEffect({
+            type: "HUMAN_DECISION_REQUESTED",
+            timestamp: new Date().toISOString(),
+            sessionId: "session-b",
+            metadata: { source: "test", correlationId: "entry-with-no-company" },
+          })
+        )
+    );
+    const entries = await Effect.runPromise(getProcessWormService()!.query({}));
+    const orphan = entries.find(
+      (entry) => entry.metadata?.correlationId === "entry-with-no-company"
+    );
+    expect(orphan).toBeTruthy();
+    expect(orphan?.metadata?.orgId).not.toBe(COMPANY_B);
+    expect(
+      entries.filter(
+        (entry) =>
+          entry.metadata?.orgId === COMPANY_B &&
+          entry.metadata?.correlationId === "entry-with-no-company"
+      )
+    ).toEqual([]);
   });
 
   it("holds a call that names its company only on the current request", async () => {

@@ -6,7 +6,7 @@
  */
 
 import { appendWebEventToWormEffect } from "clawql-audit";
-import { getDefaultAuditRingBuffer } from "clawql-core";
+import { getDefaultAuditRingBuffer, getMcpRequestContext } from "clawql-core";
 import { Effect } from "effect";
 import type { WebAuditEvent, WebAuditSink } from "./audit-types.js";
 import { appendWebWormEvent } from "./audit/worm.js";
@@ -34,9 +34,15 @@ export function listWebAuditEvents(): readonly WebAuditEvent[] {
 async function appendWebAuditImpl(
   event: Omit<WebAuditEvent, "ts"> & { ts?: string }
 ): Promise<WebAuditEvent> {
+  // Read before the sink waits. Another request can be current by then.
+  const request = getMcpRequestContext();
+  const orgId = event.orgId ?? request?.orgId?.trim() ?? request?.tenantId?.trim();
+  const actor = event.actor ?? request?.sub?.trim();
   const full: WebAuditEvent = {
     ...event,
     ts: event.ts ?? new Date().toISOString(),
+    ...(orgId ? { orgId } : {}),
+    ...(actor ? { actor } : {}),
   };
   buffer.push(full);
   if (buffer.length > 500) buffer.shift();

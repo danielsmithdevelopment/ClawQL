@@ -83,6 +83,7 @@ export function paymentAuditLiveLayer(
               correlationId: entry.correlationId,
               payload: entry.payload as unknown as Record<string, unknown>,
               orgId: companyOf(entry),
+              ...(entry.payload.agent_id?.trim() ? { actor: entry.payload.agent_id.trim() } : {}),
             }).pipe(Effect.catch(() => Effect.succeed(null)));
             const record = yield* Effect.fromResult(saved);
             yield* clawqlAudit.append({

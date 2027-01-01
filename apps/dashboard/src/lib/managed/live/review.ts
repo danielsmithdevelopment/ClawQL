@@ -597,6 +597,7 @@ export const decideManagedReviewEffect = (input: {
       approvedBy: { kind: "operator", id: input.operatorId },
       home,
       orgId,
+      actor: input.operatorId,
     }).pipe(Effect.mapError(asReviewError));
     if (input.decision === "decline") {
       yield* Effect.promise(() =>

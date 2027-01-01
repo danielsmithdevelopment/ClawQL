@@ -18,6 +18,7 @@ export const wormInputFromObservabilityGovernanceEvent = (
       providerId: event.providerId,
       change: event.change,
       detail: event.detail,
+      ...(event.actorId ? { actor: event.actorId } : {}),
     },
   }));
 

@@ -233,6 +233,7 @@ function wormMetadata(
     ...open,
     orgId: record.orgId,
     sub: record.person,
+    ...(record.person ? { actor: record.person } : {}),
     ownerUserId: record.ownerUserId,
     keyId: record.keyId,
     argsHash: record.argsHash,
