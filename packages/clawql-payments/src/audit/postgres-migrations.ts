@@ -1,7 +1,35 @@
 import type { PoolClient } from "pg";
 import { Effect } from "effect";
 
+/**
+ * One lock for every writer of the payments audit tables, held until the
+ * transaction ends. It is always taken before any table, so writers cannot
+ * wait for each other in a circle.
+ */
+export async function lockPaymentsAuditTables(client: PoolClient): Promise<void> {
+  // The server ends a transaction whose process stopped responding, so the others
+  // can go on. A writer that still cannot get its turn fails instead of waiting forever.
+  await client.query(
+    `SELECT set_config('idle_in_transaction_session_timeout', '10s', true),
+            set_config('lock_timeout', '20s', true)`
+  );
+  await client.query("SELECT pg_advisory_xact_lock(hashtext('clawql.payments_audit'))");
+}
+
 async function runPaymentsAuditPostgresMigrationsImpl(client: PoolClient): Promise<void> {
+  // CREATE ... IF NOT EXISTS is not safe when two servers run it at the same moment.
+  await client.query("BEGIN");
+  try {
+    await lockPaymentsAuditTables(client);
+    await createTables(client);
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw error;
+  }
+}
+
+async function createTables(client: PoolClient): Promise<void> {
   await client.query(`
     CREATE TABLE IF NOT EXISTS clawql_payments_audit (
       seq bigint PRIMARY KEY,

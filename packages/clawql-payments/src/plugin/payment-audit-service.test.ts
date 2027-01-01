@@ -5,7 +5,10 @@ import {
   resetDefaultAuditRingBufferForTests,
 } from "clawql-core";
 import { Effect, Result, Layer } from "effect";
-import { afterEach, describe, expect, it } from "vitest";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildX402PaymentReceivedEntry } from "../audit/events.js";
 import { PaymentAuditService, paymentAuditLiveLayer } from "./payment-audit-service.js";
 import { lokiPushLiveLayer } from "../audit/loki.js";
@@ -67,6 +70,34 @@ describe("PaymentAuditService", () => {
     );
     expect(listed.entries.some((e) => e.correlationId === "c-mirror")).toBe(true);
     expect(getDefaultAuditRingBuffer().list(5).entries).toHaveLength(0);
+  });
+
+  it("prints an entry that could not be saved, because callers may continue", async () => {
+    const notAFolder = join(mkdtempSync(join(tmpdir(), "clawql-payment-audit-")), "file");
+    writeFileSync(notAFolder, "");
+    const env = { CLAWQL_PAYMENTS_AUDIT_STORE: "jsonl", CLAWQL_HOME: notAFolder };
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const result = await Effect.runPromise(
+        Effect.gen(function* () {
+          const audit = yield* PaymentAuditService;
+          return yield* audit.appendEntry(
+            buildX402PaymentReceivedEntry({ tenantId: "t1", amountUsdc: 1, resource: "tool:x" })
+          );
+        }).pipe(
+          Effect.provide(paymentAuditLiveLayer(env)),
+          Effect.provide(lokiPushLiveLayer(env)),
+          Effect.provide(AuditTestLayer),
+          Effect.result
+        )
+      );
+      expect(Result.isFailure(result)).toBe(true);
+      expect(errors).toHaveBeenCalledWith(
+        expect.stringMatching(/X402_PAYMENT_RECEIVED entry was not saved: ENOTDIR/)
+      );
+    } finally {
+      errors.mockRestore();
+    }
   });
 
   it("maps store failures to PaymentError", async () => {
