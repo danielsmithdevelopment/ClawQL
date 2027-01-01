@@ -303,7 +303,7 @@ export const loadManagedOnboardingChecklistEffect = (input: {
               : "Document policy set to approved cloud model providers."
             : "Decide whether documents stay local-only or may be read by selected cloud model providers.",
           done: hasDocumentPolicy,
-          href: "/settings",
+          href: "/settings?section=privacy",
           actionLabel: "Set document policy",
         },
         {

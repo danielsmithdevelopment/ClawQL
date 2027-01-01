@@ -1,0 +1,212 @@
+diff --git a/apps/www/scripts/csp-connect-src.mjs b/apps/www/scripts/csp-connect-src.mjs
+new file mode 100644
+index 000000000..f5b989134
+--- /dev/null
++++ b/apps/www/scripts/csp-connect-src.mjs
+@@ -0,0 +1,27 @@
++/**
++ * Origins the site's own scripts may call (CSP connect-src).
++ *
++ * The sign-up form calls Supabase Auth and the checkout API straight from the browser,
++ * so their origins must be listed when sign-up is configured. Without those settings the
++ * list is unchanged.
++ */
++const ALWAYS = ["'self'", 'https://docs.clawql.com', 'https://gateway.clawql.app']
++
++const LOCAL = new Set(['127.0.0.1', 'localhost'])
++
++function exactOrigin(name, value) {
++  const url = new URL(value.trim())
++  const secure = url.protocol === 'https:' || (url.protocol === 'http:' && LOCAL.has(url.hostname))
++  if (!secure || !/^[a-z0-9.-]+$/i.test(url.hostname)) {
++    throw new Error(`${name} must be one https:// address without a wildcard (got ${url.origin})`)
++  }
++  return url.origin
++}
++
++/** @param {Record<string, string | undefined>} env */
++export function cspConnectSrc(env) {
++  const signup = ['NEXT_PUBLIC_SUPABASE_URL', 'NEXT_PUBLIC_CLAWQL_CHECKOUT_API']
++    .filter((name) => env[name]?.trim())
++    .map((name) => exactOrigin(name, env[name]))
++  return `connect-src ${[...new Set([...ALWAYS, ...signup])].join(' ')}`
++}
+diff --git a/apps/www/scripts/generate-agent-assets.mjs b/apps/www/scripts/generate-agent-assets.mjs
+index 1e84314f7..4c0f6ba77 100644
+--- a/apps/www/scripts/generate-agent-assets.mjs
++++ b/apps/www/scripts/generate-agent-assets.mjs
+@@ -8,6 +8,7 @@ import crypto from 'node:crypto'
+ import fs from 'node:fs'
+ import path from 'node:path'
+ import { fileURLToPath } from 'node:url'
++import { cspConnectSrc } from './csp-connect-src.mjs'
+ import { scriptSrcFromBodies, wwwJsonLdScriptBodies } from './csp-script-hashes.mjs'
+ 
+ const __dirname = path.dirname(fileURLToPath(import.meta.url))
+@@ -827,7 +828,7 @@ writeText(
+   Referrer-Policy: strict-origin-when-cross-origin
+   Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()
+   Strict-Transport-Security: max-age=31536000; includeSubDomains; preload
+-  Content-Security-Policy: default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self' https://formsubmit.co; img-src 'self' data: https:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; ${scriptSrc}; connect-src 'self' https://docs.clawql.com https://gateway.clawql.app; upgrade-insecure-requests
++  Content-Security-Policy: default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self' https://formsubmit.co; img-src 'self' data: https:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; ${scriptSrc}; ${cspConnectSrc(process.env)}; upgrade-insecure-requests
+   Link: ${linkHeader}
+ 
+ /index.md
+diff --git a/apps/www/src/lib/managed-console.ts b/apps/www/src/lib/managed-console.ts
+index 64353e2ec..9bd1214a5 100644
+--- a/apps/www/src/lib/managed-console.ts
++++ b/apps/www/src/lib/managed-console.ts
+@@ -1,8 +1,10 @@
+ /** Managed product console (cloud.clawql.com) — not this marketing app. */
+ 
++import { publicEnv, type PublicEnv } from './public-env'
++
+ const DEFAULT_CONSOLE_ORIGIN = 'https://cloud.clawql.com'
+ 
+-export function managedConsoleOrigin(env: NodeJS.ProcessEnv = process.env): string {
++export function managedConsoleOrigin(env: PublicEnv = publicEnv): string {
+   const raw = env.NEXT_PUBLIC_CLAWQL_CONSOLE_URL?.trim()
+   if (!raw) return DEFAULT_CONSOLE_ORIGIN
+   return raw.replace(/\/$/, '')
+@@ -10,7 +12,7 @@ export function managedConsoleOrigin(env: NodeJS.ProcessEnv = process.env): stri
+ 
+ /** Console sign-in URL (httpOnly session cookies are set only by the console). */
+ export function managedConsoleLoginUrl(
+-  env: NodeJS.ProcessEnv = process.env,
++  env: PublicEnv = publicEnv,
+   nextPath = '/',
+ ): string {
+   const next = nextPath.startsWith('/') ? nextPath : `/${nextPath}`
+@@ -21,11 +23,11 @@ export function managedConsoleLoginUrl(
+  * Stripe Checkout success_url — land on console login with a post-auth next path.
+  * Tokens are never written from www; the console sets httpOnly cookies on sign-in.
+  */
+-export function checkoutSuccessUrl(env: NodeJS.ProcessEnv = process.env): string {
++export function checkoutSuccessUrl(env: PublicEnv = publicEnv): string {
+   return managedConsoleLoginUrl(env, '/?checkout=complete')
+ }
+ 
+ /** Stripe billing portal return — not the post-checkout success handoff. */
+-export function billingPortalReturnUrl(env: NodeJS.ProcessEnv = process.env): string {
++export function billingPortalReturnUrl(env: PublicEnv = publicEnv): string {
+   return managedConsoleLoginUrl(env, '/settings')
+ }
+diff --git a/apps/www/src/lib/public-env.ts b/apps/www/src/lib/public-env.ts
+new file mode 100644
+index 000000000..c006ea37f
+--- /dev/null
++++ b/apps/www/src/lib/public-env.ts
+@@ -0,0 +1,19 @@
++/** Settings by name. `process.env` and plain test objects both fit. */
++export type PublicEnv = { readonly [name: string]: string | undefined }
++
++/**
++ * Next.js puts a `NEXT_PUBLIC_` setting into browser code only where the full
++ * `process.env.NEXT_PUBLIC_…` name is written out. Reading it any other way, such as
++ * `env.NEXT_PUBLIC_…` when the default is a copy of `process.env`, works on the server
++ * and in tests but is always undefined in a visitor's browser.
++ */
++export const publicEnv: PublicEnv = {
++  NEXT_PUBLIC_BASE_PATH: process.env.NEXT_PUBLIC_BASE_PATH,
++  NEXT_PUBLIC_CLAWQL_CHECKOUT_API: process.env.NEXT_PUBLIC_CLAWQL_CHECKOUT_API,
++  NEXT_PUBLIC_CLAWQL_CONSOLE_URL: process.env.NEXT_PUBLIC_CLAWQL_CONSOLE_URL,
++  NEXT_PUBLIC_CLAWQL_PRODUCTION_SIGNUP: process.env.NEXT_PUBLIC_CLAWQL_PRODUCTION_SIGNUP,
++  NEXT_PUBLIC_CLAWQL_SELF_SERVE_CHECKOUT: process.env.NEXT_PUBLIC_CLAWQL_SELF_SERVE_CHECKOUT,
++  NEXT_PUBLIC_SITE_URL: process.env.NEXT_PUBLIC_SITE_URL,
++  NEXT_PUBLIC_SUPABASE_ANON_KEY: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
++  NEXT_PUBLIC_SUPABASE_URL: process.env.NEXT_PUBLIC_SUPABASE_URL,
++}
+diff --git a/apps/www/src/lib/self-serve-checkout.ts b/apps/www/src/lib/self-serve-checkout.ts
+index b7333101b..af38368ea 100644
+--- a/apps/www/src/lib/self-serve-checkout.ts
++++ b/apps/www/src/lib/self-serve-checkout.ts
+@@ -2,10 +2,11 @@
+ 
+ import { hostedSelfServeCheckoutOpen } from './pricing'
+ import { billingPortalReturnUrl, checkoutSuccessUrl } from './managed-console'
++import { publicEnv, type PublicEnv } from './public-env'
+ import { site } from './site'
+ 
+ export function isSelfServeCheckoutConfigured(
+-  env: NodeJS.ProcessEnv = process.env,
++  env: PublicEnv = publicEnv,
+ ): boolean {
+   return (
+     env.NEXT_PUBLIC_CLAWQL_SELF_SERVE_CHECKOUT === '1' &&
+@@ -15,20 +16,20 @@ export function isSelfServeCheckoutConfigured(
+ 
+ /** True only when hosted pricing is published and checkout env vars are set. */
+ export function isSignupStripeCheckoutActive(
+-  env: NodeJS.ProcessEnv = process.env,
++  env: PublicEnv = publicEnv,
+ ): boolean {
+   return hostedSelfServeCheckoutOpen && isSelfServeCheckoutConfigured(env)
+ }
+ 
+ export function selfServeCheckoutApiUrl(
+-  env: NodeJS.ProcessEnv = process.env,
++  env: PublicEnv = publicEnv,
+ ): string | undefined {
+   return env.NEXT_PUBLIC_CLAWQL_CHECKOUT_API?.trim() || undefined
+ }
+ 
+ /** Absolute success / cancel URLs for Stripe Checkout Session create. */
+ export function selfServeCheckoutRedirectUrls(
+-  env: NodeJS.ProcessEnv = process.env,
++  env: PublicEnv = publicEnv,
+ ): { successUrl: string; cancelUrl: string; billingReturnUrl: string } {
+   const origin =
+     typeof window !== 'undefined'
+diff --git a/apps/www/src/lib/signup-guard.ts b/apps/www/src/lib/signup-guard.ts
+index fd6c34706..3df915231 100644
+--- a/apps/www/src/lib/signup-guard.ts
++++ b/apps/www/src/lib/signup-guard.ts
+@@ -8,6 +8,7 @@
+  */
+ 
+ import { hostedSelfServeCheckoutOpen } from './pricing'
++import { publicEnv, type PublicEnv } from './public-env'
+ 
+ export const REQUIRED_PRODUCTION_SIGNUP_ENV_KEYS = [
+   'NEXT_PUBLIC_SUPABASE_URL',
+@@ -77,7 +78,7 @@ export type SignupGuardValidationResult = {
+  * Never silently downgrades to the waitlist when real sign-up is requested.
+  */
+ export function validateWebsiteSignupEnv(
+-  env: NodeJS.ProcessEnv = process.env,
++  env: PublicEnv = publicEnv,
+   opts?: { readonly hostedCheckoutOpen?: boolean },
+ ): SignupGuardValidationResult {
+   const pricesOpen = opts?.hostedCheckoutOpen ?? hostedSelfServeCheckoutOpen
+@@ -127,7 +128,7 @@ export function validateWebsiteSignupEnv(
+  * hosted sign-up is still closed (waitlist mode).
+  */
+ export function shouldShowSignupConsoleSignInLink(
+-  env: NodeJS.ProcessEnv = process.env,
++  env: PublicEnv = publicEnv,
+   opts?: { readonly hostedCheckoutOpen?: boolean },
+ ): boolean {
+   const pricesOpen = opts?.hostedCheckoutOpen ?? hostedSelfServeCheckoutOpen
+diff --git a/apps/www/src/lib/supabase-auth.ts b/apps/www/src/lib/supabase-auth.ts
+index 84d7e7916..c691fb31e 100644
+--- a/apps/www/src/lib/supabase-auth.ts
++++ b/apps/www/src/lib/supabase-auth.ts
+@@ -1,14 +1,16 @@
+ /** Public Supabase Auth flags for clawql.com managed signup (browser-safe). */
+ 
++import { publicEnv, type PublicEnv } from './public-env'
++
+ export function isSupabaseAuthConfigured(
+-  env: NodeJS.ProcessEnv = process.env,
++  env: PublicEnv = publicEnv,
+ ): boolean {
+   return Boolean(
+     env.NEXT_PUBLIC_SUPABASE_URL?.trim() && env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim(),
+   )
+ }
+ 
+-export function supabasePublicConfig(env: NodeJS.ProcessEnv = process.env): {
++export function supabasePublicConfig(env: PublicEnv = publicEnv): {
+   url: string
+   anonKey: string
+ } | null {

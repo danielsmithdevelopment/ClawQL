@@ -43,8 +43,11 @@ const CRUMB: Record<Section, string> = {
 export function SettingsPage() {
   const session = useManagedSession();
   const orgName = session.orgName || "your organization";
-  const [section, setSection] = useState<Section>("general");
   const searchParams = useSearchParams();
+  const linkedSection = searchParams.get("section");
+  const [section, setSection] = useState<Section>(
+    () => SECTIONS.find((item) => item.id === linkedSection)?.id ?? "general"
+  );
   const e2eRole = searchParams.get("e2eRole");
   const memberReadOnly = e2eRole === "member" || !/admin|owner/i.test(session.role);
   const [settings, setSettings] = useState<ManagedSettingsBundle | null>(null);
