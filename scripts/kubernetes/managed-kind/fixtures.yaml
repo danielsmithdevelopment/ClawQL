@@ -1,0 +1,396 @@
+# Outside services for the T30 kind test (scripts/kubernetes/test-managed-kind.sh).
+# They live in their own namespace because they stand in for hosted services that
+# are not part of the chart. Every password, key and certificate comes from a
+# Secret that the driver generates at run time.
+#
+# The images match apps/dashboard/e2e-cloud/journey/compose/docker-compose.yml.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-init
+data:
+  10-databases.sh: |
+    #!/bin/sh
+    set -eu
+    psql -v ON_ERROR_STOP=1 -U "${POSTGRES_USER}" -d postgres \
+      -v state_admin_pw="${STATE_ADMIN_PW}" -v state_app_pw="${STATE_APP_PW}" \
+      -v state_system_pw="${STATE_SYSTEM_PW}" -v worm_pw="${WORM_PW}" \
+      -v pending_pw="${PENDING_PW}" -v auth_pw="${AUTH_PW}" <<'SQL'
+    CREATE ROLE clawql_state_admin LOGIN PASSWORD :'state_admin_pw' NOSUPERUSER NOBYPASSRLS CREATEROLE;
+    CREATE ROLE clawql_state_app LOGIN PASSWORD :'state_app_pw' NOSUPERUSER NOBYPASSRLS;
+    CREATE ROLE clawql_state_system_login LOGIN PASSWORD :'state_system_pw' NOSUPERUSER NOBYPASSRLS;
+    CREATE ROLE clawql_worm_app LOGIN PASSWORD :'worm_pw' NOSUPERUSER;
+    CREATE ROLE clawql_pending_app LOGIN PASSWORD :'pending_pw' NOSUPERUSER;
+    CREATE ROLE supabase_auth_admin NOINHERIT CREATEROLE LOGIN PASSWORD :'auth_pw';
+    CREATE ROLE postgres NOLOGIN;
+    CREATE DATABASE clawql_state;
+    CREATE DATABASE clawql_worm OWNER clawql_worm_app;
+    CREATE DATABASE clawql_pending OWNER clawql_pending_app;
+    CREATE DATABASE supabase_auth OWNER supabase_auth_admin;
+    \connect clawql_state
+    REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+    GRANT USAGE, CREATE ON SCHEMA public TO clawql_state_admin WITH GRANT OPTION;
+    GRANT USAGE ON SCHEMA public TO clawql_state_app, clawql_state_system_login;
+    \connect supabase_auth
+    CREATE SCHEMA auth AUTHORIZATION supabase_auth_admin;
+    ALTER ROLE supabase_auth_admin SET search_path = auth, public;
+    SQL
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+spec:
+  selector:
+    app: postgres
+  ports:
+    - port: 5432
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+spec:
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: postgres
+          image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+          envFrom:
+            - secretRef:
+                name: postgres-passwords
+          env:
+            - name: POSTGRES_USER
+              value: clawql_owner
+          ports:
+            - containerPort: 5432
+          readinessProbe:
+            # TCP, so the init-only Unix socket server does not count as ready.
+            exec:
+              command:
+                ["pg_isready", "-h", "127.0.0.1", "-U", "clawql_owner", "-d", "supabase_auth"]
+            periodSeconds: 3
+            failureThreshold: 40
+          volumeMounts:
+            - name: init
+              mountPath: /docker-entrypoint-initdb.d
+              readOnly: true
+      volumes:
+        - name: init
+          configMap:
+            name: postgres-init
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nats-config
+data:
+  nats.conf: |
+    port: 4222
+    http_port: 8222
+    jetstream { store_dir: /tmp/jetstream }
+    tls {
+      cert_file: /certs/tls.crt
+      key_file: /certs/tls.key
+    }
+    authorization {
+      user: $NATS_USER
+      password: $NATS_PASS
+    }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nats
+spec:
+  selector:
+    app: nats
+  ports:
+    - port: 4222
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nats
+spec:
+  selector:
+    matchLabels:
+      app: nats
+  template:
+    metadata:
+      labels:
+        app: nats
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: nats
+          image: nats:2.10-alpine@sha256:b83efabe3e7def1e0a4a31ec6e078999bb17c80363f881df35edc70fcb6bb927
+          args: ["-c", "/config/nats.conf"]
+          envFrom:
+            - secretRef:
+                name: nats-login
+          ports:
+            - containerPort: 4222
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8222
+            periodSeconds: 3
+            failureThreshold: 40
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              readOnly: true
+            - name: certs
+              mountPath: /certs
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: nats-config
+        - name: certs
+          secret:
+            secretName: fixtures-tls
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gotrue
+spec:
+  selector:
+    app: gotrue
+  ports:
+    - port: 9999
+---
+# Real Supabase Auth. It signs the access tokens that the console verifies.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gotrue
+spec:
+  selector:
+    matchLabels:
+      app: gotrue
+  template:
+    metadata:
+      labels:
+        app: gotrue
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: gotrue
+          image: supabase/gotrue:v2.164.0@sha256:f8b871f46f3f9c5306af00d2fb856fb5479db730bb6d4fd2757b2da8abe953f9
+          envFrom:
+            - secretRef:
+                # GOTRUE_DB_DATABASE_URL, GOTRUE_JWT_SECRET
+                name: gotrue-secrets
+          env:
+            - name: GOTRUE_API_HOST
+              value: "0.0.0.0"
+            - name: GOTRUE_API_PORT
+              value: "9999"
+            - name: API_EXTERNAL_URL
+              value: https://supabase-auth.clawql-fixtures.svc.cluster.local
+            - name: GOTRUE_DB_DRIVER
+              value: postgres
+            - name: GOTRUE_SITE_URL
+              value: https://console.clawql-kind.test
+            # The invited person creates their own account. No mail server here, so
+            # addresses are confirmed without an email.
+            - name: GOTRUE_DISABLE_SIGNUP
+              value: "false"
+            - name: GOTRUE_MAILER_AUTOCONFIRM
+              value: "true"
+            - name: GOTRUE_JWT_ADMIN_ROLES
+              value: service_role
+            - name: GOTRUE_JWT_AUD
+              value: authenticated
+            - name: GOTRUE_JWT_DEFAULT_GROUP_NAME
+              value: authenticated
+            - name: GOTRUE_JWT_ISSUER
+              value: https://supabase-auth.clawql-fixtures.svc.cluster.local/auth/v1
+            - name: GOTRUE_JWT_EXP
+              value: "3600"
+            - name: GOTRUE_EXTERNAL_EMAIL_ENABLED
+              value: "true"
+            - name: GOTRUE_LOG_LEVEL
+              value: warn
+          ports:
+            - containerPort: 9999
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 9999
+            periodSeconds: 3
+            failureThreshold: 40
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fake-model
+spec:
+  selector:
+    app: fake-model
+  ports:
+    - port: 8081
+---
+# The launch journey's fake model provider. The driver creates the ConfigMap
+# from apps/dashboard/e2e-cloud/journey/fakes.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fake-model
+spec:
+  selector:
+    matchLabels:
+      app: fake-model
+  template:
+    metadata:
+      labels:
+        app: fake-model
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: fake-model
+          image: node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400
+          command: ["node", "/fakes/model-provider.mjs"]
+          env:
+            - name: CLAWQL_JOURNEY_MODEL_PORT
+              value: "8081"
+            - name: CLAWQL_JOURNEY_FAKE_LOG_DIR
+              value: /tmp/fakes
+          ports:
+            - containerPort: 8081
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8081
+            periodSeconds: 3
+            failureThreshold: 40
+          volumeMounts:
+            - name: fakes
+              mountPath: /fakes
+              readOnly: true
+      volumes:
+        - name: fakes
+          configMap:
+            name: fake-model
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: edge-config
+data:
+  Caddyfile: |
+    {
+      auto_https off
+      admin off
+    }
+
+    # Stands in for Cloudflare: TLS, plus the client address header that
+    # CLAWQL_CLIENT_IP_SOURCE=cloudflare reads.
+    console.clawql-kind.test:443 {
+      tls /certs/tls.crt /certs/tls.key
+      reverse_proxy clawql-mcp-http-dashboard.clawql.svc.cluster.local:3040 {
+        header_up CF-Connecting-IP {remote_host}
+      }
+    }
+
+    supabase-auth.clawql-fixtures.svc.cluster.local:443 {
+      tls /certs/tls.crt /certs/tls.key
+      handle_path /auth/v1/* {
+        reverse_proxy gotrue:9999
+      }
+    }
+
+    model-provider.clawql-fixtures.svc.cluster.local:443 {
+      tls /certs/tls.crt /certs/tls.key
+      reverse_proxy fake-model:8081
+    }
+
+    # Reached only through a loopback port-forward, by the test-org command.
+    :9999 {
+      handle_path /auth/v1/* {
+        reverse_proxy gotrue:9999
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: edge
+spec:
+  selector:
+    matchLabels:
+      app: edge
+  template:
+    metadata:
+      labels:
+        app: edge
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: caddy
+          image: caddy:2.10-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
+          ports:
+            - containerPort: 443
+            - containerPort: 9999
+          readinessProbe:
+            tcpSocket:
+              port: 443
+            periodSeconds: 3
+            failureThreshold: 40
+          volumeMounts:
+            - name: config
+              mountPath: /etc/caddy
+              readOnly: true
+            - name: certs
+              mountPath: /certs
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: edge-config
+        - name: certs
+          secret:
+            secretName: fixtures-tls
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: edge
+spec:
+  selector:
+    app: edge
+  ports:
+    - name: https
+      port: 443
+    - name: auth-http
+      port: 9999
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: supabase-auth
+spec:
+  selector:
+    app: edge
+  ports:
+    - port: 443
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: model-provider
+spec:
+  selector:
+    app: edge
+  ports:
+    - port: 443
