@@ -24,7 +24,7 @@ on:
         type: string
         default: ""
       backup_image_digest:
-        description: "Optional pre-built ghcr.io/danielsmithdevelopment/clawql-backup digest (sha256:...). Leave empty to build from this commit."
+        description: "Optional pre-built ghcr.io/danielsmithdevelopment/clawql-backup digest (sha256:...). Leave empty to build from this commit. Required with image_digest and gateway_image_digest when backups are enabled in the target Helm values; the deploy stops without it."
         required: false
         type: string
         default: ""
