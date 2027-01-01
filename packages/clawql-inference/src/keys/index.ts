@@ -10,3 +10,4 @@ export type {
   VirtualKeyContext,
   VirtualKeyStoreFile,
 } from "./types.js";
+export { estimateCostUsd } from "./budget.js";

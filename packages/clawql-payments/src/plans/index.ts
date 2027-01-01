@@ -27,6 +27,7 @@ export {
   checkoutIsOpen,
   customerMayChoosePlan,
   loadStripePrices,
+  planDisplayName,
   paidCheckoutPlans,
   planIdFromStripePriceId,
   stripePricePlan,

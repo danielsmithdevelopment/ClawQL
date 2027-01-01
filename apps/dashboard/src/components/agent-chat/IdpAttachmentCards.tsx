@@ -67,7 +67,7 @@ function AttachmentCard({ attachment }: { attachment: ChatAttachment }) {
       className="max-w-md border-white/10 bg-zinc-900/60"
     >
       <AttachmentMedia variant="icon">
-        <Icon className="size-4 text-orange-400" />
+        <Icon className="size-4 text-copper-400" />
       </AttachmentMedia>
       <AttachmentContent>
         <AttachmentTitle className="text-zinc-100">{title}</AttachmentTitle>
@@ -81,7 +81,7 @@ function AttachmentCard({ attachment }: { attachment: ChatAttachment }) {
           className={cn(
             'mr-2 shrink-0 border-white/10 text-[10px] uppercase',
             attachment.status === 'done' && 'text-emerald-400',
-            attachment.status === 'running' && 'text-orange-400',
+            attachment.status === 'running' && 'text-copper-400',
             attachment.status === 'failed' && 'text-red-400',
           )}
         >

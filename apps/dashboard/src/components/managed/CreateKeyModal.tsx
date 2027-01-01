@@ -6,10 +6,7 @@ import { useDialogA11y } from "@/components/managed/use-dialog-a11y";
 import { Button } from "@/components/ui/button";
 import { issueManagedKey } from "@/lib/managed/client";
 import type { ApiKeyItem } from "@/lib/managed/fixtures";
-import { PRODUCT_CLOUD_ORIGIN } from "clawql-core/product-identity";
 import { cn } from "@/lib/utils";
-
-const DEFAULT_GATEWAY_BASE = PRODUCT_CLOUD_ORIGIN;
 
 const CAPABILITIES = [
   { id: "models", label: "Models", path: "/v1", scopes: ["inference", "models"] },
@@ -34,16 +31,16 @@ export function CreateKeyModal({
   open,
   onClose,
   onCreated,
-  gatewayBase = DEFAULT_GATEWAY_BASE,
+  gatewayBase,
 }: {
   open: boolean;
   onClose: () => void;
   onCreated?: (key: ApiKeyItem) => void;
   /** Public gateway origin for env snippet (not fixture Acme host). */
-  gatewayBase?: string;
+  gatewayBase: string | null;
 }) {
   const [phase, setPhase] = useState<Phase>("create");
-  const [name, setName] = useState("billing-sync");
+  const [name, setName] = useState("");
   const [caps, setCaps] = useState<Record<string, boolean>>({
     models: true,
     tools: true,
@@ -51,7 +48,6 @@ export function CreateKeyModal({
     decisions: false,
     events: false,
   });
-  const [dailyCap, setDailyCap] = useState("50");
   const [saved, setSaved] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -145,24 +141,8 @@ export function CreateKeyModal({
               </div>
             </fieldset>
 
-            <label className="mt-5 block text-sm font-medium text-slate-800">
-              Daily cap
-              <div className="mt-1.5 flex items-center gap-2">
-                <span className="text-slate-500">$</span>
-                <input
-                  value={dailyCap}
-                  onChange={(e) => setDailyCap(e.target.value)}
-                  className="h-9 w-28 rounded-lg border border-slate-200 px-3 text-sm outline-none focus:ring-2 focus:ring-slate-300"
-                />
-              </div>
-              <p className="mt-1 text-xs text-slate-500">
-                Daily spending limit recorded on this key for tracking.
-              </p>
-            </label>
-
             <p className="mt-5 text-xs text-slate-500">
-              Creating a key needs your security key. We store only a hash, so you&apos;ll see the
-              key once.
+              We store only a hash, so you&apos;ll see the key once.
             </p>
             {error ? (
               <p
@@ -187,12 +167,8 @@ export function CreateKeyModal({
                     scope: scopesFromCaps(caps),
                   })
                     .then((res) => {
-                      const withCap: ApiKeyItem = {
-                        ...res.key,
-                        dailyCap: `$${dailyCap || "0"}`,
-                      };
-                      setIssued({ key: withCap, secret: res.secret });
-                      onCreated?.(withCap);
+                      setIssued({ key: res.key, secret: res.secret });
+                      onCreated?.(res.key);
                       setPhase("created");
                     })
                     .catch((e: unknown) => {
@@ -201,7 +177,7 @@ export function CreateKeyModal({
                     .finally(() => setSubmitting(false));
                 }}
               >
-                {submitting ? "Creating…" : "Create with security key"}
+                {submitting ? "Creating…" : "Create key"}
               </Button>
             </div>
           </div>
@@ -244,7 +220,7 @@ export function CreateKeyModal({
             <div className="mt-4">
               <p className="text-sm font-medium text-slate-800">Use it</p>
               <pre className="mt-1.5 overflow-x-auto rounded-lg bg-slate-900 p-3 font-mono text-[11px] leading-relaxed text-slate-100">
-                {`OPENAI_BASE_URL=${gatewayBase.replace(/\/$/, "")}/v1\nOPENAI_API_KEY=${secret.slice(0, 14)}...${secret.slice(-3)}`}
+                {`OPENAI_BASE_URL=${gatewayBase ?? "<your gateway address, on Home>"}/v1\nOPENAI_API_KEY=${secret.slice(0, 14)}...${secret.slice(-3)}`}
               </pre>
               <p className="mt-2 text-xs text-slate-500">
                 For an MCP client, use the same key with{" "}
@@ -252,11 +228,10 @@ export function CreateKeyModal({
               </p>
             </div>
 
-            <div className="mt-4 grid grid-cols-2 gap-2 text-sm sm:grid-cols-4">
+            <div className="mt-4 grid grid-cols-2 gap-2 text-sm sm:grid-cols-3">
               {[
                 ["Can use", createdKey?.canUse ?? "—"],
                 ["Key group", createdKey?.keyGroup ?? "Default"],
-                ["Daily cap", createdKey?.dailyCap ?? `$${dailyCap || "0"}`],
                 ["Expires", createdKey?.expiresLabel ?? "No expiry"],
               ].map(([k, v]) => (
                 <div key={k} className="rounded-lg bg-slate-50 px-3 py-2">

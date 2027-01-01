@@ -650,6 +650,88 @@ render this one fragment and read the same Secret key.
       key: {{ trim (($signSecret.key | default "mcpOAuthSigningSecret") | toString) | quote }}
 {{- end }}
 
+{{/*
+Optional managed secretKeyRef. Renders nothing when the Secret name is empty,
+so an operator can leave a feature off. A set name with an empty key is refused
+by the dashboard managed profile before this runs.
+*/}}
+{{- define "clawql-mcp.managedOptionalSecretEnv" -}}
+{{- $secret := .secret | default dict -}}
+{{- $secretName := trim ($secret.name | default "") -}}
+{{- if $secretName }}
+- name: {{ .envName }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secretName | quote }}
+      key: {{ trim (($secret.key | default .defaultKey) | toString) | quote }}
+{{- end -}}
+{{- end }}
+
+{{/*
+Google, Slack and Microsoft OAuth client id and secret. The console uses them
+to start a connection sign-in. The gateway uses them to refresh an expired
+connection. Both Deployments read the same Secrets. Empty names render nothing.
+*/}}
+{{- define "clawql-mcp.managedOAuthClientEnv" -}}
+{{- $managed := .Values.dashboard.managed | default dict -}}
+{{- include "clawql-mcp.managedOptionalSecretEnv" (dict "secret" ($managed.oauthGoogleClientIdExistingSecret | default dict) "envName" "CLAWQL_OAUTH_GOOGLE_CLIENT_ID" "defaultKey" "oauthGoogleClientId") }}
+{{- include "clawql-mcp.managedOptionalSecretEnv" (dict "secret" ($managed.oauthGoogleClientSecretExistingSecret | default dict) "envName" "CLAWQL_OAUTH_GOOGLE_CLIENT_SECRET" "defaultKey" "oauthGoogleClientSecret") }}
+{{- include "clawql-mcp.managedOptionalSecretEnv" (dict "secret" ($managed.oauthSlackClientIdExistingSecret | default dict) "envName" "CLAWQL_OAUTH_SLACK_CLIENT_ID" "defaultKey" "oauthSlackClientId") }}
+{{- include "clawql-mcp.managedOptionalSecretEnv" (dict "secret" ($managed.oauthSlackClientSecretExistingSecret | default dict) "envName" "CLAWQL_OAUTH_SLACK_CLIENT_SECRET" "defaultKey" "oauthSlackClientSecret") }}
+{{- include "clawql-mcp.managedOptionalSecretEnv" (dict "secret" ($managed.oauthMicrosoftClientIdExistingSecret | default dict) "envName" "CLAWQL_OAUTH_MICROSOFT_CLIENT_ID" "defaultKey" "oauthMicrosoftClientId") }}
+{{- include "clawql-mcp.managedOptionalSecretEnv" (dict "secret" ($managed.oauthMicrosoftClientSecretExistingSecret | default dict) "envName" "CLAWQL_OAUTH_MICROSOFT_CLIENT_SECRET" "defaultKey" "oauthMicrosoftClientSecret") }}
+{{- end }}
+
+{{/*
+Locked audit copy for the managed profile. Both the console and the gateway
+write WORM entries, so both Deployments render this fragment when
+dashboard.managed.wormRemote is set.
+*/}}
+{{- define "clawql-mcp.managedWormRemoteEnv" -}}
+{{- $managed := .Values.dashboard.managed | default dict -}}
+{{- $remote := trim ($managed.wormRemote | default "") | lower -}}
+{{- if $remote }}
+- name: CLAWQL_WORM_REMOTE
+  value: {{ $remote | quote }}
+{{- if eq $remote "s3" }}
+- name: CLAWQL_WORM_S3_BUCKET
+  value: {{ trim ($managed.wormS3Bucket | default "") | quote }}
+{{- $endpoint := trim ($managed.wormS3Endpoint | default "") }}
+{{- if $endpoint }}
+- name: CLAWQL_WORM_S3_ENDPOINT
+  value: {{ $endpoint | quote }}
+{{- end }}
+{{- $region := trim ($managed.wormS3Region | default "") }}
+{{- if $region }}
+- name: CLAWQL_WORM_S3_REGION
+  value: {{ $region | quote }}
+{{- end }}
+{{- $lock := trim ($managed.wormS3ObjectLock | default "compliance") }}
+- name: CLAWQL_WORM_S3_OBJECT_LOCK
+  value: {{ $lock | quote }}
+- name: CLAWQL_WORM_S3_OBJECT_LOCK_DAYS
+  value: {{ (trim (($managed.wormS3ObjectLockDays | default 365) | toString)) | quote }}
+{{- $forcePath := $managed.wormS3ForcePathStyle | default false }}
+{{- if or (eq ($forcePath | toString) "true") (eq ($forcePath | toString) "1") }}
+- name: CLAWQL_WORM_S3_FORCE_PATH_STYLE
+  value: "1"
+{{- end }}
+{{- $lockOn := not (has (lower $lock) (list "0" "off" "false" "none" "")) }}
+{{- $verifyRaw := $managed.wormS3VerifyObjectLock }}
+{{- $verifyOff := or (eq ($verifyRaw | toString) "false") (eq ($verifyRaw | toString) "0") }}
+{{- if and $lockOn (not $verifyOff) }}
+- name: CLAWQL_WORM_S3_VERIFY_OBJECT_LOCK
+  value: "1"
+{{- else if and (not $lockOn) (or (eq ($verifyRaw | toString) "true") (eq ($verifyRaw | toString) "1")) }}
+- name: CLAWQL_WORM_S3_VERIFY_OBJECT_LOCK
+  value: "1"
+{{- end }}
+{{ include "clawql-mcp.managedOptionalSecretEnv" (dict "secret" ($managed.wormS3AccessKeyIdExistingSecret | default dict) "envName" "CLAWQL_WORM_S3_ACCESS_KEY_ID" "defaultKey" "wormS3AccessKeyId") }}
+{{ include "clawql-mcp.managedOptionalSecretEnv" (dict "secret" ($managed.wormS3SecretAccessKeyExistingSecret | default dict) "envName" "CLAWQL_WORM_S3_SECRET_ACCESS_KEY" "defaultKey" "wormS3SecretAccessKey") }}
+{{- end }}
+{{- end }}
+{{- end }}
+
 {{/* Hosted console Vault address. Empty managed.vaultAddr uses the in-cluster Vault service. */}}
 {{- define "clawql-mcp.dashboardManagedVaultAddr" -}}
 {{- $managed := .Values.dashboard.managed | default dict -}}

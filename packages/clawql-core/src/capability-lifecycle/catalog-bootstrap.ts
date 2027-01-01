@@ -111,6 +111,17 @@ export function clearProcessRegisteredCapabilityToolsForTests(): void {
 /** ATR family tokens issued on API keys (`execute` / `search` / `memory` / `read`). */
 function toolMatchesAtrFamily(toolName: string, family: string): boolean {
   if (family === "*" || family === toolName) return true;
+  // Same core tools the ATR check allows for any non-empty key scope.
+  if (
+    toolName === "cache" ||
+    toolName === "docs_search" ||
+    toolName === "audit" ||
+    toolName === "resume" ||
+    toolName === "console_link" ||
+    toolName.startsWith("skills_")
+  ) {
+    return true;
+  }
   if (family === "execute") {
     return toolName === "execute" || toolName.startsWith("execute_") || toolName === "proxy_call";
   }

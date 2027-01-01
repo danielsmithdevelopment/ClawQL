@@ -59,7 +59,8 @@ export type ConnectionItem = {
   readonly detailTitle: string;
   readonly detailSubtitle: string;
   readonly accounts: ConnectionAccount[];
-  readonly ops: {
+  /** Operation counts by policy. Absent when nothing counted them. */
+  readonly ops?: {
     readonly readsAllowed: number;
     readonly writesMandate: number;
     readonly deletesBlocked: number;

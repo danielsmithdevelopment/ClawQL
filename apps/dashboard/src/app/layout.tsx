@@ -53,12 +53,12 @@ export const metadata: Metadata = managed
 export const viewport: Viewport = {
   themeColor: managed
     ? [
-        { media: "(prefers-color-scheme: light)", color: "#eef0f4" },
-        { media: "(prefers-color-scheme: dark)", color: "#0f172a" },
+        { media: "(prefers-color-scheme: light)", color: "#f3f3f1" },
+        { media: "(prefers-color-scheme: dark)", color: "#1e2326" },
       ]
     : [
-        { media: "(prefers-color-scheme: light)", color: "#faf8f5" },
-        { media: "(prefers-color-scheme: dark)", color: "#0f1419" },
+        { media: "(prefers-color-scheme: light)", color: "#f3f3f1" },
+        { media: "(prefers-color-scheme: dark)", color: "#131719" },
       ],
   width: "device-width",
   initialScale: 1,
@@ -120,7 +120,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
           "min-h-dvh antialiased",
           managedSurface
             ? "overflow-hidden bg-[var(--cloud-canvas)] text-slate-900"
-            : "overflow-hidden bg-zinc-950 text-zinc-100"
+            : "overflow-hidden bg-claw-bg text-zinc-100"
         )}
       >
         {managedSurface ? <RegisterPwa /> : null}

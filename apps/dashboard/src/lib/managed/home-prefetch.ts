@@ -21,7 +21,12 @@ const UNVERIFIED_CHAIN: ManagedAuditApiChain = {
   detail: "Chain verification has not run yet.",
 };
 
+/** Parts of Home that come from their own request, by the name shown on the page. */
+export type ManagedHomePart = "Review" | "Usage" | "Activity" | "Gateway";
+
 export type ManagedHomeBundle = {
+  /** Parts whose request failed. Their data below is a placeholder, not an answer. */
+  failed: readonly ManagedHomePart[];
   review: Awaited<ReturnType<typeof fetchManagedReview>>;
   usage: Awaited<ReturnType<typeof fetchManagedUsage>> | null;
   audit: Awaited<ReturnType<typeof fetchManagedAudit>>;
@@ -39,24 +44,32 @@ export function isManagedHomePath(path: string): boolean {
 }
 
 export function loadManagedHome(): Promise<ManagedHomeBundle> {
+  const failed: ManagedHomePart[] = [];
+  const orElse =
+    <T>(part: ManagedHomePart, placeholder: T) =>
+    (): T => {
+      failed.push(part);
+      return placeholder;
+    };
   return Promise.all([
-    fetchManagedReview().catch(() => ({
-      items: [],
-      policies: [],
-      source: "live" as const,
-    })),
-    fetchManagedUsage().catch(() => null),
-    fetchManagedAudit().catch(() => ({
-      entries: [],
-      incident: null,
-      chain: UNVERIFIED_CHAIN,
-      source: "live" as const,
-    })),
-    fetchManagedGateway().catch(() => null),
+    fetchManagedReview().catch(
+      orElse("Review", { items: [], policies: [], source: "live" as const })
+    ),
+    fetchManagedUsage().catch(orElse("Usage", null)),
+    fetchManagedAudit().catch(
+      orElse("Activity", {
+        entries: [],
+        incident: null,
+        chain: UNVERIFIED_CHAIN,
+        source: "live" as const,
+      })
+    ),
+    fetchManagedGateway().catch(orElse("Gateway", null)),
     fetchManagedOnboardingChecklist()
       .then((res) => res.checklist)
       .catch(() => null),
   ]).then(([review, usage, audit, gateway, onboarding]) => ({
+    failed: [...failed].sort(),
     review,
     usage,
     audit,

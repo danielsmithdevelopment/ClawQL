@@ -1,22 +1,22 @@
-'use client'
+"use client";
 
-import Link from 'next/link'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import Link from "next/link";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { PRODUCT_CLOUD_ORIGIN } from 'clawql-core/product-identity'
-import { FirstRunChecklist } from '@/components/managed/FirstRunChecklist'
-import { PageChrome } from '@/components/managed/PageChrome'
-import { PageErrorState, PageLoadingState } from '@/components/managed/PageState'
-import { StatusDot } from '@/components/managed/StatusDot'
-import { useManagedSession } from '@/components/managed/ManagedSessionProvider'
-import { type ManagedAuditApiChain } from '@/lib/managed/client'
-import type { OnboardingChecklistState } from '@/lib/managed/live/onboarding-checklist'
+import { FirstRunChecklist } from "@/components/managed/FirstRunChecklist";
+import { PageChrome } from "@/components/managed/PageChrome";
+import { PageErrorState, PageLoadingState } from "@/components/managed/PageState";
+import { StatusDot } from "@/components/managed/StatusDot";
+import { useManagedSession } from "@/components/managed/ManagedSessionProvider";
+import { type ManagedAuditApiChain } from "@/lib/managed/client";
+import type { OnboardingChecklistState } from "@/lib/managed/live/onboarding-checklist";
 import {
   loadManagedHome,
   peekManagedHomePrefetch,
   readResolvedManagedHome,
   type ManagedHomeBundle,
-} from '@/lib/managed/home-prefetch'
+  type ManagedHomePart,
+} from "@/lib/managed/home-prefetch";
 import {
   auditChainStatusCopy,
   buildNeedsYouItems,
@@ -24,76 +24,89 @@ import {
   spendVsForecastFromUsage,
   type NeedsYouItem,
   type SpendVsForecast,
-} from '@/lib/managed/home-model'
-import type { HomeActivityItem, HomeStatusCard } from '@/lib/managed/fixtures'
-import { cn } from '@/lib/utils'
+} from "@/lib/managed/home-model";
+import type { HomeActivityItem, HomeStatusCard } from "@/lib/managed/fixtures";
+import { cn } from "@/lib/utils";
 
 function copyText(value: string) {
-  void navigator.clipboard?.writeText(value)
+  void navigator.clipboard?.writeText(value);
 }
 
 const UNVERIFIED_CHAIN: ManagedAuditApiChain = {
-  status: 'unverified',
+  status: "unverified",
   verifiedAt: null,
   entries: 0,
   latestRoot: null,
-  detail: 'Chain verification has not run yet.',
-}
+  detail: "Chain verification has not run yet.",
+};
+
+const NOT_LOADED = "Could not load";
 
 function homeViewFromBundle(bundle: ManagedHomeBundle, orgName: string) {
-  const usage = bundle.usage?.usage
-  const reviewItems = Array.isArray(bundle.review?.items) ? bundle.review.items : []
-  const auditEntries = Array.isArray(bundle.audit?.entries) ? bundle.audit.entries : []
-  const nextNeedsYou = [...buildNeedsYouItems(reviewItems)]
-  const nextSpend = usage ? spendVsForecastFromUsage(usage) : null
-  const nextChain = bundle.audit?.chain ?? UNVERIFIED_CHAIN
-  const chainCopy = auditChainStatusCopy(nextChain)
+  const usage = bundle.usage?.usage;
+  const reviewItems = Array.isArray(bundle.review?.items) ? bundle.review.items : [];
+  const auditEntries = Array.isArray(bundle.audit?.entries) ? bundle.audit.entries : [];
+  const nextNeedsYou = [...buildNeedsYouItems(reviewItems)];
+  const nextSpend = usage ? spendVsForecastFromUsage(usage) : null;
+  const nextChain = bundle.audit?.chain ?? UNVERIFIED_CHAIN;
+  const chainCopy = auditChainStatusCopy(nextChain);
+  const failed = new Set(bundle.failed);
   const cards: HomeStatusCard[] = [
     {
-      id: 'review',
-      label: 'Needs you',
-      value: nextNeedsYou.length === 0 ? 'Nothing waiting' : `${nextNeedsYou.length} pending`,
-      tone: nextNeedsYou.length === 0 ? 'ok' : 'warn',
-      href: '/review',
-      linkLabel: nextNeedsYou.length > 0 ? 'Open Review' : undefined,
+      id: "review",
+      label: "Needs you",
+      value: failed.has("Review")
+        ? NOT_LOADED
+        : nextNeedsYou.length === 0
+          ? "Nothing waiting"
+          : `${nextNeedsYou.length} pending`,
+      tone: failed.has("Review") || nextNeedsYou.length > 0 ? "warn" : "ok",
+      href: "/review",
+      linkLabel: nextNeedsYou.length > 0 ? "Open Review" : undefined,
     },
     {
-      id: 'budget',
-      label: 'Spend vs forecast',
-      value: nextSpend?.summaryLabel ?? 'No spend yet',
+      id: "budget",
+      label: "Spend vs forecast",
+      value: failed.has("Usage") ? NOT_LOADED : (nextSpend?.summaryLabel ?? "No spend yet"),
       tone:
-        nextSpend && nextSpend.monthBudget > 0 && nextSpend.monthSpent / nextSpend.monthBudget > 0.8
-          ? 'warn'
-          : 'ok',
+        failed.has("Usage") ||
+        (nextSpend &&
+          nextSpend.monthBudget > 0 &&
+          nextSpend.monthSpent / nextSpend.monthBudget > 0.8)
+          ? "warn"
+          : "ok",
       progress:
         nextSpend && nextSpend.monthBudget > 0
           ? { value: nextSpend.monthSpent, max: nextSpend.monthBudget }
           : undefined,
-      href: '/usage',
-      linkLabel: 'Usage & billing',
+      href: "/usage",
+      linkLabel: "Usage & billing",
     },
     {
-      id: 'audit',
-      label: 'Audit chain',
-      value: chainCopy.showVerified
-        ? 'Verified'
-        : nextChain.status === 'failed'
-          ? 'Verification failed'
-          : 'Not verified',
-      tone: chainCopy.tone === 'neutral' ? 'ok' : chainCopy.tone,
-      href: '/audit',
-      linkLabel: 'Open audit log',
+      id: "audit",
+      label: "Audit chain",
+      value: failed.has("Activity")
+        ? NOT_LOADED
+        : chainCopy.showVerified
+          ? "Verified"
+          : nextChain.status === "failed"
+            ? "Verification failed"
+            : "Not verified",
+      tone: failed.has("Activity") ? "warn" : chainCopy.tone === "neutral" ? "ok" : chainCopy.tone,
+      href: "/audit",
+      linkLabel: "Open audit log",
     },
     {
-      id: 'connections',
-      label: 'Org',
-      value: orgName || 'Your organization',
-      tone: 'ok',
-      href: '/connections',
-      linkLabel: 'Connections & keys',
+      id: "connections",
+      label: "Org",
+      value: orgName || "Your organization",
+      tone: "ok",
+      href: "/connections",
+      linkLabel: "Connections & keys",
     },
-  ]
+  ];
   return {
+    failed: bundle.failed,
     status: cards,
     needsYou: nextNeedsYou,
     spend: nextSpend,
@@ -103,137 +116,140 @@ function homeViewFromBundle(bundle: ManagedHomeBundle, orgName: string) {
       kind: e.action,
       summary: `${e.actor} · ${e.outcome}`,
     })),
-    gatewayBase: bundle.gateway?.base?.trim() || PRODUCT_CLOUD_ORIGIN,
+    gatewayBase: bundle.gateway?.base?.trim() || null,
     endpoints: Array.isArray(bundle.gateway?.endpoints) ? bundle.gateway.endpoints : [],
-  }
+  };
 }
 
 export function HomePage() {
-  const session = useManagedSession()
-  const prefetched = readResolvedManagedHome()
-  const initial = prefetched ? homeViewFromBundle(prefetched, session.orgName) : null
-  const [status, setStatus] = useState<HomeStatusCard[]>(initial?.status ?? [])
-  const [needsYou, setNeedsYou] = useState<NeedsYouItem[]>(initial?.needsYou ?? [])
-  const [spend, setSpend] = useState<SpendVsForecast | null>(initial?.spend ?? null)
-  const [activity, setActivity] = useState<HomeActivityItem[]>(initial?.activity ?? [])
-  const [chain, setChain] = useState<ManagedAuditApiChain>(initial?.chain ?? UNVERIFIED_CHAIN)
-  const [gatewayBase, setGatewayBase] = useState(initial?.gatewayBase ?? PRODUCT_CLOUD_ORIGIN)
+  const session = useManagedSession();
+  const prefetched = readResolvedManagedHome();
+  const initial = prefetched ? homeViewFromBundle(prefetched, session.orgName) : null;
+  const [status, setStatus] = useState<HomeStatusCard[]>(initial?.status ?? []);
+  const [needsYou, setNeedsYou] = useState<NeedsYouItem[]>(initial?.needsYou ?? []);
+  const [spend, setSpend] = useState<SpendVsForecast | null>(initial?.spend ?? null);
+  const [activity, setActivity] = useState<HomeActivityItem[]>(initial?.activity ?? []);
+  const [chain, setChain] = useState<ManagedAuditApiChain>(initial?.chain ?? UNVERIFIED_CHAIN);
+  const [gatewayBase, setGatewayBase] = useState(initial?.gatewayBase ?? null);
   const [endpoints, setEndpoints] = useState<readonly { path: string; description: string }[]>(
-    initial?.endpoints ?? [],
-  )
+    initial?.endpoints ?? []
+  );
   const [checklist, setChecklist] = useState<OnboardingChecklistState | null>(
-    prefetched?.onboarding ?? null,
-  )
-  const [loading, setLoading] = useState(!initial)
-  const [loadError, setLoadError] = useState<string | null>(null)
-  const [searchQuery, setSearchQuery] = useState('')
-  const [copiedTarget, setCopiedTarget] = useState<string | null>(null)
+    prefetched?.onboarding ?? null
+  );
+  const [failed, setFailed] = useState<readonly ManagedHomePart[]>(initial?.failed ?? []);
+  const [loading, setLoading] = useState(!initial);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [copiedTarget, setCopiedTarget] = useState<string | null>(null);
 
   const reloadHome = useCallback(() => {
-    setLoading(true)
-    setLoadError(null)
+    setLoading(true);
+    setLoadError(null);
     void loadManagedHome()
       .then((bundle) => {
-        const view = homeViewFromBundle(bundle, session.orgName)
-        setStatus(view.status)
-        setNeedsYou(view.needsYou)
-        setSpend(view.spend)
-        setChain(view.chain)
-        setActivity(view.activity)
+        const view = homeViewFromBundle(bundle, session.orgName);
+        setFailed(view.failed);
+        setStatus(view.status);
+        setNeedsYou(view.needsYou);
+        setSpend(view.spend);
+        setChain(view.chain);
+        setActivity(view.activity);
         if (bundle.onboarding !== undefined) {
-          setChecklist(bundle.onboarding ?? null)
+          setChecklist(bundle.onboarding ?? null);
         }
         if (bundle.gateway) {
-          setGatewayBase(view.gatewayBase)
-          setEndpoints(view.endpoints)
+          setGatewayBase(view.gatewayBase);
+          setEndpoints(view.endpoints);
         }
-        setLoading(false)
+        setLoading(false);
       })
       .catch((err: unknown) => {
         setLoadError(
-          err instanceof Error
-            ? err.message
-            : 'Could not load organization status from the server.',
-        )
-        setLoading(false)
-      })
-  }, [session.orgName])
+          err instanceof Error ? err.message : "Could not load organization status from the server."
+        );
+        setLoading(false);
+      });
+  }, [session.orgName]);
 
   useEffect(() => {
-    if (readResolvedManagedHome()) return
-    let cancelled = false
+    if (readResolvedManagedHome()) return;
+    let cancelled = false;
     void (peekManagedHomePrefetch() ?? loadManagedHome())
       .then((bundle) => {
-        if (cancelled) return
-        const view = homeViewFromBundle(bundle, session.orgName)
-        setStatus(view.status)
-        setNeedsYou(view.needsYou)
-        setSpend(view.spend)
-        setChain(view.chain)
-        setActivity(view.activity)
+        if (cancelled) return;
+        const view = homeViewFromBundle(bundle, session.orgName);
+        setFailed(view.failed);
+        setStatus(view.status);
+        setNeedsYou(view.needsYou);
+        setSpend(view.spend);
+        setChain(view.chain);
+        setActivity(view.activity);
         if (bundle.onboarding !== undefined) {
-          setChecklist(bundle.onboarding ?? null)
+          setChecklist(bundle.onboarding ?? null);
         }
         if (bundle.gateway) {
-          setGatewayBase(view.gatewayBase)
+          setGatewayBase(view.gatewayBase);
           // Live empty + anti-demo mocks must not leave endpoints undefined (`.map` crash).
-          setEndpoints(view.endpoints)
+          setEndpoints(view.endpoints);
         }
-        setLoadError(null)
-        setLoading(false)
+        setLoadError(null);
+        setLoading(false);
       })
       .catch((err: unknown) => {
-        if (cancelled) return
+        if (cancelled) return;
         setLoadError(
-          err instanceof Error
-            ? err.message
-            : 'Could not load organization status from the server.',
-        )
-        setLoading(false)
-      })
+          err instanceof Error ? err.message : "Could not load organization status from the server."
+        );
+        setLoading(false);
+      });
     return () => {
-      cancelled = true
-    }
-  }, [session.orgName])
+      cancelled = true;
+    };
+  }, [session.orgName]);
 
-  const normalizedQuery = searchQuery.trim().toLowerCase()
+  const normalizedQuery = searchQuery.trim().toLowerCase();
   const visibleNeedsYou = useMemo(() => {
-    if (!normalizedQuery) return needsYou
+    if (!normalizedQuery) return needsYou;
     return needsYou.filter((item) =>
-      `${item.title} ${item.body} ${item.meta} ${item.badge}`.toLowerCase().includes(normalizedQuery),
-    )
-  }, [needsYou, normalizedQuery])
+      `${item.title} ${item.body} ${item.meta} ${item.badge}`
+        .toLowerCase()
+        .includes(normalizedQuery)
+    );
+  }, [needsYou, normalizedQuery]);
   const visibleActivity = useMemo(() => {
-    if (!normalizedQuery) return activity
+    if (!normalizedQuery) return activity;
     return activity.filter((item) =>
-      `${item.kind} ${item.summary}`.toLowerCase().includes(normalizedQuery),
-    )
-  }, [activity, normalizedQuery])
+      `${item.kind} ${item.summary}`.toLowerCase().includes(normalizedQuery)
+    );
+  }, [activity, normalizedQuery]);
   const visibleEndpoints = useMemo(() => {
-    if (!normalizedQuery) return endpoints
+    if (!normalizedQuery) return endpoints;
     return endpoints.filter((ep) =>
-      `${ep.path} ${ep.description}`.toLowerCase().includes(normalizedQuery),
-    )
-  }, [endpoints, normalizedQuery])
+      `${ep.path} ${ep.description}`.toLowerCase().includes(normalizedQuery)
+    );
+  }, [endpoints, normalizedQuery]);
 
   const handleCopy = (target: string, value: string) => {
-    copyText(value)
-    setCopiedTarget(target)
+    copyText(value);
+    setCopiedTarget(target);
     window.setTimeout(() => {
-      setCopiedTarget((current) => (current === target ? null : current))
-    }, 2000)
-  }
+      setCopiedTarget((current) => (current === target ? null : current));
+    }, 2000);
+  };
 
-  const chainCopy = auditChainStatusCopy(chain)
+  const chainCopy = auditChainStatusCopy(chain);
 
   return (
     <PageChrome
-      crumbs={['Home']}
-      title={`Welcome back, ${session.displayName.split(' ')[0]}`}
+      crumbs={["Home"]}
+      title={`Welcome back, ${session.displayName.split(" ")[0]}`}
       description={
         needsYou.length > 0
-          ? `${needsYou.length} thing${needsYou.length === 1 ? '' : 's'} need you, and everything else is running.`
-          : 'Nothing waiting on you — everything else is ready when you are.'
+          ? `${needsYou.length} thing${needsYou.length === 1 ? "" : "s"} need you, and everything else is running.`
+          : loading || loadError || failed.length > 0
+            ? "Your organization at a glance."
+            : "Nothing waiting on you — everything else is ready when you are."
       }
       actions={
         <Link
@@ -244,10 +260,10 @@ export function HomePage() {
         </Link>
       }
     >
-      {loadError ? (
+      {loadError || failed.length > 0 ? (
         <PageErrorState
           title="Could not load Home"
-          detail={loadError}
+          detail={loadError ?? `These parts did not load: ${failed.join(", ")}.`}
           nextStep="Check your connection and try again, or sign in again if your session expired."
           onRetry={reloadHome}
           testId="home-load-error"
@@ -320,7 +336,10 @@ export function HomePage() {
         >
           <div className="rounded-xl border border-slate-200/80 bg-white px-3.5 py-3 shadow-sm shadow-slate-900/5">
             <p className="text-xs font-medium text-slate-500">Spent this period</p>
-            <p className="mt-1.5 text-lg font-semibold text-slate-900" data-testid="home-month-spent">
+            <p
+              className="mt-1.5 text-lg font-semibold text-slate-900"
+              data-testid="home-month-spent"
+            >
               {spend.spentLabel}
             </p>
             <p className="mt-1 text-xs text-slate-500">
@@ -350,7 +369,11 @@ export function HomePage() {
               className="rounded-lg border border-dashed border-slate-200 bg-slate-50/70 px-3 py-6 text-center text-sm text-slate-500"
               data-testid="home-empty-needs-you"
             >
-              {normalizedQuery ? 'No waiting items match your search.' : NEEDS_YOU_EMPTY}
+              {failed.includes("Review")
+                ? NOT_LOADED
+                : normalizedQuery
+                  ? "No waiting items match your search."
+                  : NEEDS_YOU_EMPTY}
             </p>
           ) : (
             <ul className="space-y-3">
@@ -360,10 +383,10 @@ export function HomePage() {
                     <h3 className="text-sm font-semibold text-slate-900">{item.title}</h3>
                     <span
                       className={cn(
-                        'rounded-md px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide',
-                        item.badgeTone === 'warn'
-                          ? 'bg-amber-100 text-amber-800'
-                          : 'bg-slate-200 text-slate-700',
+                        "rounded-md px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide",
+                        item.badgeTone === "warn"
+                          ? "bg-amber-100 text-amber-800"
+                          : "bg-slate-200 text-slate-700"
                       )}
                     >
                       {item.badge}
@@ -392,17 +415,17 @@ export function HomePage() {
               Activity
               <span
                 className={cn(
-                  'inline-flex items-center gap-1 text-xs font-normal',
-                  chainCopy.tone === 'ok'
-                    ? 'text-emerald-700'
-                    : chainCopy.tone === 'danger'
-                      ? 'text-rose-700'
-                      : 'text-amber-800',
+                  "inline-flex items-center gap-1 text-xs font-normal",
+                  chainCopy.tone === "ok"
+                    ? "text-emerald-700"
+                    : chainCopy.tone === "danger"
+                      ? "text-rose-700"
+                      : "text-amber-800"
                 )}
                 data-testid="home-audit-chain-status"
               >
-                <StatusDot tone={chainCopy.tone === 'neutral' ? 'ok' : chainCopy.tone} />
-                {chainCopy.label}
+                <StatusDot tone={chainCopy.tone === "neutral" ? "ok" : chainCopy.tone} />
+                {failed.includes("Activity") ? NOT_LOADED : chainCopy.label}
               </span>
             </h2>
             <Link
@@ -417,9 +440,11 @@ export function HomePage() {
               className="rounded-lg border border-dashed border-slate-200 bg-slate-50/70 px-3 py-6 text-center text-sm text-slate-500"
               data-testid="home-empty-activity"
             >
-              {normalizedQuery
-                ? 'No audit activity matches your search.'
-                : 'No audit activity yet for this org.'}
+              {failed.includes("Activity")
+                ? NOT_LOADED
+                : normalizedQuery
+                  ? "No audit activity matches your search."
+                  : "No audit activity yet for this org."}
             </p>
           ) : (
             <ol className="space-y-3 border-l border-slate-200 pl-3">
@@ -469,14 +494,16 @@ export function HomePage() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-sm font-semibold text-slate-900">Your gateway</h2>
           <div className="flex max-w-full flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1 font-mono text-xs text-slate-700">
-            <span className="break-all">{gatewayBase}</span>
-            <button
-              type="button"
-              className="inline-flex min-h-11 items-center px-2 font-sans text-xs font-medium text-sky-700 hover:underline"
-              onClick={() => handleCopy('gateway', gatewayBase)}
-            >
-              {copiedTarget === 'gateway' ? 'Copied' : 'Copy'}
-            </button>
+            <span className="break-all">{gatewayBase ?? NOT_LOADED}</span>
+            {gatewayBase ? (
+              <button
+                type="button"
+                className="inline-flex min-h-11 items-center px-2 font-sans text-xs font-medium text-sky-700 hover:underline"
+                onClick={() => handleCopy("gateway", gatewayBase)}
+              >
+                {copiedTarget === "gateway" ? "Copied" : "Copy"}
+              </button>
+            ) : null}
           </div>
         </div>
         <ul className="mt-4 divide-y divide-slate-100">
@@ -486,17 +513,19 @@ export function HomePage() {
                 <p className="break-all font-mono text-sm font-medium text-slate-900">{ep.path}</p>
                 <p className="text-xs text-slate-500">{ep.description}</p>
               </div>
-              <button
-                type="button"
-                className="inline-flex min-h-11 items-center px-2 text-xs font-medium text-sky-700 hover:underline"
-                onClick={() => handleCopy(ep.path, `${gatewayBase}${ep.path}`)}
-              >
-                {copiedTarget === ep.path ? 'Copied' : 'Copy'}
-              </button>
+              {gatewayBase ? (
+                <button
+                  type="button"
+                  className="inline-flex min-h-11 items-center px-2 text-xs font-medium text-sky-700 hover:underline"
+                  onClick={() => handleCopy(ep.path, `${gatewayBase}${ep.path}`)}
+                >
+                  {copiedTarget === ep.path ? "Copied" : "Copy"}
+                </button>
+              ) : null}
             </li>
           ))}
         </ul>
       </section>
     </PageChrome>
-  )
+  );
 }

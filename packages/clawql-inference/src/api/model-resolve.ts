@@ -20,6 +20,11 @@ export type ResolvedModel = {
 export type ResolveRequestModelOptions = {
   /** mlx_lm.server expects the local weights path, not a Hugging Face slug. */
   readonly mlxUpstreamModel?: string;
+  /**
+   * Try an unknown name without a provider on a local runtime. Off for hosted, where no
+   * local runtime exists and the caller should hear that the model is not available.
+   */
+  readonly tryUnknownLocally?: boolean;
 };
 
 function mlxUpstream(catalogUpstream: string, options?: ResolveRequestModelOptions): string {
@@ -105,6 +110,8 @@ export function resolveRequestModel(
       publicModelId: resolvedId,
     };
   }
+
+  if (options?.tryUnknownLocally === false) return null;
 
   if (registry.has("ollama")) {
     return {

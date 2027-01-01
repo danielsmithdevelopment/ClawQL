@@ -59,7 +59,8 @@ export const onRequestError: Instrumentation.onRequestError = async (err, reques
     const { captureManagedServerError, safeHeadersForCapture } =
       await import("@/lib/managed/error-capture");
     captureManagedServerError(err, {
-      route: request.path,
+      // The query can carry an invite token or a sign-in code.
+      route: request.path.split("?")[0],
       method: request.method,
       routeType: context.routeType,
       detail: context.routePath,

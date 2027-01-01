@@ -88,6 +88,8 @@ export type PaymentWormEventLike = {
 
 export type InferenceCallLike = {
   timestamp?: string;
+  orgId?: string;
+  actor?: string;
   correlationId?: string;
   modelId: string;
   provider?: string;
@@ -102,6 +104,9 @@ export type InferenceCallLike = {
 
 export type InferenceResultLike = {
   timestamp?: string;
+  orgId?: string;
+  /** Person or service the API key belongs to. */
+  actor?: string;
   correlationId?: string;
   modelId: string;
   provider?: string;
@@ -211,6 +216,8 @@ export const wormInputFromInferenceCall = (
     virtualKeyId: input.virtualKeyId,
     metadata: {
       source: "inference",
+      orgId: input.orgId,
+      actor: input.actor,
       modelId: input.modelId,
       provider: input.provider,
       model: input.model,
@@ -233,6 +240,8 @@ export const wormInputFromInferenceResult = (
     virtualKeyId: input.virtualKeyId,
     metadata: {
       source: "inference",
+      orgId: input.orgId,
+      actor: input.actor,
       modelId: input.modelId,
       provider: input.provider,
       tier: input.tier,

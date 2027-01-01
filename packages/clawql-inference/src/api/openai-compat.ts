@@ -1,10 +1,23 @@
 import { randomUUID } from "node:crypto";
-import express, { type Request, type Response } from "express";
-import type { ChatMessage, InferenceGateway } from "../gateway.js";
+import express, { type ErrorRequestHandler, type Request, type Response } from "express";
+import { Effect } from "effect";
+import type {
+  ChatMessage,
+  InferenceGateway,
+  InferenceRequest,
+  InferenceUsage,
+} from "../gateway.js";
+import { appendInferenceResultWorm } from "../observability/observed-gateway.js";
 import { getProviderAdapter } from "../providers/registry.js";
-import type { InferenceProviderAdapter, ProviderRegistry } from "../providers/types.js";
+import { withProviderTimeout } from "../providers/timeout.js";
+import type {
+  InferenceCompleteOptions,
+  InferenceProviderAdapter,
+  ProviderRegistry,
+} from "../providers/types.js";
 import type { VirtualKeyRequest } from "./auth.js";
 import { resolveRequestModel } from "./model-resolve.js";
+import { isHostedInferenceMode } from "../policy/hosted-mode.js";
 import { DEFAULT_INFERENCE_MODEL_CATALOG } from "../catalog/index.js";
 import { createModelsHandlers } from "./models.js";
 import { sendOpenAiError } from "./openai-errors.js";
@@ -12,6 +25,7 @@ import {
   openAiStreamHeaders,
   streamBufferedCompletion,
   streamCompletionAsOpenAiSse,
+  writeSse,
 } from "./stream.js";
 import {
   claimInferenceCall,
@@ -51,6 +65,7 @@ async function recordPassthroughCall(opts: {
   model: string;
   publicModelId: string;
   correlationId?: string;
+  orgId?: string;
   team?: string;
   virtualKeyId?: string;
   latencyMs: number;
@@ -66,6 +81,7 @@ async function recordPassthroughCall(opts: {
           messages: opts.messages,
           model: opts.publicModelId,
           correlationId: opts.correlationId,
+          orgId: opts.orgId,
           team: opts.team,
           virtualKeyId: opts.virtualKeyId,
         },
@@ -113,8 +129,9 @@ function readCorrelationId(req: Request, body?: OpenAiChatCompletionRequest): st
   return body?.user?.trim() || undefined;
 }
 
+/** Key formats we issue or store. Their separators (`_`, `-`, `.`) are part of the key. */
 const SECRET_PROMPT_RE =
-  /\b(?:sk|rk|pk|cqk)_[A-Za-z0-9]{8,}\b|\bFAKE_STAGING_SECRET_[A-Za-z0-9_]+\b|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:api[_-]?key|secret|password)\s*[:=]\s*\S{8,}/i;
+  /\b(?:sk|rk|pk|cqk|whsec|gh[opsur]|github_pat|clpair|clrnr)_[A-Za-z0-9_.-]{8,}|\bxox[a-z]-[A-Za-z0-9-]{8,}|\bhv[bs]\.[A-Za-z0-9_-]{8,}|\bFAKE_STAGING_SECRET_[A-Za-z0-9_]+\b|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:api[_-]?key|secret|password)\s*[:=]\s*\S{8,}/i;
 
 /** INF-12: a prompt that carries a secret or tainted memory label is refused before the provider sees it. */
 export function inferenceSecretPolicyBlock(messages: readonly ChatMessage[]): string | null {
@@ -261,6 +278,7 @@ async function tryToolCallingPassthrough(opts: {
   reqBody: Record<string, unknown>;
   res: Response;
   env: NodeJS.ProcessEnv;
+  orgId?: string;
   team?: string;
   virtualKeyId?: string;
   correlationId?: string;
@@ -297,6 +315,7 @@ async function tryToolCallingPassthrough(opts: {
       model: opts.resolvedModel,
       publicModelId: opts.publicModelId,
       correlationId: opts.correlationId,
+      orgId: opts.orgId,
       team: opts.team,
       virtualKeyId: opts.virtualKeyId,
       latencyMs: Date.now() - started,
@@ -330,6 +349,7 @@ async function tryToolCallingPassthrough(opts: {
     model: opts.resolvedModel,
     publicModelId: opts.publicModelId,
     correlationId: opts.correlationId,
+    orgId: opts.orgId,
     team: opts.team,
     virtualKeyId: opts.virtualKeyId,
     latencyMs: Date.now() - started,
@@ -337,6 +357,150 @@ async function tryToolCallingPassthrough(opts: {
     usage: usageFromOpenAiPayload(rewritten),
   });
   return true;
+}
+
+type InferenceCaller = Pick<
+  InferenceRequest,
+  "orgId" | "userId" | "virtualKeyId" | "apiKeyId" | "correlationId"
+>;
+
+async function auditInferenceFailure(input: {
+  readonly caller: InferenceCaller;
+  readonly modelId: string;
+  readonly provider: string;
+  readonly detail: string;
+  readonly env: NodeJS.ProcessEnv;
+}): Promise<void> {
+  await Effect.runPromise(
+    appendInferenceResultWorm(
+      {
+        request: input.caller,
+        modelId: input.modelId,
+        provider: input.provider,
+        ok: false,
+        latencyMs: 0,
+        detail: input.detail,
+      },
+      input.env
+    )
+  );
+}
+
+export const INFERENCE_BODY_LIMIT = "2mb";
+
+/** Answer an unreadable request body as OpenAI clients expect, and record who sent it. */
+export function createInferenceBodyErrorHandler(env: NodeJS.ProcessEnv): ErrorRequestHandler {
+  return async (error: { type?: string }, req, res, next) => {
+    const refusal =
+      error.type === "entity.too.large"
+        ? { status: 413, message: "This request is larger than 2 MB. Send a shorter prompt." }
+        : error.type === "entity.parse.failed"
+          ? { status: 400, message: "The request body is not valid JSON." }
+          : undefined;
+    if (!refusal || res.headersSent) {
+      next(error);
+      return;
+    }
+    const { issuedKeyOrgFromHeaders } = await import("./issued-key-org.js");
+    const keyOrg = await issuedKeyOrgFromHeaders(req.headers, env);
+    if (keyOrg) {
+      await auditInferenceFailure({
+        caller: { orgId: keyOrg.orgId, userId: keyOrg.ownerUserId, apiKeyId: keyOrg.keyId },
+        modelId: "",
+        provider: "",
+        detail: refusal.message,
+        env,
+      });
+    }
+    sendOpenAiError(res, refusal.status, refusal.message, "invalid_request_error");
+  };
+}
+
+/** Stream one provider answer, then record its tokens and audit it like a buffered one. */
+async function streamAdapterCompletion(input: {
+  readonly res: Response;
+  readonly env: NodeJS.ProcessEnv;
+  readonly adapter: InferenceProviderAdapter;
+  readonly resolved: { readonly provider: string; readonly model: string };
+  readonly publicModelId: string;
+  readonly messages: ChatMessage[];
+  readonly options: InferenceCompleteOptions;
+  readonly completionId: string;
+  readonly created: number;
+  readonly caller: InferenceCaller;
+  readonly team?: string;
+  readonly store?: InferenceStore | null;
+  readonly onAnswered: () => Promise<void>;
+}): Promise<void> {
+  const { res, env, resolved, caller } = input;
+  const billedModelId = `${resolved.provider}/${resolved.model}`;
+  const started = Date.now();
+  let usage: InferenceUsage | undefined;
+  try {
+    await withProviderTimeout(env, async (signal) => {
+      const source = input.adapter.streamComplete!(resolved.model, input.messages, {
+        ...input.options,
+        signal,
+        onUsage: (reported) => {
+          usage = reported;
+        },
+      })[Symbol.asyncIterator]();
+      // Wait for the first piece, so a provider error is an HTTP error and not a broken 200.
+      const first = await source.next();
+      async function* chunks(): AsyncIterable<string> {
+        for (let step = first; !step.done; step = await source.next()) yield step.value;
+      }
+      await streamCompletionAsOpenAiSse(res, {
+        completionId: input.completionId,
+        model: input.publicModelId,
+        created: input.created,
+        correlationId: caller.correlationId,
+        chunks: onFirstChunk(chunks(), () => {
+          void input.onAnswered();
+        }),
+      });
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    await auditInferenceFailure({
+      caller,
+      modelId: billedModelId,
+      provider: resolved.provider,
+      detail: message,
+      env,
+    });
+    if (!res.headersSent) throw error;
+    writeSse(res, { error: { message, type: "server_error" } });
+    res.end();
+    return;
+  }
+  await recordPassthroughCall({
+    store: input.store,
+    messages: input.messages,
+    provider: resolved.provider,
+    model: resolved.model,
+    publicModelId: input.publicModelId,
+    correlationId: caller.correlationId,
+    orgId: caller.orgId,
+    team: input.team,
+    virtualKeyId: caller.virtualKeyId,
+    latencyMs: Date.now() - started,
+    responseContent: "[streamed adapter completion]",
+    usage,
+  });
+  await Effect.runPromise(
+    appendInferenceResultWorm(
+      {
+        request: caller,
+        response: { model: billedModelId, usage },
+        modelId: billedModelId,
+        provider: resolved.provider,
+        ok: true,
+        latencyMs: Date.now() - started,
+      },
+      env
+    )
+  );
 }
 
 export function createOpenAiCompatRouter(options: CreateOpenAiCompatRouterOptions): express.Router {
@@ -371,16 +535,11 @@ export function createOpenAiCompatRouter(options: CreateOpenAiCompatRouterOption
       return;
     }
 
-    const secretBlock = inferenceSecretPolicyBlock(messages);
-    if (secretBlock) {
-      sendOpenAiError(res, 403, secretBlock, "invalid_request_error");
-      return;
-    }
-
     const env = options.env ?? process.env;
     const resolved = registry
       ? resolveRequestModel(modelRaw, registry, DEFAULT_INFERENCE_MODEL_CATALOG, {
           mlxUpstreamModel: env.CLAWQL_MLX_MODEL,
+          tryUnknownLocally: !isHostedInferenceMode(env),
         })
       : null;
     const gatewayModelId = resolved?.gatewayModelId ?? modelRaw;
@@ -399,7 +558,6 @@ export function createOpenAiCompatRouter(options: CreateOpenAiCompatRouterOption
       runWithMcpRequestContext,
       getMcpRequestContext,
     } = await import("clawql-core");
-    const { Effect } = await import("effect");
     const existingCtx = getMcpRequestContext();
     const {
       issuedKeyOrgFromHeaders,
@@ -415,6 +573,33 @@ export function createOpenAiCompatRouter(options: CreateOpenAiCompatRouterOption
     });
     if (hostedV1MissingOrg(orgId, env)) {
       sendOpenAiError(res, 403, HOSTED_V1_MISSING_ORG_ERROR, "invalid_request_error");
+      return;
+    }
+    const caller = {
+      orgId,
+      userId:
+        keyOrg?.ownerUserId ??
+        existingCtx?.ownerUserId ??
+        existingCtx?.sub ??
+        (body.user?.trim() || undefined),
+      virtualKeyId: keyContext?.id,
+      apiKeyId: keyOrg?.keyId,
+      correlationId,
+    };
+    /** Answer with an error and record the refusal. No provider was called, so nothing is billed. */
+    const refuse = async (status: number, message: string): Promise<void> => {
+      await auditInferenceFailure({
+        caller,
+        modelId: gatewayModelId,
+        provider: resolved?.provider ?? "",
+        detail: message,
+        env,
+      });
+      sendOpenAiError(res, status, message, "invalid_request_error");
+    };
+    const secretBlock = inferenceSecretPolicyBlock(messages);
+    if (secretBlock) {
+      await refuse(403, secretBlock);
       return;
     }
     const policy = await Effect.runPromise(loadDocumentDataPolicyEffect({ orgId, env }));
@@ -439,17 +624,15 @@ export function createOpenAiCompatRouter(options: CreateOpenAiCompatRouterOption
         }).release;
       });
     if (messagesRefuseDocuments(messages)) {
-      sendOpenAiError(
-        res,
+      await refuse(
         403,
-        "Your company has not allowed cloud AI models to read documents, so this answer did not use them.",
-        "invalid_request_error"
+        "Your company has not allowed cloud AI models to read documents, so this answer did not use them."
       );
       return;
     }
 
     if (registry && !resolved) {
-      sendOpenAiError(res, 404, `Model '${modelRaw}' is not available`, "invalid_request_error");
+      await refuse(404, `Model '${modelRaw}' is not available`);
       return;
     }
 
@@ -487,11 +670,9 @@ export function createOpenAiCompatRouter(options: CreateOpenAiCompatRouterOption
       }
       const effectiveMessages = enrich.kind === "inject" ? enrich.messages : messages;
       if (messagesRefuseDocuments(effectiveMessages)) {
-        sendOpenAiError(
-          res,
+        await refuse(
           403,
-          "Your company has not allowed cloud AI models to read documents, so this answer did not use them.",
-          "invalid_request_error"
+          "Your company has not allowed cloud AI models to read documents, so this answer did not use them."
         );
         return;
       }
@@ -499,12 +680,6 @@ export function createOpenAiCompatRouter(options: CreateOpenAiCompatRouterOption
       if (memoryIds?.length) {
         res.setHeader("x-clawql-memory-ids", memoryIds.join(","));
       }
-      const userId =
-        keyOrg?.ownerUserId ??
-        existingCtx?.ownerUserId ??
-        existingCtx?.sub ??
-        body.user?.trim() ??
-        undefined;
       const bypassCacheHeader = req.header("x-clawql-bypass-cache")?.trim().toLowerCase();
       const cacheControlHeader = req.header("cache-control")?.trim().toLowerCase() ?? "";
       const bypassCache =
@@ -526,6 +701,7 @@ export function createOpenAiCompatRouter(options: CreateOpenAiCompatRouterOption
             reqBody: (req.body ?? {}) as Record<string, unknown>,
             res,
             env,
+            orgId,
             team: keyContext?.team,
             virtualKeyId: keyContext?.id,
             correlationId,
@@ -543,35 +719,27 @@ export function createOpenAiCompatRouter(options: CreateOpenAiCompatRouterOption
         if (resolved && registry) {
           const adapter = getProviderAdapter(registry, resolved.provider);
           if (adapter?.streamComplete) {
-            const chunks = adapter.streamComplete(
-              resolved.model,
-              effectiveMessages,
-              completeOptions
-            );
-            const started = Date.now();
             await runChargedCall(
               { env, team: keyContext?.team, model: publicModelId, correlationId },
               (modelAnswered) =>
-                streamCompletionAsOpenAiSse(res, {
+                streamAdapterCompletion({
+                  res,
+                  env,
+                  adapter,
+                  resolved,
+                  publicModelId,
+                  messages: effectiveMessages,
+                  options: completeOptions,
                   completionId,
-                  model: publicModelId,
                   created,
-                  correlationId,
-                  chunks: onFirstChunk(chunks, modelAnswered),
+                  caller,
+                  team: keyContext?.team,
+                  store,
+                  onAnswered: async () => {
+                    modelAnswered();
+                  },
                 })
             );
-            await recordPassthroughCall({
-              store,
-              messages: effectiveMessages,
-              provider: resolved.provider,
-              model: resolved.model,
-              publicModelId,
-              correlationId,
-              team: keyContext?.team,
-              virtualKeyId: keyContext?.id,
-              latencyMs: Date.now() - started,
-              responseContent: "[streamed adapter completion]",
-            });
             return;
           }
         }
@@ -587,11 +755,8 @@ export function createOpenAiCompatRouter(options: CreateOpenAiCompatRouterOption
             options.gateway.complete({
               model: gatewayCompleteModel,
               messages: effectiveMessages,
-              correlationId,
+              ...caller,
               team: keyContext?.team,
-              orgId,
-              userId,
-              virtualKeyId: keyContext?.id,
               maxTokens: body.max_tokens,
               cacheIntent,
               containsPrivateOrLocalOnlyContent,
@@ -617,11 +782,8 @@ export function createOpenAiCompatRouter(options: CreateOpenAiCompatRouterOption
           options.gateway.complete({
             model: gatewayCompleteModel,
             messages: effectiveMessages,
-            correlationId,
+            ...caller,
             team: keyContext?.team,
-            orgId,
-            userId,
-            virtualKeyId: keyContext?.id,
             maxTokens: body.max_tokens,
             cacheIntent,
             containsPrivateOrLocalOnlyContent,

@@ -384,7 +384,9 @@ describe("slow path WORM + hook enforcement", () => {
     const atrSeed = await Effect.runPromise(
       resolveCapabilitySessionSeed(["search", "sources_approve", "supabase_checkout_handoff"])
     );
-    expect(atrSeed).toEqual(["search"]);
+    expect(atrSeed).toContain("search");
+    expect(atrSeed).not.toContain("sources_approve");
+    expect(atrSeed).not.toContain("supabase_checkout_handoff");
     expect(AGENT_NEVER_ISSUED_CAPABILITIES).toContain("sources_approve");
 
     const familySeed = await Effect.runPromise(
@@ -393,6 +395,7 @@ describe("slow path WORM + hook enforcement", () => {
     expect(familySeed).toContain("execute");
     expect(familySeed).toContain("memory_ingest");
     expect(familySeed).toContain("search");
+    expect(familySeed).toContain("audit");
     clearProcessRegisteredCapabilityToolsForTests();
   });
 });

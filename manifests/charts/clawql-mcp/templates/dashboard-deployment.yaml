@@ -95,6 +95,61 @@
 {{- if not (trim (((($managed.mcpOAuthSigningSecretExistingSecret | default dict).key) | default "mcpOAuthSigningSecret") | toString)) -}}
 {{- fail "dashboard managed profile refuses to start: CLAWQL_MCP_OAUTH_SIGNING_SECRET secretKeyRef key is empty" -}}
 {{- end -}}
+{{- /* Phone pairing for local models. Hosted mode does not fall back to the signing secret. */ -}}
+{{- if trim ($managed.localInferencePairingSecret | default "") -}}
+{{- fail "dashboard managed profile refuses plaintext dashboard.managed.localInferencePairingSecret; use localInferencePairingSecretExistingSecret (secretKeyRef)" -}}
+{{- end -}}
+{{- $pairingSecret := $managed.localInferencePairingSecretExistingSecret | default dict -}}
+{{- if not (trim ($pairingSecret.name | default "")) -}}
+{{- fail "dashboard managed profile refuses to start: CLAWQL_LOCAL_INFERENCE_PAIRING_SECRET secretKeyRef is missing (set dashboard.managed.localInferencePairingSecretExistingSecret.name)" -}}
+{{- end -}}
+{{- if not (trim ((($pairingSecret.key | default "localInferencePairingSecret") | toString))) -}}
+{{- fail "dashboard managed profile refuses to start: CLAWQL_LOCAL_INFERENCE_PAIRING_SECRET secretKeyRef key is empty" -}}
+{{- end -}}
+{{- $optionalSecrets := list
+  (dict "field" "emailResendApiKey" "env" "CLAWQL_EMAIL_RESEND_API_KEY" "defaultKey" "emailResendApiKey")
+  (dict "field" "oncallWebhookUrl" "env" "CLAWQL_ONCALL_WEBHOOK_URL" "defaultKey" "oncallWebhookUrl")
+  (dict "field" "billingAlertEmail" "env" "CLAWQL_BILLING_ALERT_EMAIL" "defaultKey" "billingAlertEmail")
+  (dict "field" "supportRecoveryToken" "env" "CLAWQL_SUPPORT_RECOVERY_TOKEN" "defaultKey" "supportRecoveryToken")
+  (dict "field" "passkeyRecoveryNotifyUrl" "env" "CLAWQL_PASSKEY_RECOVERY_NOTIFY_URL" "defaultKey" "passkeyRecoveryNotifyUrl")
+  (dict "field" "passkeyEnrollNotifyUrl" "env" "CLAWQL_PASSKEY_ENROLL_NOTIFY_URL" "defaultKey" "passkeyEnrollNotifyUrl")
+  (dict "field" "oauthGoogleClientId" "env" "CLAWQL_OAUTH_GOOGLE_CLIENT_ID" "defaultKey" "oauthGoogleClientId")
+  (dict "field" "oauthGoogleClientSecret" "env" "CLAWQL_OAUTH_GOOGLE_CLIENT_SECRET" "defaultKey" "oauthGoogleClientSecret")
+  (dict "field" "oauthSlackClientId" "env" "CLAWQL_OAUTH_SLACK_CLIENT_ID" "defaultKey" "oauthSlackClientId")
+  (dict "field" "oauthSlackClientSecret" "env" "CLAWQL_OAUTH_SLACK_CLIENT_SECRET" "defaultKey" "oauthSlackClientSecret")
+  (dict "field" "oauthMicrosoftClientId" "env" "CLAWQL_OAUTH_MICROSOFT_CLIENT_ID" "defaultKey" "oauthMicrosoftClientId")
+  (dict "field" "oauthMicrosoftClientSecret" "env" "CLAWQL_OAUTH_MICROSOFT_CLIENT_SECRET" "defaultKey" "oauthMicrosoftClientSecret")
+  (dict "field" "agentChatGithubWebhookSecret" "env" "CLAWQL_AGENT_CHAT_GITHUB_WEBHOOK_SECRET" "defaultKey" "agentChatGithubWebhookSecret")
+  (dict "field" "wormS3AccessKeyId" "env" "CLAWQL_WORM_S3_ACCESS_KEY_ID" "defaultKey" "wormS3AccessKeyId")
+  (dict "field" "wormS3SecretAccessKey" "env" "CLAWQL_WORM_S3_SECRET_ACCESS_KEY" "defaultKey" "wormS3SecretAccessKey")
+-}}
+{{- range $optionalSecrets -}}
+{{- if trim (index $managed .field | default "" | toString) -}}
+{{- fail (printf "dashboard managed profile refuses plaintext dashboard.managed.%s; use %sExistingSecret (secretKeyRef)" .field .field) -}}
+{{- end -}}
+{{- $optSecret := index $managed (printf "%sExistingSecret" .field) | default dict -}}
+{{- if and (trim ($optSecret.name | default "")) (not (trim ((($optSecret.key | default .defaultKey) | toString)))) -}}
+{{- fail (printf "dashboard managed profile refuses to start: %s secretKeyRef key is empty" .env) -}}
+{{- end -}}
+{{- end -}}
+{{- $wormRemote := trim ($managed.wormRemote | default "") | lower -}}
+{{- if and $wormRemote (not (or (eq $wormRemote "s3") (eq $wormRemote "memory"))) -}}
+{{- fail (printf "dashboard managed profile refuses to start: dashboard.managed.wormRemote must be empty, memory, or s3 (got %q)" $wormRemote) -}}
+{{- end -}}
+{{- if eq $wormRemote "s3" -}}
+{{- if not (trim ($managed.wormS3Bucket | default "")) -}}
+{{- fail "dashboard managed profile refuses to start: CLAWQL_WORM_S3_BUCKET is missing (set dashboard.managed.wormS3Bucket)" -}}
+{{- end -}}
+{{- if not (trim ((($managed.wormS3AccessKeyIdExistingSecret | default dict).name | default ""))) -}}
+{{- fail "dashboard managed profile refuses to start: CLAWQL_WORM_S3_ACCESS_KEY_ID secretKeyRef is missing (set dashboard.managed.wormS3AccessKeyIdExistingSecret.name)" -}}
+{{- end -}}
+{{- if not (trim ((($managed.wormS3SecretAccessKeyExistingSecret | default dict).name | default ""))) -}}
+{{- fail "dashboard managed profile refuses to start: CLAWQL_WORM_S3_SECRET_ACCESS_KEY secretKeyRef is missing (set dashboard.managed.wormS3SecretAccessKeyExistingSecret.name)" -}}
+{{- end -}}
+{{- if and (not (trim ($managed.wormS3Region | default ""))) (not (trim ($managed.wormS3Endpoint | default ""))) -}}
+{{- fail "dashboard managed profile refuses to start: CLAWQL_WORM_S3_REGION and CLAWQL_WORM_S3_ENDPOINT are both empty. Amazon S3 needs a region. Set dashboard.managed.wormS3Region, or set wormS3Endpoint for MinIO or another S3-compatible store" -}}
+{{- end -}}
+{{- end -}}
 {{- if not (trim ($managed.supabaseUrl | default "")) -}}
 {{- fail "dashboard managed profile refuses to start: Supabase address is missing (set dashboard.managed.supabaseUrl)" -}}
 {{- end -}}
@@ -141,8 +196,8 @@
 {{- if or (not $vaultHost) (eq $vaultHost "127.0.0.1") (eq $vaultHost "localhost") (eq $vaultHost "::1") -}}
 {{- fail "dashboard managed profile refuses to start: Vault address must not be empty or loopback" -}}
 {{- end -}}
-{{- $secretEnvNames := list "CLAWQL_PENDING_DATABASE_URL" "CLAWQL_STATE_DATABASE_URL" "CLAWQL_STATE_SYSTEM_DATABASE_URL" "CLAWQL_WORM_POSTGRES_URL" "CLAWQL_SUPABASE_ANON_KEY" "NEXT_PUBLIC_SUPABASE_ANON_KEY" "CLAWQL_SUPABASE_JWT_SECRET" "CLAWQL_RATE_LIMIT_HMAC_SECRET" "CLAWQL_CONNECTION_SECRETS_KEY" "CLAWQL_NATS_PASS" "CLAWQL_NATS_TOKEN" "CLAWQL_WEB_PUSH_PRIVATE_KEY" "CLAWQL_BACKUP_ENCRYPTION_KEY" "CLAWQL_BACKUP_SECRET_ACCESS_KEY" -}}
-{{- $managedLockedEnv := list "CLAWQL_MANAGED_MULTI_TENANT" "CLAWQL_CONSOLE_ORIGIN" "CLAWQL_PASSKEY_RP_ID" "CLAWQL_NATS_ALLOW_INSECURE" "CLAWQL_HOSTED_BILLING" "CLAWQL_HOME" "CLAWQL_ERASURE_TOMBSTONES_PATH" "CLAWQL_BACKUPS_ENABLED" "CLAWQL_BACKUP_BUCKET" -}}
+{{- $secretEnvNames := list "CLAWQL_PENDING_DATABASE_URL" "CLAWQL_STATE_DATABASE_URL" "CLAWQL_STATE_SYSTEM_DATABASE_URL" "CLAWQL_WORM_POSTGRES_URL" "CLAWQL_SUPABASE_ANON_KEY" "NEXT_PUBLIC_SUPABASE_ANON_KEY" "CLAWQL_SUPABASE_JWT_SECRET" "CLAWQL_RATE_LIMIT_HMAC_SECRET" "CLAWQL_CONNECTION_SECRETS_KEY" "CLAWQL_NATS_PASS" "CLAWQL_NATS_TOKEN" "CLAWQL_WEB_PUSH_PRIVATE_KEY" "CLAWQL_BACKUP_ENCRYPTION_KEY" "CLAWQL_BACKUP_SECRET_ACCESS_KEY" "CLAWQL_LOCAL_INFERENCE_PAIRING_SECRET" "CLAWQL_EMAIL_RESEND_API_KEY" "CLAWQL_ONCALL_WEBHOOK_URL" "CLAWQL_BILLING_ALERT_EMAIL" "CLAWQL_SUPPORT_RECOVERY_TOKEN" "CLAWQL_PASSKEY_RECOVERY_NOTIFY_URL" "CLAWQL_PASSKEY_ENROLL_NOTIFY_URL" "CLAWQL_OAUTH_GOOGLE_CLIENT_ID" "CLAWQL_OAUTH_GOOGLE_CLIENT_SECRET" "CLAWQL_OAUTH_SLACK_CLIENT_ID" "CLAWQL_OAUTH_SLACK_CLIENT_SECRET" "CLAWQL_OAUTH_MICROSOFT_CLIENT_ID" "CLAWQL_OAUTH_MICROSOFT_CLIENT_SECRET" "CLAWQL_AGENT_CHAT_GITHUB_WEBHOOK_SECRET" "CLAWQL_WORM_S3_ACCESS_KEY_ID" "CLAWQL_WORM_S3_SECRET_ACCESS_KEY" -}}
+{{- $managedLockedEnv := list "CLAWQL_MANAGED_MULTI_TENANT" "CLAWQL_CONSOLE_ORIGIN" "CLAWQL_PASSKEY_RP_ID" "CLAWQL_NATS_ALLOW_INSECURE" "CLAWQL_HOSTED_BILLING" "CLAWQL_HOME" "CLAWQL_ERASURE_TOMBSTONES_PATH" "CLAWQL_BACKUPS_ENABLED" "CLAWQL_BACKUP_BUCKET" "CLAWQL_CONSOLE_SURFACE" "CLAWQL_EMAIL_DRY_RUN" "CLAWQL_WORM_REMOTE" "CLAWQL_WORM_S3_BUCKET" "CLAWQL_WORM_S3_ENDPOINT" "CLAWQL_WORM_S3_REGION" "CLAWQL_WORM_S3_OBJECT_LOCK" "CLAWQL_WORM_S3_OBJECT_LOCK_DAYS" "CLAWQL_WORM_S3_FORCE_PATH_STYLE" "CLAWQL_WORM_S3_VERIFY_OBJECT_LOCK" "CLAWQL_AGENT_CHAT_CONSOLE_URL" "CLAWQL_MANAGED_CONSOLE_URL" -}}
 {{- range (.Values.dashboard.extraEnv | default list) -}}
 {{- if has .name $secretEnvNames -}}
 {{- fail (printf "dashboard managed profile refuses plaintext extraEnv %s; use secretKeyRef" .name) -}}
@@ -151,9 +206,20 @@
 {{- fail (printf "dashboard managed profile refuses extraEnv override of %s" .name) -}}
 {{- end -}}
 {{- end -}}
+{{- $consoleOnlySecrets := list "CLAWQL_LOCAL_INFERENCE_PAIRING_SECRET" "CLAWQL_EMAIL_RESEND_API_KEY" "CLAWQL_EMAIL_DRY_RUN" "CLAWQL_ONCALL_WEBHOOK_URL" "CLAWQL_BILLING_ALERT_EMAIL" "CLAWQL_SUPPORT_RECOVERY_TOKEN" "CLAWQL_PASSKEY_RECOVERY_NOTIFY_URL" "CLAWQL_PASSKEY_ENROLL_NOTIFY_URL" "CLAWQL_AGENT_CHAT_GITHUB_WEBHOOK_SECRET" -}}
+{{- $sharedOAuthSecrets := list "CLAWQL_OAUTH_GOOGLE_CLIENT_ID" "CLAWQL_OAUTH_GOOGLE_CLIENT_SECRET" "CLAWQL_OAUTH_SLACK_CLIENT_ID" "CLAWQL_OAUTH_SLACK_CLIENT_SECRET" "CLAWQL_OAUTH_MICROSOFT_CLIENT_ID" "CLAWQL_OAUTH_MICROSOFT_CLIENT_SECRET" -}}
 {{- range concat (.Values.extraEnv | default list) (.Values.extraEnvAppend | default list) -}}
 {{- if eq .name "CLAWQL_NATS_ALLOW_INSECURE" -}}
 {{- fail "dashboard managed profile refuses to start: gateway must not receive CLAWQL_NATS_ALLOW_INSECURE from extraEnv or extraEnvAppend" -}}
+{{- end -}}
+{{- if has .name $consoleOnlySecrets -}}
+{{- fail (printf "dashboard managed profile refuses %s in extraEnv or extraEnvAppend; only the console reads it, through dashboard.managed" .name) -}}
+{{- end -}}
+{{- if has .name $sharedOAuthSecrets -}}
+{{- fail (printf "dashboard managed profile refuses %s in extraEnv or extraEnvAppend; set the matching dashboard.managed Secret so the console and the gateway share one client" .name) -}}
+{{- end -}}
+{{- if or (eq .name "CLAWQL_WORM_S3_ACCESS_KEY_ID") (eq .name "CLAWQL_WORM_S3_SECRET_ACCESS_KEY") (eq .name "CLAWQL_WORM_REMOTE") (eq .name "CLAWQL_WORM_S3_BUCKET") (eq .name "CLAWQL_WORM_S3_ENDPOINT") (eq .name "CLAWQL_WORM_S3_REGION") (eq .name "CLAWQL_WORM_S3_OBJECT_LOCK") (eq .name "CLAWQL_WORM_S3_OBJECT_LOCK_DAYS") (eq .name "CLAWQL_WORM_S3_FORCE_PATH_STYLE") (eq .name "CLAWQL_WORM_S3_VERIFY_OBJECT_LOCK") -}}
+{{- fail (printf "dashboard managed profile refuses %s in extraEnv or extraEnvAppend; set dashboard.managed.wormRemote and its Secret so the console and the gateway share one locked copy" .name) -}}
 {{- end -}}
 {{- if eq .name "CLAWQL_CONNECTION_SECRETS_KEY" -}}
 {{- fail "dashboard managed profile refuses CLAWQL_CONNECTION_SECRETS_KEY in extraEnv or extraEnvAppend; set dashboard.managed.connectionSecretsKeyExistingSecret so the console and the gateway share one key" -}}
@@ -480,6 +546,23 @@ spec:
                   key: {{ $rateLimitHmacSecret.key | default "rateLimitHmacSecret" | quote }}
             {{- include "clawql-mcp.connectionSecretsKeyEnv" . | nindent 12 }}
             {{- include "clawql-mcp.mcpOAuthSigningSecretEnv" . | nindent 12 }}
+            {{- $pairingSecret := $managed.localInferencePairingSecretExistingSecret | default dict }}
+            - name: CLAWQL_LOCAL_INFERENCE_PAIRING_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $pairingSecret.name | quote }}
+                  key: {{ ($pairingSecret.key | default "localInferencePairingSecret") | quote }}
+            - name: CLAWQL_EMAIL_DRY_RUN
+              value: {{ (trim ($managed.emailDryRun | default "1")) | quote }}
+            {{- include "clawql-mcp.managedOptionalSecretEnv" (dict "secret" ($managed.emailResendApiKeyExistingSecret | default dict) "envName" "CLAWQL_EMAIL_RESEND_API_KEY" "defaultKey" "emailResendApiKey") | nindent 12 }}
+            {{- include "clawql-mcp.managedOptionalSecretEnv" (dict "secret" ($managed.oncallWebhookUrlExistingSecret | default dict) "envName" "CLAWQL_ONCALL_WEBHOOK_URL" "defaultKey" "oncallWebhookUrl") | nindent 12 }}
+            {{- include "clawql-mcp.managedOptionalSecretEnv" (dict "secret" ($managed.billingAlertEmailExistingSecret | default dict) "envName" "CLAWQL_BILLING_ALERT_EMAIL" "defaultKey" "billingAlertEmail") | nindent 12 }}
+            {{- include "clawql-mcp.managedOptionalSecretEnv" (dict "secret" ($managed.supportRecoveryTokenExistingSecret | default dict) "envName" "CLAWQL_SUPPORT_RECOVERY_TOKEN" "defaultKey" "supportRecoveryToken") | nindent 12 }}
+            {{- include "clawql-mcp.managedOptionalSecretEnv" (dict "secret" ($managed.passkeyRecoveryNotifyUrlExistingSecret | default dict) "envName" "CLAWQL_PASSKEY_RECOVERY_NOTIFY_URL" "defaultKey" "passkeyRecoveryNotifyUrl") | nindent 12 }}
+            {{- include "clawql-mcp.managedOptionalSecretEnv" (dict "secret" ($managed.passkeyEnrollNotifyUrlExistingSecret | default dict) "envName" "CLAWQL_PASSKEY_ENROLL_NOTIFY_URL" "defaultKey" "passkeyEnrollNotifyUrl") | nindent 12 }}
+            {{- include "clawql-mcp.managedOAuthClientEnv" . | nindent 12 }}
+            {{- include "clawql-mcp.managedOptionalSecretEnv" (dict "secret" ($managed.agentChatGithubWebhookSecretExistingSecret | default dict) "envName" "CLAWQL_AGENT_CHAT_GITHUB_WEBHOOK_SECRET" "defaultKey" "agentChatGithubWebhookSecret") | nindent 12 }}
+            {{- include "clawql-mcp.managedWormRemoteEnv" . | nindent 12 }}
             {{- $natsUrl := trim ($managed.natsUrl | default "") }}
             - name: CLAWQL_NATS_URL
               value: {{ $natsUrl | quote }}
