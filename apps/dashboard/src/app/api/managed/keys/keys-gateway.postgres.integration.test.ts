@@ -11,6 +11,8 @@ import { DatabaseSync } from "node:sqlite";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { decryptWormEntryDetailsEffect, type WORMEntry } from "clawql-audit";
+import { Effect } from "effect";
 import {
   acquireStatePostgresTestLock,
   readJsonObjectFile,
@@ -77,18 +79,27 @@ describe.skipIf(!stateDatabaseUrl())("console API keys on a running gateway", ()
     provider.intercept = undefined;
   });
 
-  function refusedCalls(home: string) {
+  async function refusedCalls(home: string) {
     const db = new DatabaseSync(join(home, "worm", "clawql-worm.sqlite"), { readOnly: true });
+    let entries: WORMEntry[];
     try {
-      return db
+      entries = db
         .prepare("SELECT entry_json FROM worm_entries ORDER BY chain_index")
         .all()
-        .map((row) => JSON.parse(String(row.entry_json)))
-        .filter((entry) => entry.type === "TOOL_CALL_RESULT" && entry.metadata.ok === false)
-        .map((entry) => entry.metadata);
+        .map((row) => JSON.parse(String(row.entry_json)) as WORMEntry);
     } finally {
       db.close();
     }
+    // A refused call is one decision record. The outcome record is only written after the call runs.
+    const refused = entries.filter(
+      (entry) => entry.type === "TOOL_CALL_ATTEMPT" && entry.metadata?.decision === "refused"
+    );
+    return Promise.all(
+      refused.map(async (entry) => {
+        const details = (await Effect.runPromise(decryptWormEntryDetailsEffect(entry))) ?? {};
+        return { ...entry.metadata, ...details };
+      })
+    );
   }
 
   it("GW-01: the full key is returned once; the list has only its prefix", async () => {
@@ -123,12 +134,14 @@ describe.skipIf(!stateDatabaseUrl())("console API keys on a running gateway", ()
       expect(refused.status).toBe(200);
       expect(refused.body.result?.isError).toBe(true);
       expect(refused.text).toBe(`Tool "${tool}" is outside session ATR scope [search]`);
-      const recorded = refusedCalls(org.gatewayHome).filter((entry) => entry.toolName === tool);
+      const recorded = (await refusedCalls(org.gatewayHome)).filter(
+        (entry) => entry.toolName === tool
+      );
       expect(recorded).toHaveLength(1);
       expect(recorded[0]).toMatchObject({
         orgId: ORG_A,
         actor: "user-ana",
-        detail: expect.stringContaining("outside session ATR scope [search]"),
+        reason: expect.stringContaining("outside session ATR scope [search]"),
       });
     }
     expect(provider.requests).toEqual([]);
@@ -167,10 +180,10 @@ describe.skipIf(!stateDatabaseUrl())("console API keys on a running gateway", ()
       const res = await activity(managedRequest(token, { method: "GET" }));
       return ((await res.json()) as { entries: { action: string; outcome: string }[] }).entries;
     };
-    const mine = (await entriesFor(ana)).filter((entry) => entry.action === "policy.deny");
+    const mine = (await entriesFor(ana)).filter((entry) => entry.action === "tool.refused");
     expect(mine).toHaveLength(1);
     expect(mine[0]!.outcome).toContain("Policy blocks this call: restricted folder");
-    expect((await entriesFor(bo)).filter((entry) => entry.action === "policy.deny")).toEqual([]);
+    expect((await entriesFor(bo)).filter((entry) => entry.action === "tool.refused")).toEqual([]);
   });
 
   it("SEC-02: Org A's key sees none of Org B's tools, notes or audit entries", async () => {
@@ -288,8 +301,12 @@ describe.skipIf(!stateDatabaseUrl())("console API keys on a running gateway", ()
       provider.requests.length = 0;
       expect(await postIssue()).toContain("information-flow policy blocked this write");
       expect(provider.requests).toEqual([]);
-      expect(refusedCalls(org.consoleHome)).toContainEqual(
-        expect.objectContaining({ orgId: ORG_A, operationId: "issues/create", ok: false })
+      expect(await refusedCalls(org.consoleHome)).toContainEqual(
+        expect.objectContaining({
+          orgId: ORG_A,
+          operationId: "issues/create",
+          decision: "refused",
+        })
       );
     } finally {
       await client.close();
