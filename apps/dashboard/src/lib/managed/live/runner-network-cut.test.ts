@@ -7,7 +7,10 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { RUNNER_TERMINAL_SCROLLBACK_MAX_CHARS } from "clawql-agents";
+import { Effect } from "effect";
 import { afterAll, beforeAll, describe, it } from "vitest";
+
+import { recordHostedTerminalClosedEffect } from "./agent-chat-terminal-store";
 
 import {
   agentPrompt,
@@ -26,6 +29,7 @@ import {
 const ORG = "org_network_cut";
 
 describe("a network cut between the computer and the console", () => {
+  let terminalSession = "";
   let cloud: TestConsole;
   let ana: ConsolePerson;
   let max: ConsolePerson;
@@ -39,6 +43,17 @@ describe("a network cut between the computer and the console", () => {
 
   afterAll(async () => {
     await Promise.all(computers.map((computer) => computer.close()));
+    // One late terminal save must finish before close puts CLAWQL_HOME back.
+    process.env.CLAWQL_TEST_DELAY_TERMINAL_SAVE_MS = "500";
+    if (!terminalSession) throw new Error("the terminal test did not open a session");
+    void Effect.runPromise(
+      recordHostedTerminalClosedEffect({
+        orgId: ORG,
+        sessionId: terminalSession,
+        reason: "late save during close",
+        env: process.env,
+      })
+    );
     await cloud.close();
   });
 
@@ -176,6 +191,7 @@ describe("a network cut between the computer and the console", () => {
         await cloud.chat(max, { action: "pty_decide", sessionId: id, decision: "allow-once" });
         const opened = await cloud.chat(max, { action: "pty_create", sessionId: id });
         expect(opened.status, opened.text).toBe(200);
+        terminalSession = id;
         return { id, ptyId: opened.body.pty.ptyId as string };
       };
       const read = async (id: string, afterSeq = 0) => {

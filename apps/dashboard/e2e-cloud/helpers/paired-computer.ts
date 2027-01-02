@@ -32,6 +32,7 @@ import {
   getAgentChatSessionEffect,
   type AgentChatSession,
 } from "@/lib/managed/live/agent-session-journal";
+import { waitForHostedTerminalSaves } from "@/lib/managed/live/agent-chat-terminal-store";
 import { resetRunnerChannelTimersForTests } from "@/lib/managed/live/runner-channel";
 import { resetAgentChatPartialsForTests } from "@/lib/managed/live/runner-channel-partials";
 import { resetManagedRateLimitBucketsForTests } from "@/lib/managed/rate-limit";
@@ -194,8 +195,9 @@ export async function startTestConsole(input: {
   resetManagedRateLimitBucketsForTests();
 
   const requests: ConsoleRequestLog[] = [];
+  const running = new Set<Promise<unknown>>();
   const server: Server = createServer((req, res) => {
-    void (async () => {
+    const task = (async () => {
       const url = new URL(req.url ?? "/", "http://127.0.0.1:3040");
       const raw = await readBody(req);
       const log: ConsoleRequestLog = {
@@ -234,6 +236,8 @@ export async function startTestConsole(input: {
       if (!res.headersSent) res.writeHead(500);
       res.end(error instanceof Error ? error.message : "route failed");
     });
+    running.add(task);
+    void task.finally(() => running.delete(task));
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
@@ -330,6 +334,10 @@ export async function startTestConsole(input: {
     async close() {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
+      // A request can still be saving after its connection is closed. Wait
+      // before CLAWQL_HOME goes back, or that save lands on disk.
+      await Promise.allSettled([...running]);
+      await waitForHostedTerminalSaves();
       await stub.close();
       resetRunnerChannelTimersForTests();
       for (const key of Object.keys(process.env)) {

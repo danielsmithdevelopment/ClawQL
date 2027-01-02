@@ -82,8 +82,17 @@ jobs:
       - name: Bring up Postgres + NATS + Vault
         run: |
           set -euo pipefail
-          docker compose -f apps/dashboard/e2e-cloud/compose/behavioral-staging/docker-compose.yml \
-            up -d postgres nats vault
+          for attempt in 1 2 3; do
+            if docker compose -f apps/dashboard/e2e-cloud/compose/behavioral-staging/docker-compose.yml \
+              up -d postgres nats vault; then
+              break
+            fi
+            echo "compose up failed (attempt ${attempt})"
+            if [[ "$attempt" -eq 3 ]]; then
+              exit 1
+            fi
+            sleep 5
+          done
 
       - name: Wait for health
         run: |
