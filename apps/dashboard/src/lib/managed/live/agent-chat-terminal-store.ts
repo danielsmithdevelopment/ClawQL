@@ -1194,6 +1194,29 @@ export const appendHostedTerminalOutputEffect = (input: {
     return result!;
   });
 
+let terminalSaves = 0;
+let terminalSavesIdle: Promise<void> = Promise.resolve();
+let releaseTerminalSaves = () => {};
+
+function beginHostedTerminalSave(): void {
+  if (terminalSaves === 0) {
+    terminalSavesIdle = new Promise((resolve) => {
+      releaseTerminalSaves = resolve;
+    });
+  }
+  terminalSaves += 1;
+}
+
+function endHostedTerminalSave(): void {
+  terminalSaves -= 1;
+  if (terminalSaves === 0) releaseTerminalSaves();
+}
+
+/** Resolves when every terminal save that has started has finished. */
+export async function waitForHostedTerminalSaves(): Promise<void> {
+  while (terminalSaves > 0) await terminalSavesIdle;
+}
+
 export const recordHostedTerminalClosedEffect = (input: {
   readonly orgId: string;
   readonly sessionId: string;
@@ -1203,46 +1226,55 @@ export const recordHostedTerminalClosedEffect = (input: {
   readonly env?: NodeJS.ProcessEnv;
   readonly now?: Date;
 }): Effect.Effect<HostedTerminalRecord | null, Error> =>
-  Effect.gen(function* () {
-    const env = input.env ?? process.env;
-    const sessionId = input.sessionId.trim();
-    const path = yield* terminalPathEffect({ orgId: input.orgId, sessionId, env });
-    const existing = yield* Effect.tryPromise({
-      try: () => readJsonObjectFile(path, env),
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-    });
-    if (!existing) return null;
-    const nowIso = (input.now ?? new Date()).toISOString();
-    const scrubbedReason = input.reason ? redactRunnerControlSecrets(input.reason) : null;
-    let result: HostedTerminalRecord | null = null;
-    yield* Effect.tryPromise({
-      try: () =>
-        updateJsonObject(
-          path,
-          (raw) => {
-            const current = decodeStoredMetaRow(raw, input.orgId, sessionId, env);
-            if (!current) return raw ?? {};
-            if (input.ptyId && current.ptyId && current.ptyId !== input.ptyId) {
-              result = current;
-              return raw ?? encodeStoredMetaRow(current, input.orgId, env);
-            }
-            const next: HostedTerminalRecord = {
-              ...current,
-              open: false,
-              alive: false,
-              openedByUserId: null,
-              closedReason: scrubbedReason ?? current.closedReason ?? "Terminal closed.",
-              exitCode: input.exitCode ?? current.exitCode,
-              updatedAt: nowIso,
-            };
-            result = next;
-            return encodeStoredMetaRow(next, input.orgId, env);
-          },
-          env
-        ),
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-    });
-    return result;
+  Effect.suspend(() => {
+    beginHostedTerminalSave();
+    return Effect.gen(function* () {
+      const started = input.env ?? process.env;
+      const sessionId = input.sessionId.trim();
+      const path = yield* terminalPathEffect({ orgId: input.orgId, sessionId, env: started });
+      const existing = yield* Effect.tryPromise({
+        try: () => readJsonObjectFile(path, started),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+      if (!existing) return null;
+      // Tests set this so a close can land while the save is still waiting.
+      const delayMs = Number(process.env.CLAWQL_TEST_DELAY_TERMINAL_SAVE_MS ?? "");
+      if (Number.isFinite(delayMs) && delayMs > 0) {
+        yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, delayMs)));
+      }
+      const env = input.env ?? process.env;
+      const nowIso = (input.now ?? new Date()).toISOString();
+      const scrubbedReason = input.reason ? redactRunnerControlSecrets(input.reason) : null;
+      let result: HostedTerminalRecord | null = null;
+      yield* Effect.tryPromise({
+        try: () =>
+          updateJsonObject(
+            path,
+            (raw) => {
+              const current = decodeStoredMetaRow(raw, input.orgId, sessionId, env);
+              if (!current) return raw ?? {};
+              if (input.ptyId && current.ptyId && current.ptyId !== input.ptyId) {
+                result = current;
+                return raw ?? encodeStoredMetaRow(current, input.orgId, env);
+              }
+              const next: HostedTerminalRecord = {
+                ...current,
+                open: false,
+                alive: false,
+                openedByUserId: null,
+                closedReason: scrubbedReason ?? current.closedReason ?? "Terminal closed.",
+                exitCode: input.exitCode ?? current.exitCode,
+                updatedAt: nowIso,
+              };
+              result = next;
+              return encodeStoredMetaRow(next, input.orgId, env);
+            },
+            env
+          ),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+      return result;
+    }).pipe(Effect.ensuring(Effect.sync(() => endHostedTerminalSave())));
   });
 
 /**

@@ -19,8 +19,23 @@ echo "== docker compose config =="
 docker compose -f "$KC_COMPOSE" config -q
 docker compose -f "$GW_COMPOSE" config -q
 
+compose_up() {
+  local file="$1"
+  local attempt
+  for attempt in 1 2 3; do
+    if docker compose -f "$file" up -d; then
+      return 0
+    fi
+    echo "compose up failed for $file (attempt $attempt)" >&2
+    if [[ "$attempt" -lt 3 ]]; then
+      sleep 5
+    fi
+  done
+  return 1
+}
+
 echo "== keycloak up =="
-docker compose -f "$KC_COMPOSE" up -d
+compose_up "$KC_COMPOSE"
 for _ in $(seq 1 60); do
   if curl -fsS "$KC/" >/dev/null 2>&1; then
     echo keycloak-http-up
@@ -95,7 +110,7 @@ echo "remove-support:$code"
 echo "keycloak-arrange-ok"
 
 echo "== multi-gateway + nats up =="
-docker compose -f "$GW_COMPOSE" up -d
+compose_up "$GW_COMPOSE"
 for _ in $(seq 1 60); do
   if curl -fsS http://127.0.0.1:18080/healthz >/dev/null 2>&1 \
     && curl -fsS http://127.0.0.1:18081/healthz >/dev/null 2>&1 \

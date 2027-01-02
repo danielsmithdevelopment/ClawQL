@@ -594,7 +594,9 @@ export const ensureRunnerExpirySweeperStarted = (env: NodeJS.ProcessEnv = proces
       return;
     }
     for (const row of watchedRunners.values()) {
-      void Effect.runPromise(expireRunnerCommandsEffect(row)).catch(() => undefined);
+      void Effect.runPromise(
+        expireRunnerCommandsEffect({ ...row, env: row.env ?? activeEnv })
+      ).catch(() => undefined);
     }
     void Effect.runPromise(sweepExpiredControlResultsEffect({ env: activeEnv })).catch(
       () => undefined

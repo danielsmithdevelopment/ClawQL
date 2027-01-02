@@ -32,7 +32,20 @@ wait_url() {
 }
 
 echo "Starting LGTM+ compose (project=${PROJECT})"
-docker compose -f "${COMPOSE_FILE}" -p "${PROJECT}" up -d
+compose_up() {
+  local attempt
+  for attempt in 1 2 3; do
+    if docker compose -f "${COMPOSE_FILE}" -p "${PROJECT}" up -d; then
+      return 0
+    fi
+    echo "compose up failed (attempt ${attempt})" >&2
+    if [[ "$attempt" -lt 3 ]]; then
+      sleep 5
+    fi
+  done
+  return 1
+}
+compose_up
 
 wait_url "Grafana" "http://127.0.0.1:3000/api/health"
 wait_url "Loki" "http://127.0.0.1:3100/ready"

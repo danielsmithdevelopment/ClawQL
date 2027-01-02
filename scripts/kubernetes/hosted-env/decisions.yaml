@@ -29,6 +29,11 @@ missing:
 
 not_needed:
   - reason: >-
+      Only the network-cut test sets this, to delay one terminal save. The hosted
+      console must not delay that save.
+    names: >-
+      CLAWQL_TEST_DELAY_TERMINAL_SAVE_MS
+  - reason: >-
       Set when the matching chart option is on (backups, NATS token login, metrics,
       Supabase JWT secret, Docling, TLS for gRPC).
     names: >-

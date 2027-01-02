@@ -21,6 +21,8 @@ import {
 } from "clawql-agents";
 import { Effect } from "effect";
 
+import { testRequestSignal } from "@/lib/managed/test-request-signal";
+
 import { takeRunnerControlResultEffect } from "@/lib/managed/live/agent-chat-runner-control-store";
 import {
   appendAgentChatActivity,
@@ -106,7 +108,22 @@ export function controlPollDelayMs(attempt: number, baseMs?: number): number {
   return Math.min(500, Math.max(1, Math.round(baseMs * ratio)));
 }
 
-const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+const sleep = (ms: number, signal?: AbortSignal): Promise<void> =>
+  new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+    const timer = setTimeout(resolve, ms);
+    signal?.addEventListener(
+      "abort",
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+      { once: true }
+    );
+  });
 
 const commandEnvelope = (
   sessionId: string,
@@ -274,7 +291,11 @@ export const invokeRunnerControlEffect = (input: {
     );
     const deadline = now.getTime() + timeoutMs;
     let attempt = 0;
+    const signal = testRequestSignal.getStore();
     while (Date.now() < deadline) {
+      if (signal?.aborted) {
+        return yield* Effect.fail(new RunnerControlError(409, "The request ended."));
+      }
       const row = yield* takeRunnerControlResultEffect({
         orgId: input.orgId,
         runnerId,
@@ -326,7 +347,7 @@ export const invokeRunnerControlEffect = (input: {
       if (remaining <= 0) break;
       const delayMs = Math.min(controlPollDelayMs(attempt, input.pollIntervalMs), remaining);
       attempt += 1;
-      yield* Effect.promise(() => sleep(delayMs));
+      yield* Effect.promise(() => sleep(delayMs, signal));
     }
     return yield* Effect.fail(new RunnerControlError(409, "Your computer did not respond."));
   });

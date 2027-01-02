@@ -32,6 +32,8 @@ import {
   getAgentChatSessionEffect,
   type AgentChatSession,
 } from "@/lib/managed/live/agent-session-journal";
+import { waitForHostedTerminalSaves } from "@/lib/managed/live/agent-chat-terminal-store";
+import { testRequestSignal } from "@/lib/managed/test-request-signal";
 import { resetRunnerChannelTimersForTests } from "@/lib/managed/live/runner-channel";
 import { resetAgentChatPartialsForTests } from "@/lib/managed/live/runner-channel-partials";
 import { resetManagedRateLimitBucketsForTests } from "@/lib/managed/rate-limit";
@@ -194,8 +196,9 @@ export async function startTestConsole(input: {
   resetManagedRateLimitBucketsForTests();
 
   const requests: ConsoleRequestLog[] = [];
+  const running = new Set<Promise<unknown>>();
   const server: Server = createServer((req, res) => {
-    void (async () => {
+    const task = (async () => {
       const url = new URL(req.url ?? "/", "http://127.0.0.1:3040");
       const raw = await readBody(req);
       const log: ConsoleRequestLog = {
@@ -220,13 +223,15 @@ export async function startTestConsole(input: {
       }
       const abort = new AbortController();
       res.on("close", () => abort.abort());
-      const response = await handler(
-        new Request(url, {
-          method: req.method,
-          headers,
-          body: req.method === "GET" || req.method === "HEAD" ? undefined : new Uint8Array(raw),
-          signal: abort.signal,
-        })
+      const response = await testRequestSignal.run(abort.signal, () =>
+        handler(
+          new Request(url, {
+            method: req.method,
+            headers,
+            body: req.method === "GET" || req.method === "HEAD" ? undefined : new Uint8Array(raw),
+            signal: abort.signal,
+          })
+        )
       );
       log.status = response.status;
       await pipeResponse(response, res);
@@ -234,6 +239,8 @@ export async function startTestConsole(input: {
       if (!res.headersSent) res.writeHead(500);
       res.end(error instanceof Error ? error.message : "route failed");
     });
+    running.add(task);
+    void task.finally(() => running.delete(task));
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
@@ -330,6 +337,10 @@ export async function startTestConsole(input: {
     async close() {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
+      // A request can still be saving after its connection is closed. Wait
+      // before CLAWQL_HOME goes back, or that save lands on disk.
+      await Promise.allSettled([...running]);
+      await waitForHostedTerminalSaves();
       await stub.close();
       resetRunnerChannelTimersForTests();
       for (const key of Object.keys(process.env)) {
@@ -712,7 +723,13 @@ export async function createTestComputer(
       const left = child?.pid ? descendantPids(child.pid) : [];
       await kill("SIGTERM");
       for (const pid of left) {
-        if (pidAlive(pid)) process.kill(pid, "SIGKILL");
+        if (!pidAlive(pid)) continue;
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch (error) {
+          // The process can exit between the check and the signal.
+          if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+        }
       }
       await link.close();
       await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(
